@@ -50,4 +50,8 @@ export default {
   'menu.editor.mind': '脑图编辑器',
   'menu.editor.koni': '拓扑编辑器',
   'menu.chatbot': 'AI 助手',
+  'menu.nightly': 'Nightly',
+  'menu.nightly.smoke': 'Nightly 冒烟',
+  'menu.nightly.jobs': 'Nightly Jobs',
+  'menu.nightly.cases': 'Nightly 用例',
 };

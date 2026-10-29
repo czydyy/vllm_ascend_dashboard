@@ -292,6 +292,31 @@ export default [
     redirect: '/dashboard/analysis',
   },
   {
+    name: 'nightly',
+    icon: 'user',
+    path: '/nightly',
+    routes: [
+      {
+        name: 'smoke',
+        icon: 'user',
+        path: '/nightly/smoke',
+        component: './nightly/smoke',
+      },
+      {
+        name: 'jobs',
+        icon: 'user',
+        path: '/nightly/jobs',
+        component: './nightly/jobs',
+      },
+      {
+        name: 'cases',
+        icon: 'user',
+        path: '/nightly/cases',
+        component: './nightly/cases',
+      },
+    ],
+  },
+  {
     component: './exception/404',
     path: '/*',
   },
