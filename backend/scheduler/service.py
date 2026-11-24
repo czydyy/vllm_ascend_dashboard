@@ -2,6 +2,7 @@
 数据同步定时任务调度器
 使用 APScheduler 实现定时数据采集
 """
+import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 
@@ -14,11 +15,9 @@ from sqlalchemy import bindparam, text
 from infrastructure.clients.github_client import GitHubClient
 from infrastructure.core.config import settings
 from infrastructure.db.base import SessionLocal
-
 from infrastructure.tasks.scheduler_config import SCHEDULER_RUNTIME_SETTING_MAP
-from release_management.service import ReleaseManagementService
-from release_management.analyzer import ReleaseAnalyzer
 from release_management.ai_evaluator import TrustworthinessEvaluator
+from release_management.service import ReleaseManagementService
 
 logger = logging.getLogger(__name__)
 
@@ -557,6 +556,24 @@ class DataSyncScheduler:
         except Exception as e:
             logger.error(f"Failed to add release sync job: {e}", exc_info=True)
 
+        # 镜像构建监控 - 定时检测失败/未触发/卡住并邮件通知
+        try:
+            monitor_enabled = getattr(settings, 'IMAGE_BUILD_MONITOR_ENABLED', True)
+            if monitor_enabled:
+                monitor_interval = getattr(settings, 'IMAGE_BUILD_MONITOR_INTERVAL_MINUTES', 10)
+                self.scheduler.add_job(
+                    self._image_build_monitor_job,
+                    trigger=IntervalTrigger(minutes=monitor_interval),
+                    id="image_build_monitor_check",
+                    name="Image Build Monitor Check",
+                    replace_existing=True,
+                )
+                logger.info(
+                    "Image build monitor scheduled every %s minutes", monitor_interval
+                )
+        except Exception as e:
+            logger.error(f"Failed to add image build monitor job: {e}", exc_info=True)
+
         # Release management - daily AI evaluation
         try:
             ai_eval_enabled = getattr(settings, 'RELEASE_AI_EVAL_ENABLED', True)
@@ -667,6 +684,54 @@ class DataSyncScheduler:
         except Exception as e:
             logger.warning(f"Failed to apply DB contributor sync schedule: {e}")
 
+        await self._reload_workflow_action_schedules()
+
+    async def _reload_workflow_action_schedules(self) -> None:
+        """Reload user-defined Workflow cron tasks from MySQL."""
+        from sqlalchemy import select
+
+        from infrastructure.persistence.models import WorkflowActionSchedule
+        from workflow_actions.schedule_schemas import cron_trigger
+
+        async with SessionLocal() as db:
+            schedules = (
+                await db.execute(
+                    select(WorkflowActionSchedule).where(
+                        WorkflowActionSchedule.enabled.is_(True)
+                    )
+                )
+            ).scalars().all()
+
+        prefix = "workflow_action_schedule:"
+        active_ids: set[str] = set()
+        for schedule in schedules:
+            job_id = f"{prefix}{schedule.id}"
+            active_ids.add(job_id)
+            try:
+                self.scheduler.add_job(
+                    self._run_workflow_action_schedule,
+                    trigger=cron_trigger(
+                        schedule.cron_expression,
+                        timezone=schedule.timezone,
+                    ),
+                    id=job_id,
+                    name=schedule.name,
+                    kwargs={"schedule_id": schedule.id},
+                    replace_existing=True,
+                )
+            except Exception as exc:
+                logger.error("Failed to register Workflow schedule %s: %s", schedule.id, exc)
+
+        for job in self.scheduler.get_jobs():
+            if job.id.startswith(prefix) and job.id not in active_ids:
+                self.scheduler.remove_job(job.id)
+
+    @staticmethod
+    async def _run_workflow_action_schedule(schedule_id: int) -> None:
+        from workflow_actions.schedules import run_scheduled_task
+
+        await run_scheduled_task(schedule_id)
+
     async def _consume_control_events(self) -> None:
         """Acknowledge durable API commands, then reload this process's schedule."""
         try:
@@ -675,7 +740,7 @@ class DataSyncScheduler:
                     result = await db.execute(
                         text(
                             """
-                            SELECT event_id FROM control_outbox
+                            SELECT event_id, payload FROM control_outbox
                             WHERE processed_at IS NULL
                               AND aggregate_type = 'scheduler'
                               AND event_type = 'scheduler.config.reload'
@@ -684,17 +749,27 @@ class DataSyncScheduler:
                             """
                         )
                     )
-                    event_ids = [row[0] for row in result.fetchall()]
-                    if event_ids:
-                        await db.execute(
-                            text(
-                                "UPDATE control_outbox SET processed_at = NOW() "
-                                "WHERE event_id IN :event_ids"
-                            ).bindparams(bindparam("event_ids", expanding=True)),
-                            {"event_ids": event_ids},
-                        )
+                    events = result.fetchall()
+                    event_ids = [row[0] for row in events]
             if event_ids:
-                await self.apply_db_config_overrides()
+                workflow_only = all(
+                    json.loads(payload or "{}").get("changed")
+                    == ["workflow_action_schedules"]
+                    for _, payload in events
+                )
+                if workflow_only:
+                    await self._reload_workflow_action_schedules()
+                else:
+                    await self.apply_db_config_overrides()
+                async with SessionLocal() as db:
+                    await db.execute(
+                        text(
+                            "UPDATE control_outbox SET processed_at = NOW() "
+                            "WHERE event_id IN :event_ids"
+                        ).bindparams(bindparam("event_ids", expanding=True)),
+                        {"event_ids": event_ids},
+                    )
+                    await db.commit()
                 logger.info("Applied %d scheduler control-plane events", len(event_ids))
         except Exception as e:
             logger.warning("Scheduler control-plane poll failed: %s", e)
@@ -901,12 +976,14 @@ class DataSyncScheduler:
                     FeatureUsageLog,
                     TokenBlacklist,
                     UserLoginLog,
+                    WorkflowActionLog,
                 )
                 lr = await db.execute(sa_delete(UserLoginLog).where(UserLoginLog.login_time < cutoff))
                 ur = await db.execute(sa_delete(FeatureUsageLog).where(FeatureUsageLog.access_time < cutoff))
                 tr = await db.execute(sa_delete(TokenBlacklist).where(TokenBlacklist.expires_at < datetime.now(UTC)))
+                wr = await db.execute(sa_delete(WorkflowActionLog).where(WorkflowActionLog.created_at < cutoff))
                 await db.commit()
-                logger.info(f"LOG CLEANUP: login={lr.rowcount}, usage={ur.rowcount}, tokens={tr.rowcount}")
+                logger.info(f"LOG CLEANUP: login={lr.rowcount}, usage={ur.rowcount}, tokens={tr.rowcount}, workflow_actions={wr.rowcount}")
             except Exception as e:
                 logger.error(f"LOG CLEANUP FAILED: {e}", exc_info=True)
                 await db.rollback()
@@ -1332,7 +1409,7 @@ class DataSyncScheduler:
 
     def update_contributor_sync_schedule(self, config: dict):
         """动态更新贡献者同步定时任务
-        
+
         Args:
             config: 包含 full_cron, incremental_interval_minutes, enabled 的字典
         """
@@ -1547,9 +1624,10 @@ class DataSyncScheduler:
     @staticmethod
     async def _sync_contributors_job():
         """每日贡献者同步任务 — 只同步上次成功同步以来的新增数据"""
+        from sqlalchemy import func, select
+
         from contributor_board.service import ContributorBoardService
         from infrastructure.db.base import SessionLocal as AsyncSessionLocal
-        from sqlalchemy import func, select
 
         try:
             logger.info("Starting scheduled contributor sync")
@@ -1615,9 +1693,10 @@ class DataSyncScheduler:
     @staticmethod
     async def _sync_contributors_incremental_job():
         """增量贡献者同步任务 — 只同步上次成功同步以来的新增数据"""
+        from sqlalchemy import func, select
+
         from contributor_board.service import ContributorBoardService
         from infrastructure.db.base import SessionLocal as AsyncSessionLocal
-        from sqlalchemy import func, select
 
         try:
             logger.info("Starting scheduled contributor incremental sync")
@@ -1749,10 +1828,11 @@ class DataSyncScheduler:
 
         Reads the AI report schedule config and generates a periodic report.
         """
+        from datetime import date
+
         from contributor_board.ai_report_service import AIReportService
         from contributor_board.scoring_version_schemas import AIReportGenerateRequest
         from infrastructure.db.base import SessionLocal as AsyncSessionLocal
-        from datetime import date
 
         try:
             logger.info("Starting scheduled AI report generation")
@@ -1798,6 +1878,30 @@ class DataSyncScheduler:
                         logger.error(f"Release sync failed for workflow {wf['id']}: {e}")
             except Exception as e:
                 logger.error(f"Release sync job failed: {e}", exc_info=True)
+            finally:
+                await db.close()
+
+    async def _image_build_monitor_job(self):
+        """Evaluate image build monitor targets and send alerts."""
+        async with SessionLocal() as db:
+            try:
+                from image_build_monitor.service import ImageBuildMonitorService
+
+                result = await ImageBuildMonitorService(db).evaluate_all(
+                    sync_remote=getattr(settings, 'IMAGE_BUILD_MONITOR_SYNC_REMOTE', True)
+                )
+                logger.info(
+                    "Image build monitor checked %s targets: synced=%s created=%s notified=%s resolved=%s",
+                    result.get("targets"),
+                    result.get("synced_runs"),
+                    result.get("created"),
+                    result.get("notified"),
+                    result.get("resolved"),
+                )
+                if result.get("errors"):
+                    logger.warning("Image build monitor errors: %s", result["errors"])
+            except Exception as e:
+                logger.error(f"Image build monitor job failed: {e}", exc_info=True)
             finally:
                 await db.close()
 
@@ -1858,10 +1962,46 @@ async def start_scheduler_async() -> None:
     from infrastructure.core.github_config import load_github_runtime_config
 
     await load_github_runtime_config()
+    await _recover_stale_scheduled_syncs()
     scheduler = get_scheduler()
     scheduler.start()
     await scheduler.apply_db_config_overrides()
     await scheduler.write_heartbeat()
+
+
+async def _recover_stale_scheduled_syncs() -> None:
+    """回收上一个 scheduler 进程遗留的定时同步记录。
+
+    定时同步的 BackgroundTask 运行在 scheduler 进程内。进程重启后记录会
+    永久停留在 running/pending，触发 ``skip_when_in_progress`` 导致后续
+    定时任务全部被跳过。此处仅回收 scheduled_* 来源的记录，不影响 API
+    进程正在执行的手动同步。
+    """
+    from sqlalchemy import text as _text
+
+    from infrastructure.db.base import SessionLocal as AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(_text("""
+                UPDATE contributor_sync_records
+                SET status = 'failed',
+                    error_message = '调度进程重启导致任务中断，请重新触发（已完成进度可通过断点续跑）',
+                    completed_at = NOW()
+                WHERE status IN ('running', 'pending')
+                  AND trigger_source LIKE 'scheduled_%'
+            """))
+            await db.execute(_text("""
+                UPDATE background_task_records
+                SET status = 'cancelled', error_message = '调度进程重启导致任务中断',
+                    completed_at = NOW()
+                WHERE status IN ('running', 'pending')
+                  AND task_type = 'contributor_sync'
+                  AND JSON_UNQUOTE(JSON_EXTRACT(task_params, '$.trigger_source')) LIKE 'scheduled_%'
+            """))
+            await db.commit()
+    except Exception as e:
+        logger.warning("Recover stale scheduled syncs failed (non-fatal): %s", e)
 
 
 async def stop_scheduler_async() -> None:

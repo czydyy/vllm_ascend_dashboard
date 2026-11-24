@@ -97,6 +97,7 @@ class UserBase(BaseModel):
     """用户基础 Schema"""
     username: str = Field(..., min_length=3, max_length=50, pattern=r'^[a-zA-Z0-9_-]+$')
     email: str | None = Field(None, max_length=100)
+    phone: str | None = Field(None, max_length=32)
 
     @field_validator('email')
     @classmethod
@@ -122,6 +123,7 @@ class UserCreate(UserBase):
 class UserUpdate(BaseModel):
     """更新用户 Schema"""
     email: str | None = None
+    phone: str | None = None
     role: str | None = None
     is_active: bool | None = None
 
@@ -1133,6 +1135,41 @@ from .alert_rules import (
     AlertRuleResponse,
     AlertRuleUpdate,
 )
+from .contributor_board import (
+    BuildOptimizationStats,
+    BuildPlanEvaluateRequest,
+    BuildPlanListFilter,
+    BuildPlanListResponse,
+    BuildPlanResponse,
+    ClassificationSummary,
+    ClassificationTrendPoint,
+    ClassificationTrendResponse,
+    CommitClassificationResponse,
+    ContributorBase,
+    ContributorBoardSetting,
+    ContributorBoardSettingsResponse,
+    ContributorDetailResponse,
+    ContributorListFilter,
+    ContributorListResponse,
+    ContributorOverviewStats,
+    ContributorRankingItem,
+    ContributorRankingResponse,
+    ContributorResponse,
+    ContributorSyncRequest,
+    ContributorSyncResponse,
+    ContributorSyncScheduleConfig,
+    ContributorSyncScheduleUpdateRequest,
+    ContributorTrendPoint,
+    ContributorTrendResponse,
+    QuadrantConfig,
+    QuadrantDataResponse,
+    QuadrantPoint,
+    RoleThresholdsConfig,
+    ScoringWeightsConfig,
+    UpdateQuadrantConfigRequest,
+    UpdateRoleThresholdsRequest,
+    UpdateScoringWeightsRequest,
+)
 from .daily_summary import (
     DailySummaryConfigResponse,
     DailySummaryListItem,
@@ -1191,11 +1228,11 @@ from .resource_dashboard import (
     KubernetesClusterResponse,
     KubernetesClusterTestResponse,
     KubernetesClusterUpdate,
+    PodSchedulingDiagnosticsResponse,
     ResourceDashboardResponse,
     ResourceNodeInfo,
     ResourcePodInfo,
     ResourcePodTimelineResponse,
-    PodSchedulingDiagnosticsResponse,
     ResourceQuantity,
 )
 from .resource_metrics import (
@@ -1227,39 +1264,4 @@ from .test_board import (
     TestOverviewResponse,
     TestRunResponse,
     TestSuiteResponse,
-)
-from .contributor_board import (
-    BuildOptimizationStats,
-    BuildPlanEvaluateRequest,
-    BuildPlanListFilter,
-    BuildPlanListResponse,
-    BuildPlanResponse,
-    ClassificationSummary,
-    ClassificationTrendPoint,
-    ClassificationTrendResponse,
-    CommitClassificationResponse,
-    ContributorBase,
-    ContributorBoardSetting,
-    ContributorBoardSettingsResponse,
-    ContributorDetailResponse,
-    ContributorListFilter,
-    ContributorListResponse,
-    ContributorOverviewStats,
-    ContributorRankingItem,
-    ContributorRankingResponse,
-    ContributorResponse,
-    ContributorSyncRequest,
-    ContributorSyncResponse,
-    ContributorSyncScheduleConfig,
-    ContributorSyncScheduleUpdateRequest,
-    ContributorTrendPoint,
-    ContributorTrendResponse,
-    QuadrantConfig,
-    QuadrantDataResponse,
-    QuadrantPoint,
-    RoleThresholdsConfig,
-    ScoringWeightsConfig,
-    UpdateQuadrantConfigRequest,
-    UpdateRoleThresholdsRequest,
-    UpdateScoringWeightsRequest,
 )

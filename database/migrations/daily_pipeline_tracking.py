@@ -1,4 +1,7 @@
 """Create tracking tables without changing existing users or collection data."""
+from sqlalchemy import inspect, text
+
+from database.migrations.daily_pipeline_version_flow import run as migrate_version_flow
 from infrastructure.db.base import engine
 from infrastructure.persistence.models import (
     Base,
@@ -8,9 +11,6 @@ from infrastructure.persistence.models import (
     DailyPipelineProcessNodeExecution,
     DailyPipelineVersionFlow,
 )
-from sqlalchemy import inspect, text
-
-from database.migrations.daily_pipeline_version_flow import run as migrate_version_flow
 
 
 async def run():

@@ -21,7 +21,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -958,19 +958,23 @@ class CIDailyReportBuilder:
 
         返回 { triggered, skipped, total_failures, errors }；单条入队失败不中断整体。
         """
-        from sqlalchemy import and_ as _and
 
         from failure_analysis.failure_analysis import FailureAnalysisService
         from infrastructure.persistence.models import JobFailureAnalysis as _JFA
         from infrastructure.tasks.task_manager import TaskManager
 
         failures = report.get("failures", [])
-        # 仅 conclusion=failure 且尚无 AI 分析记录（analysis_id 为空）的失败项
+        # 尚无 AI 分析记录，或上次分析失败/取消/降级/待分析的失败项均需（重新）分析。
+        # 仅跳过「分析中」与已成功的记录，避免重复入队。
+        retryable_statuses = {"failed", "cancelled", "degraded", "pending"}
         targets = [
             f for f in failures
             if (f.get("conclusion") or "").lower() == "failure"
             and f.get("job_id")
-            and not f.get("analysis_id")
+            and (
+                not f.get("analysis_id")
+                or (f.get("analysis_status") or "") in retryable_statuses
+            )
         ]
         if not targets:
             return {"triggered": 0, "skipped": 0, "total_failures": len(failures), "errors": []}
@@ -1358,7 +1362,6 @@ class CIDailyReportBuilder:
     def _case_stats(case_runs) -> dict[str, Any]:
         if not case_runs:
             return {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "pass_rate": 0.0}
-        passed = sum(1 for c in case_runs if (c.result or "").lower() in PASSED_RESULTS | SKIPPED_RESULTS)
         failed = sum(1 for c in case_runs if (c.result or "").lower() in FAILED_RESULTS)
         skipped = sum(1 for c in case_runs if (c.result or "").lower() in SKIPPED_RESULTS)
         exec_total = len(case_runs) - skipped

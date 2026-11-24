@@ -1,5 +1,8 @@
 """Explicit sharing of a Daily failure's active processing flow."""
 
+from sqlalchemy import or_, select, update
+
+from daily_pipeline.version_resolution import share_version_flow
 from infrastructure.persistence.daily_pipeline_tracking import (
     ACTIVE,
     FAILURE_NOTIFICATION_STAGE,
@@ -9,9 +12,6 @@ from infrastructure.persistence.daily_pipeline_tracking import (
 from infrastructure.persistence.models import DailyPipelineFailure as Failure
 from infrastructure.persistence.models import DailyPipelineIssue as Issue
 from infrastructure.persistence.models import DailyPipelineProcessNode as Node
-from sqlalchemy import or_, select, update
-
-from daily_pipeline.version_resolution import share_version_flow
 
 
 async def share_processing_flow(db, identities, target_id):

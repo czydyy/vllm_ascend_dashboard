@@ -23,6 +23,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from contributor_board.classifier import classify_commit
 from contributor_board.role_analytics import detect_roles
 from contributor_board.scoring_engine import (
@@ -46,8 +49,6 @@ from infrastructure.persistence.models import (
     ImageBuildPlan,
 )
 from infrastructure.tasks.background_task import BackgroundTaskTracker
-from sqlalchemy import delete, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 # ── 日度明细补录常量 ─────────────────────────────────────────────
 DAILY_FLUSH_EVERY = 50   # 每处理 N 个 PR 提交一次 DB（避免 session 长期持有大量未提交对象）
@@ -74,6 +75,22 @@ def _is_doc_file(filename: str) -> bool:
         return True
     ext = low[low.rfind("."):]
     return ext in _DOC_EXT
+
+
+def _min_dt(left, right):
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return min(left, right)
+
+
+def _max_dt(left, right):
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return max(left, right)
 
 
 def _empty_profile() -> dict[str, Any]:
@@ -148,6 +165,7 @@ class ContributorSyncCollector:
         since: datetime | None = None,
         until: datetime | None = None,
         commit_profiles: bool = True,
+        full_resync: bool = True,
     ) -> SyncResult:
         start_time = datetime.now(UTC)
         result = SyncResult()
@@ -184,6 +202,7 @@ class ContributorSyncCollector:
         interrupted = False
         cancelled = False
         skipped = 0
+        processed_since_flush = 0
 
         try:
             prs = await self._fetch_prs(since, until)
@@ -204,6 +223,38 @@ class ContributorSyncCollector:
                 await self.progress_callback(5, f"Fetched {len(prs)} PRs, processing...")
 
             total = len(prs)
+
+            async def _flush_and_checkpoint(reason: str) -> None:
+                """提交当前批次并写入与已提交数据对齐的断点。
+
+                全量同步原先只在结束时 commit，导致一个事务里堆积数万条
+                PR/commit 行；SQLAlchemy 的 autoflush 会在每次查询前把整个
+                pending 队列刷一遍，数据处理到中途后呈 O(n²) 退化，表现为
+                进度长时间停住。这里按批次提交，既避免长事务，也让断点与
+                已落库的日度数据保持一致，取消/限流后可安全续跑。
+                """
+                nonlocal processed_since_flush
+                try:
+                    await self.db.commit()
+                except Exception as flush_exc:
+                    logger.warning("Contributor sync flush failed: %s", flush_exc)
+                    try:
+                        await self.db.rollback()
+                    except Exception:
+                        pass
+                    return
+                processed_since_flush = 0
+                try:
+                    await self._save_checkpoint(
+                        profiles, pr_numbers_seen,
+                        last_processed_pr, total,
+                        since, until,
+                        len(result.errors),
+                        reason,
+                    )
+                except Exception as ckpt_exc:
+                    logger.error("Failed to save checkpoint: %s", ckpt_exc)
+
             for idx, pr in enumerate(prs, 1):
                 pr_number = pr.get("number")
                 if pr_number is None:
@@ -215,10 +266,11 @@ class ContributorSyncCollector:
                         if await self.cancel_check_func():
                             logger.info("Contributor sync cancelled at PR #%s", pr_number)
                             cancelled = True
-                            try:
-                                await self.db.rollback()
-                            except Exception:
-                                pass
+                            # 先提交本批次已处理完的数据再落断点，保证再次触发时
+                            # 能从当前位置续跑，而不是从头开始。
+                            await _flush_and_checkpoint(
+                                f"cancelled at PR #{pr_number} ({idx}/{total})"
+                            )
                             if self.progress_callback:
                                 await self.progress_callback(
                                     99, f"Cancelled at PR #{pr_number} ({idx}/{total})"
@@ -243,40 +295,30 @@ class ContributorSyncCollector:
                 try:
                     await self._process_pr(pr, pr_number, profiles, pr_numbers_seen, result)
                     last_processed_pr = pr_number
+                    processed_since_flush += 1
+                    if processed_since_flush >= DAILY_FLUSH_EVERY:
+                        await _flush_and_checkpoint(f"periodic at {idx}/{total}")
                 except GitHubRateLimitError as e:
                     # 限流（客户端层已等待 RESET 窗口仍失败）：
-                    # 保存断点 + 回滚未提交的 DB 变更，重新触发时从断点续跑
+                    # 当前 PR 尚未写入，先移出已完成集合，再提交此前成功的 PR
+                    # 并保存断点，重新触发时从断点续跑。
+                    pr_numbers_seen.discard(pr_number)
                     logger.error(
                         "Rate limited at PR #%s, saving checkpoint and aborting: %s",
                         pr_number, e,
                     )
                     result.errors.append(f"Rate limit at PR #{pr_number}: {e}")
-                    try:
-                        await self.db.rollback()
-                    except Exception:
-                        pass
-                    try:
-                        await self._save_checkpoint(
-                            profiles, pr_numbers_seen,
-                            last_processed_pr, total,
-                            since, until,
-                            len(result.errors),
-                            str(e),
-                        )
-                    except Exception as ckpt_exc:
-                        logger.error("Failed to save checkpoint: %s", ckpt_exc)
+                    await _flush_and_checkpoint(f"rate limit at PR #{pr_number}")
                     interrupted = True
                     break
                 except GitHubAPIError as e:
+                    pr_numbers_seen.discard(pr_number)
                     logger.error("API error PR #%s: %s", pr_number, e)
                     result.errors.append(f"API error PR #{pr_number}: {e}")
                 except Exception as e:
+                    pr_numbers_seen.discard(pr_number)
                     logger.error("Unexpected error PR #%s: %s", pr_number, e, exc_info=True)
                     result.errors.append(f"PR #{pr_number}: {e}")
-                    try:
-                        await self.db.rollback()
-                    except Exception:
-                        pass
                     continue
 
             if interrupted:
@@ -299,11 +341,24 @@ class ContributorSyncCollector:
             else:
                 if skipped:
                     logger.info("Skipped %d already-processed PRs from checkpoint", skipped)
+                # 先把最后一批日度明细落库，避免画像重建期间长事务继续膨胀
+                try:
+                    await self.db.commit()
+                except Exception as flush_exc:
+                    logger.warning("Final daily flush failed: %s", flush_exc)
+                    try:
+                        await self.db.rollback()
+                    except Exception:
+                        pass
+                processed_since_flush = 0
                 # 全量重建：在同一事务内清空并写入，commit 才一次性生效（原子化）
                 # commit_profiles=False 时，由调用方统一 commit（便于外层原子控制）
-                await self._rebuild_profiles(profiles, result, commit_on_success=commit_profiles)
-                # 清理本次同步窗口之外 / 已消失的日度明细，保证 daily 表与本次 PR 集一致
-                await self._cleanup_stale_daily()
+                if full_resync:
+                    await self._rebuild_profiles(profiles, result, commit_on_success=commit_profiles)
+                    # 仅全量同步才清理窗口外的历史日度明细
+                    await self._cleanup_stale_daily()
+                else:
+                    await self._merge_profiles(profiles, result, commit_on_success=commit_profiles)
                 # 同步完成：清除断点
                 await self._clear_checkpoint()
 
@@ -529,7 +584,7 @@ class ContributorSyncCollector:
 
         title = pr.get("title") or f"PR #{pr_number}"
         html_url = pr.get("html_url") or f"https://github.com/{project}/pull/{pr_number}"
-        labels = [l.get("name") for l in (pr.get("labels") or []) if l.get("name")]
+        labels = [label.get("name") for label in (pr.get("labels") or []) if label.get("name")]
         body = pr.get("body") or ""
 
         if row is None:
@@ -590,8 +645,6 @@ class ContributorSyncCollector:
 
         pr_title = pr.get("title") or f"PR #{pr_number}"
         pr_desc = pr.get("body") or ""
-        html_url_pr = pr.get("html_url") or f"https://github.com/{project}/pull/{pr_number}"
-
         for commit in commits:
             sha = commit.get("sha", "")
             if not sha:
@@ -815,7 +868,7 @@ class ContributorSyncCollector:
 
             # 校验时间窗口是否一致
             # until 允许 checkpoint 保存了原"至今"结束日期，新的"至今"请求可以续跑；
-            # 但显式修改了结束日期时必须丢弃旧 checkpoint，避免窗口扩大后残留状态。
+            # 只有当前结束日期早于断点（窗口缩小）时才丢弃，避免残留状态。
             cp_since: date = cp.since_date
             cp_until: date | None = cp.until_date
             since_d: date = since.date()
@@ -828,9 +881,9 @@ class ContributorSyncCollector:
                 cdb.delete(cp)
                 await cdb.commit()
                 return None
-            if cp_until is not None and cp_until != until_d:
+            if cp_until is not None and cp_until > until_d:
                 logger.info(
-                    "Checkpoint until mismatch (%s vs current %s), discarding",
+                    "Checkpoint until is ahead of current window (%s vs %s), discarding",
                     cp_until, until_d,
                 )
                 cdb.delete(cp)
@@ -920,13 +973,13 @@ class ContributorSyncCollector:
 
     @staticmethod
     def _extract_employee_id(user_info: dict[str, Any], email: str) -> str | None:
-        for text in (
+        for candidate in (
             email, user_info.get("email", ""), user_info.get("bio", ""),
             user_info.get("company", ""), user_info.get("name", ""),
             user_info.get("login", ""),
         ):
-            if text:
-                matches = _EMPLOYEE_ID_RE.findall(text)
+            if candidate:
+                matches = _EMPLOYEE_ID_RE.findall(candidate)
                 if matches:
                     return matches[0]
         return None
@@ -1121,15 +1174,141 @@ class ContributorSyncCollector:
             created, self.repo_name, commit_on_success,
         )
 
+    async def _merge_profiles(
+        self,
+        profiles: dict[str, dict[str, Any]],
+        result: SyncResult,
+        *,
+        commit_on_success: bool = True,
+    ) -> None:
+        if not profiles:
+            logger.warning(
+                "_merge_profiles: 0 profiles for %s, skipping to preserve existing data",
+                self.repo_name,
+            )
+            result.contributors_synced = 0
+            return
+
+        now = datetime.now(UTC)
+        active_cutoff = (now - timedelta(days=90)).date()
+
+        existing_rows = (
+            await self.db.execute(
+                select(ContributorProfile).where(
+                    ContributorProfile.repo_name == self.repo_name
+                )
+            )
+        ).scalars().all()
+        existing_map = {row.login: row for row in existing_rows}
+
+        contributor_cache: dict[str, Contributor | None] = {}
+        affected = 0
+        for login, prof in profiles.items():
+            email = prof.pop("_email", "") or ""
+            new_active = sum(1 for d in prof["active_days"] if d >= active_cutoff)
+
+            row = existing_map.get(login)
+            if row is None:
+                row = ContributorProfile(repo_name=self.repo_name, login=login)
+                self.db.add(row)
+                first_seen = prof["first_seen"]
+                last_seen = prof["last_seen"]
+                commit_count = prof["commits"]
+                code_files = prof["code_files"]
+                doc_files = prof["doc_files"]
+                pr_merged = prof["pr_merged"]
+                pr_open = prof["pr_open"]
+                pr_closed = prof["pr_closed"]
+                review_count = prof["review_count"]
+                approval_count = prof["approval_count"]
+                active_days_90 = new_active
+            else:
+                first_seen = _min_dt(row.first_seen, prof["first_seen"])
+                last_seen = _max_dt(row.last_seen, prof["last_seen"])
+                commit_count = (row.commit_count or 0) + prof["commits"]
+                code_files = (row.code_files or 0) + prof["code_files"]
+                doc_files = (row.doc_files or 0) + prof["doc_files"]
+                pr_merged = (row.pr_merged or 0) + prof["pr_merged"]
+                pr_open = (row.pr_open or 0) + prof["pr_open"]
+                pr_closed = (row.pr_closed or 0) + prof["pr_closed"]
+                review_count = (row.review_count or 0) + prof["review_count"]
+                approval_count = (row.approval_count or 0) + prof["approval_count"]
+                active_days_90 = min(90, (row.active_days_90 or 0) + new_active)
+
+            span_days = 0
+            if first_seen and last_seen:
+                span_days = (last_seen - first_seen).days
+
+            pr_total = pr_merged + pr_open + pr_closed
+            review_ratio = round(review_count / max(1, review_count + pr_total), 4)
+            metrics = {
+                "commit_count": commit_count,
+                "code_files": code_files,
+                "doc_files": doc_files,
+                "pr_merged": pr_merged,
+                "pr_open": pr_open,
+                "pr_closed": pr_closed,
+                "active_days_90": active_days_90,
+                "span_days": span_days,
+                "review_count": review_count,
+                "approval_count": approval_count,
+            }
+            score = calculate_score(metrics)
+            tier = assign_tier(score, active_days_90)
+            role = infer_role(metrics)
+
+            if login not in contributor_cache:
+                contributor_cache[login] = await self._upsert_contributor(
+                    login,
+                    {"id": prof.get("_github_id"), "name": prof.get("_name"),
+                     "avatar_url": prof.get("_avatar_url")},
+                    email,
+                )
+            contributor = contributor_cache[login]
+
+            roles = detect_roles(
+                merged_pr_count=pr_merged,
+                review_count=review_count,
+                approval_count=approval_count,
+                merge_count=pr_merged,
+                code_additions=code_files,
+            )
+            if contributor and contributor.role_types != roles:
+                contributor.role_types = roles
+
+            row.contributor_id = contributor.id if contributor else None
+            row.commit_count = commit_count
+            row.code_files = code_files
+            row.doc_files = doc_files
+            row.pr_merged = pr_merged
+            row.pr_open = pr_open
+            row.pr_closed = pr_closed
+            row.active_days_90 = active_days_90
+            row.span_days = span_days
+            row.review_count = review_count
+            row.approval_count = approval_count
+            row.review_ratio = review_ratio
+            row.total_score = score
+            row.tier = tier
+            row.role = role
+            row.first_seen = first_seen
+            row.last_seen = last_seen
+            affected += 1
+
+        if commit_on_success:
+            await self.db.commit()
+        result.contributors_synced = affected
+        logger.info(
+            "Merged contributor_profiles: %d rows for %s (commit=%s)",
+            affected, self.repo_name, commit_on_success,
+        )
+
     # ── 私有方法：Build Plan（保留）────────────────────────────────
 
     @staticmethod
     def _derive_build_plan(
         commit_types: list[str], files_changed: list[str], additions: int, deletions: int
     ) -> tuple[str, float, str]:
-        has_doc = "Doc" in commit_types
-        has_test = "Test" in commit_types
-        has_misc = "Misc" in commit_types
         has_ci = "CI" in commit_types
         has_revert = "Revert" in commit_types
         has_perf = "Performance" in commit_types
@@ -1255,6 +1434,7 @@ async def sync_contributors(
     repo_name: str | None = None,
     progress_callback=None,
     cancel_check_func=None,
+    full_resync: bool = False,
 ) -> SyncResult:
     """执行贡献者数据同步的主入口（多仓库，并行）。"""
     import asyncio
@@ -1291,6 +1471,7 @@ async def sync_contributors(
         result = SyncResult(errors=[f"Repo {repo_key}: skipped"])
         try:
             async with GitHubClient(token=token, owner=owner, repo=repo) as github_client:
+                github_client.cancel_check_func = cancel_check_func
                 async with AsyncSessionLocal() as db:
                     async def repo_progress(pct: int, msg: str):
                         if progress_callback:
@@ -1302,7 +1483,10 @@ async def sync_contributors(
                         cancel_check_func=cancel_check_func,
                     )
                     # collect 不再自己提交，由外层统一 commit，实现 Build Plan + 画像原子化
-                    result = await collector.collect(since=since_date, until=until_date, commit_profiles=False)
+                    result = await collector.collect(
+                        since=since_date, until=until_date,
+                        commit_profiles=False, full_resync=full_resync,
+                    )
                     if result.total_prs_scanned == 0:
                         # 0 PR：可能是 token 失效 / 网络异常 / 日期范围无 PR，
                         # 此时 rebuild 已被内部跳过，不应 commit（保留旧数据）
@@ -1376,22 +1560,26 @@ async def sync_full_task_func(params: dict, tracker) -> dict:
     since_s = params.get("since_date")
     until_s = params.get("until_date")
     repo_name = params.get("repo_name")
+    full_resync = params.get("sync_type") == "full"
 
     since_dt = datetime.fromisoformat(since_s) if since_s else None
     until_dt = datetime.fromisoformat(until_s) if until_s else None
 
     async def _progress(pct: int, msg: str):
-        await tracker.update_status("running", msg, float(pct))
+        # 用户已取消时不再回写 running/进度，避免把取消状态覆盖回去
         if record_id:
             try:
                 async with _SL() as db:
                     rec = await db.get(_CSR, record_id)
+                    if rec and rec.status == "cancelled":
+                        return
                     if rec:
                         rec.progress_percent = pct
                         rec.progress_message = msg
                         await db.commit()
             except Exception:
                 pass
+        await tracker.update_status("running", msg, float(pct))
 
     async def _cancel_check() -> bool:
         try:
@@ -1415,6 +1603,7 @@ async def sync_full_task_func(params: dict, tracker) -> dict:
             since_date=since_dt, until_date=until_dt,
             repo_name=repo_name, progress_callback=_progress,
             cancel_check_func=_cancel_check,
+            full_resync=full_resync,
         )
     except Exception as e:
         logger.error("sync_full_task_func failed: %s", e, exc_info=True)
@@ -1832,7 +2021,9 @@ async def backfill_daily_task_func(params: dict, tracker) -> None:
     签名匹配 BackgroundTaskTracker.start() 的 task_func 要求：
         async def task_func(params: dict, tracker: BackgroundTaskTracker)
     """
-    from datetime import date as _date, datetime as _dt, UTC as _UTC
+    from datetime import UTC as _UTC
+    from datetime import datetime as _dt
+
     from infrastructure.db.base import SessionLocal as _SL
     from infrastructure.persistence.models import ContributorSyncRecord as _CSR
 

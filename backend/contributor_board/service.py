@@ -14,24 +14,19 @@
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from contributor_board.classifier import classify_commit
-from contributor_board.quadrant_engine import calculate_quadrants
-from contributor_board.scoring_engine import (
-    assign_tier,
-    calculate_score,
-    get_default_weights,
-    recalculate_all_scores,
-)
+from sqlalchemy import and_, delete, func, or_, select
+
 from contracts.schemas.contributor_board import (
     BuildOptimizationStats,
     BuildPlanListResponse,
     BuildPlanResponse,
+    ContributorBoardSetting,
+    ContributorBoardSettingsResponse,
     ContributorDetailResponse,
     ContributorListFilter,
     ContributorListResponse,
@@ -42,20 +37,26 @@ from contracts.schemas.contributor_board import (
     ContributorSyncHistoryResponse,
     ContributorSyncRecordResponse,
     ContributorSyncResponse,
+    ContributorSyncScheduleConfig,
     ContributorSyncSummary,
     ContributorTrendPoint,
     ContributorTrendResponse,
-    ContributorBoardSettingsResponse,
-    QuadrantPoint,
     QuadrantDataResponse,
+    QuadrantPoint,
     RoleStats,
-    ScoringWeightsConfig,
-    ContributorBoardSetting,
-    ContributorSyncScheduleConfig,
-    UpdateQuadrantConfigRequest,
-    UpdateScoringWeightsRequest,
-    UpdateRoleThresholdsRequest,
     RoleThresholdsConfig,
+    ScoringWeightsConfig,
+    UpdateQuadrantConfigRequest,
+    UpdateRoleThresholdsRequest,
+    UpdateScoringWeightsRequest,
+)
+from contributor_board.classifier import classify_commit
+from contributor_board.quadrant_engine import calculate_quadrants
+from contributor_board.scoring_engine import (
+    assign_tier,
+    calculate_score,
+    get_default_weights,
+    recalculate_all_scores,
 )
 from infrastructure.persistence.models import (
     Contributor,
@@ -68,7 +69,6 @@ from infrastructure.persistence.models import (
     ImageBuildPlan,
 )
 from infrastructure.tasks.background_task import BackgroundTaskTracker
-from sqlalchemy import and_, delete, func, or_, select
 
 logger = logging.getLogger(__name__)
 
@@ -203,13 +203,10 @@ class ContributorBoardService:
         if tier:
             base = base.where(ContributorProfile.tier == tier)
 
-        # 时间窗过滤：宽表只存全量累计（first_seen..last_seen），无日度明细。
-        # 按 days 窗口过滤"窗口内有活动"的贡献者：last_seen >= today - days。
-        # 同时按 max(days, active_days_90)/90 把 7 维指标缩放到窗口内估计值，
-        # 再用 scoring_engine 重算 score/tier，让 days 选项真正影响榜单。
+        # 时间窗不用于过滤贡献者：榜单始终返回全量贡献者，
+        # 仅按窗口内活跃程度调整评分，使近期不活跃者分数下降而不是消失。
         days = max(1, int(days))
         window_start = date.today() - timedelta(days=days)
-        base = base.where(ContributorProfile.last_seen >= window_start)
 
         rows = (await db.execute(base)).scalars().all()
 
@@ -223,14 +220,15 @@ class ContributorBoardService:
         )
         scale = min(1.0, days / 90.0)  # active_days_90 是 90 天窗口值；days>=90 不缩放
         for r in rows:
+            active_in_window = r.last_seen is not None and r.last_seen >= window_start
             active = r.active_days_90 or 0
-            if active > 0:
-                # 窗口内活跃天数估计：min(active * scale, days)
-                # 当 days>=90 时 scale=1.0，active 不变
-                r.active_days_90 = max(1, int(active * scale)) if scale < 1.0 else active
-            # span_days 缩放到窗口内（last_seen - first_seen 跨度，窗口内最大为 days）
-            r.span_days = min(r.span_days or 0, days)
-            # 重算 score + tier
+            if active_in_window:
+                if scale < 1.0:
+                    r.active_days_90 = max(1, int(active * scale))
+                r.span_days = min(r.span_days or 0, days)
+            else:
+                r.active_days_90 = 0
+                r.span_days = 0
             metrics = {
                 "commit_count": r.commit_count or 0,
                 "code_files": r.code_files or 0,
@@ -241,6 +239,12 @@ class ContributorBoardService:
                 "active_days_90": r.active_days_90 or 0,
                 "span_days": r.span_days or 0,
             }
+            if not active_in_window:
+                for key in (
+                    "commit_count", "code_files", "doc_files",
+                    "pr_merged", "pr_open", "pr_closed",
+                ):
+                    metrics[key] = 0
             r.total_score = calculate_score(metrics, weights)
             r.tier = assign_tier(r.total_score, r.active_days_90 or 0)
 
@@ -303,7 +307,6 @@ class ContributorBoardService:
     async def get_quadrant_data(
         self, db, repo_name: str | None = None, y_axis_type: str | None = None
     ) -> QuadrantDataResponse:
-        base = select(ContributorProfile, Contributor)
         stmt = (
             select(ContributorProfile)
         )
@@ -367,7 +370,6 @@ class ContributorBoardService:
 
         developers = [r for r in rows if r.role == "developer"]
         reviewers = [r for r in rows if r.role == "reviewer"]
-        mixed = [r for r in rows if r.role == "contributor"]
 
         def _avg(lst: list[ContributorProfile]) -> float:
             return round(sum(r.total_score or 0 for r in lst) / len(lst), 2) if lst else 0.0
@@ -577,6 +579,9 @@ class ContributorBoardService:
         full_resync: bool = False, repo_name: str | None = None,
         trigger_source: str = "api",
     ) -> ContributorSyncResponse:
+        # 未指定起始日期时等价于从历史起点扫描，必须走全量重建，
+        # 否则增量 merge 会把整段历史重复累加到已有画像上。
+        effective_full = full_resync or (since_date is None and until_date is None)
         # 已有 running 任务则拒绝
         running = (
             await db.execute(
@@ -591,7 +596,7 @@ class ContributorBoardService:
         now = datetime.now(UTC)
         record = ContributorSyncRecord(
             repo_name=repo_name,
-            sync_type="full" if full_resync else "incremental",
+            sync_type="full" if effective_full else "incremental",
             status="running",
             since_date=since_date,
             until_date=until_date,
@@ -617,7 +622,7 @@ class ContributorBoardService:
             task_func=sync_full_task_func,
             task_params={
                 "sync_record_id": record_id,
-                "sync_type": "full" if full_resync else "incremental",
+                "sync_type": "full" if effective_full else "incremental",
                 "since_date": since_date.isoformat() if since_date else None,
                 "until_date": until_date.isoformat() if until_date else None,
                 "repo_name": repo_name,
@@ -809,6 +814,7 @@ class ContributorBoardService:
                 since_date=since_dt, until_date=until_dt,
                 repo_name=repo_name, progress_callback=_progress,
                 cancel_check_func=_cancel_check,
+                full_resync=full_resync,
             )
             async with AsyncSessionLocal() as db:
                 rec = await db.get(ContributorSyncRecord, record_id)
@@ -1036,7 +1042,10 @@ class ContributorBoardService:
         窗口：默认最近 90 天；可被 period_start / period_end 覆盖。
         """
         from contracts.schemas.contributor_board import (
-            CommitTrendPoint, ReviewTrendPoint, ScoreTrendPoint, ExtendedTrendResponse,
+            CommitTrendPoint,
+            ExtendedTrendResponse,
+            ReviewTrendPoint,
+            ScoreTrendPoint,
         )
 
         today = date.today()
@@ -1166,7 +1175,7 @@ class ContributorBoardService:
         返回最近 {years} 年的格子（date + commit_count + weekDay 0=Mon..6=Sun）。
         weekDay 按 ISO weekday（周一=0，周日=6）与 GitHub 风格保持一致。
         """
-        from contracts.schemas.contributor_board import HeatmapDataPoint, ContributorHeatmapResponse
+        from contracts.schemas.contributor_board import ContributorHeatmapResponse, HeatmapDataPoint
 
         today = date.today()
         ws = today - timedelta(days=365 * max(1, years))
@@ -1203,7 +1212,9 @@ class ContributorBoardService:
         从 commit message 用 classify_commit 推断类型。
         """
         from contracts.schemas.contributor_board import (
-            ModuleDistributionItem, TypeDistributionItem, ContributorDistributionResponse,
+            ContributorDistributionResponse,
+            ModuleDistributionItem,
+            TypeDistributionItem,
         )
 
         stmt = select(DailyCommit).where(DailyCommit.author == login)
@@ -1257,7 +1268,10 @@ class ContributorBoardService:
         self, db, login: str, limit: int = 20,
     ) -> dict:
         """提交时间线：最近 limit 条 commit，按 committed_at desc。"""
-        from contracts.schemas.contributor_board import TimelineCommitItem, ContributorTimelineResponse
+        from contracts.schemas.contributor_board import (
+            ContributorTimelineResponse,
+            TimelineCommitItem,
+        )
 
         stmt = (
             select(DailyCommit)
@@ -1292,8 +1306,6 @@ class ContributorBoardService:
     # ══════════════════════════ 内部工具 ══════════════════════════
 
     def _to_ranking_item(self, r: ContributorProfile, rank: int) -> ContributorRankingItem:
-        pr_total = (r.pr_merged or 0) + (r.pr_open or 0) + (r.pr_closed or 0)
-        merge_rate = round((r.pr_merged or 0) / pr_total, 4) if pr_total else 0.0
         return ContributorRankingItem(
             login=r.login,
             score=r.total_score or 0,
