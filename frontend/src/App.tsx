@@ -9,6 +9,7 @@ import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import CIBoard from './pages/CIBoard'
 import WorkflowDetail from './pages/WorkflowDetail'
+import WorkflowActions from './pages/WorkflowActions'
 import JobDetail from './pages/JobDetail'
 import JobRuns from './pages/JobRuns'
 import CIDailyReport from './pages/CIDailyReport'
@@ -49,6 +50,7 @@ import LogCenter from './pages/LogCenter'
 import ShareReport from './pages/ShareReport'
 import ReleaseManagement from './components/release/ReleaseManagement'
 import BuildRunDetail from './pages/BuildRunDetail'
+import ImageBuildMonitor from './pages/ImageBuildMonitor'
 import { useCurrentUser } from './hooks/useCurrentUser'
 import { credentialsRejected } from './services/api'
 import { appBasePath } from './utils/basePath'
@@ -210,6 +212,8 @@ function App() {
             }>
               <Route index element={<Dashboard />} />
               <Route path="ci" element={<CIBoard />} />
+              <Route path="workflow-actions" element={<WorkflowActions />} />
+              <Route path="image-build-monitor" element={<ImageBuildMonitor />} />
               <Route path="daily-pipeline">
                 <Route index element={<Navigate to="overview" replace />} />
                 <Route path="overview" element={<DailyPipelineOverview />} />
@@ -323,15 +327,16 @@ function App() {
                   </AdminRoute>
                 }
               />
-              {/* SMTP 邮件服务器（管理员） */}
+              {/* 通知服务（管理员） */}
               <Route
-                path="admin/smtp-config"
+                path="admin/notifications"
                 element={
                   <AdminRoute>
                     <SmtpConfig />
                   </AdminRoute>
                 }
               />
+              <Route path="admin/smtp-config" element={<Navigate to="/admin/notifications" replace />} />
               {/* 每日运行报告（管理员） */}
               <Route
                 path="admin/daily-report"

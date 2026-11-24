@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 小时
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     KUBECONFIG_ENCRYPTION_KEY: str | None = None
+    WORKFLOW_ACTIONS_ENCRYPTION_KEY: str | None = None
 
     # Resource metrics can be collected through the production API when the
     # local Docker host cannot reach the Kubernetes API networks directly.
@@ -155,6 +156,11 @@ class Settings(BaseSettings):
     DAILY_SUMMARY_ENABLED: bool = True  # 是否启用每日总结生成任务
     DAILY_SUMMARY_CRON_HOUR: int = 8  # 每日总结生成时间（小时），默认早上 8 点
     DAILY_SUMMARY_CRON_MINUTE: int = 0  # 每日总结生成时间（分钟）
+
+    # 镜像构建监控与通知
+    IMAGE_BUILD_MONITOR_ENABLED: bool = True
+    IMAGE_BUILD_MONITOR_INTERVAL_MINUTES: int = 10
+    IMAGE_BUILD_MONITOR_SYNC_REMOTE: bool = True
 
     # 每日运行报告邮件推送配置（调度相关）
     REPORT_ENABLED: bool = True

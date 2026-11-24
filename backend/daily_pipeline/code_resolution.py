@@ -4,6 +4,12 @@ import logging
 import re
 from datetime import UTC, timedelta
 
+from sqlalchemy import case, func, select, update
+
+from daily_pipeline.collection_source import utc_datetime
+from daily_pipeline.cron import schedule_trigger
+from daily_pipeline.pull_requests import located_pull_request
+from daily_pipeline.trigger_config import TRIGGER_TASK
 from infrastructure.clients.daily_pipeline_collection import CollectionSourceError
 from infrastructure.persistence.daily_pipeline_schedules import enabled_schedule
 from infrastructure.persistence.daily_pipeline_settings import (
@@ -26,12 +32,6 @@ from infrastructure.persistence.models import DailyPipelineIssue as Issue
 from infrastructure.persistence.models import DailyPipelineProcessNode as Node
 from infrastructure.persistence.models import DailyPipelineProcessNodeExecution as Execution
 from infrastructure.persistence.models import DailyPipelineTriggerHistory as History
-from sqlalchemy import case, func, select, update
-
-from daily_pipeline.collection_source import utc_datetime
-from daily_pipeline.cron import schedule_trigger
-from daily_pipeline.pull_requests import located_pull_request
-from daily_pipeline.trigger_config import TRIGGER_TASK
 
 logger = logging.getLogger(__name__)
 SOLVED_BY = re.compile(

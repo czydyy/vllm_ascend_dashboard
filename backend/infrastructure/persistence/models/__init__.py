@@ -54,8 +54,13 @@ __all__ = [
     "ContributorScoringVersion", "ContributorScoreSnapshot", "ContributorScoreUpdateAudit",
     "ContributorAIReport",
     "ReleaseWorkflow", "ReleaseBuildRun", "ReleaseBuildGroup",
+    "ImageBuildMonitorTarget", "ImageBuildAlert",
     "ReleaseThirdPartyVersion", "ReleaseThirdPartyBaseline",
+    "WorkflowActionLog", "WorkflowActionPermission",
+    "WorkflowActionSchedule", "WorkflowSchedulePermission",
     "ReleaseAIEvaluation", "ReleaseAnalysisTask",
+    "NotificationContact", "NotificationGroup", "NotificationGroupMember",
+    "NotificationEvent", "NotificationDelivery", "NotificationAction",
 ]
 
 
@@ -65,8 +70,11 @@ from infrastructure.persistence.models.daily_pipeline_collection import (
     DailyPipelineMergedPR,
 )
 
-
 # 发布件管理模型（必须在 Base 创建之后导入，避免循环导入）
+from infrastructure.persistence.models.image_build_monitor import (
+    ImageBuildAlert,
+    ImageBuildMonitorTarget,
+)
 from infrastructure.persistence.models.release_management import (
     ReleaseAIEvaluation,
     ReleaseAnalysisTask,
@@ -76,6 +84,20 @@ from infrastructure.persistence.models.release_management import (
     ReleaseThirdPartyBaseline,
     ReleaseThirdPartyVersion,
     ReleaseWorkflow,
+)
+from infrastructure.persistence.models.workflow_actions import (
+    WorkflowActionLog,
+    WorkflowActionPermission,
+    WorkflowActionSchedule,
+    WorkflowSchedulePermission,
+)
+from infrastructure.persistence.models.notifications import (
+    NotificationAction,
+    NotificationContact,
+    NotificationDelivery,
+    NotificationEvent,
+    NotificationGroup,
+    NotificationGroupMember,
 )
 
 
@@ -88,6 +110,7 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     role = Column(String(20), default="user", index=True)  # user, admin, super_admin
     email = Column(String(100), unique=True, nullable=False)  # unique=True 已自带索引
+    phone = Column(String(32), nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
@@ -1462,9 +1485,13 @@ class ContributorAIReport(Base):
         Index("idx_ai_report_created", "generated_at"),
     )
 
+from infrastructure.persistence.models.daily_pipeline_notifications import (
+    DailyPipelineNotificationRecipient,
+)
 from infrastructure.persistence.models.daily_pipeline_tracking import (
-    DailyPipelineIssue, DailyPipelineFailure, DailyPipelineProcessNode, DailyPipelineProcessNodeExecution,
+    DailyPipelineFailure,
+    DailyPipelineIssue,
+    DailyPipelineProcessNode,
+    DailyPipelineProcessNodeExecution,
     DailyPipelineVersionFlow,
 )
-
-from infrastructure.persistence.models.daily_pipeline_notifications import DailyPipelineNotificationRecipient
