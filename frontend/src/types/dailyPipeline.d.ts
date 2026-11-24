@@ -71,6 +71,7 @@ export type DailyExecutionResult = '排队中' | '执行中' | '成功' | '失�
 export interface DailyCollectionRun {
   id: string
   runId: number
+  githubUrl?: string | null
   startedAt: string | null
   endedAt: string | null
   triggerHistoryId: string | null
@@ -86,6 +87,7 @@ export interface DailyCollectionNode {
   parentId: string | null
   nodeType: 'workflow_run' | 'matrix' | 'workflow_call' | 'job' | 'test_job'
   sourceId: string | null
+  githubUrl?: string | null
   name: string
   result: DailyExecutionResult
   group?: DailyCollectionCaseGroup | null
@@ -97,6 +99,7 @@ export interface DailyCollectionDetail extends DailyCollectionRun {
   nodes?: DailyCollectionNode[]
   jobs: {
     id: string
+    githubUrl?: string | null
     name: string
     result: DailyExecutionResult
     group: 'run-all-tests' | 'other'
@@ -106,6 +109,7 @@ export interface DailyCollectionDetail extends DailyCollectionRun {
   cases: {
     id: string
     jobId: string
+    githubUrl?: string | null
     name: string
     group: DailyCollectionCaseGroup
     hardware: string
@@ -144,6 +148,7 @@ export interface DailyIssueDetail {
 }
 
 export type DailyIssueItem = Pick<DailyIssueDetail, 'number' | 'title' | 'state'> & {
+  githubUrl?: string | null
   runId: number | null
   processingProgress: DailyFailedCase['processingProgress'] | null
 }
@@ -153,23 +158,28 @@ export interface DailyProcessingStage {
   name: string
   stageCode?: string
   problemCategory?: DailyManualNodeInput["result"]["category"] | null
+  revertMode?: DailyManualNodeInput["result"]["revert_mode"] | null
   canManuallyComplete?: boolean
-  resultData?: DailyManualNodeInput["result"] & { original_pr_url?: string } | null
+  canRollback?: boolean
+  resultData?: DailyManualNodeInput["result"] & { original_pr_url?: string; note?: string } | null
   startedAt?: string | null
-  status: 'pending' | 'waiting' | 'running' | 'completed' | 'failed' | 'ended'
+  status: 'pending' | 'waiting' | 'running' | 'completed' | 'failed' | 'ended' | 'reset'
   result: string | null
   updatedAt: string | null
-  records: { id: string; author: string; createdAt: string | null; content: string; source?: "auto" | "manual"; status?: DailyProcessingStage["status"]; resultData?: DailyManualNodeInput["result"] & { original_pr_url?: string } | null }[]
+  records: { id: string; author: string; createdAt: string | null; content: string; source?: "auto" | "manual"; status?: DailyProcessingStage["status"]; resultData?: DailyProcessingStage["resultData"] }[]
 }
 
 export interface DailyFailedCaseDetail extends DailyFailedCase {
   processingFlow: {
     currentStageId: DailyProcessingStage['id'] | null
     stages: DailyProcessingStage[]
+    archivedStages?: DailyProcessingStage[]
     sharedMemberCount?: number | null
     versionFlow?: DailyVersionFlow | null
   }
 }
+
+export type DailyVersionStage = 'version_resolution' | 'version_build'
 
 export interface DailyVersionFlow {
   failureId: string
@@ -180,6 +190,8 @@ export interface DailyVersionFlow {
   memberCount: number
   updatedAt: string | null
   canEdit: boolean
+  rollbackStages?: DailyVersionStage[]
+  rollbackRecords?: Partial<Record<DailyVersionStage, DailyProcessingStage['records']>>
   resolution: {
     note?: string
     references?: Partial<Record<'repair' | 'revert', { pr_url: string; pr_number: number }>>
@@ -224,6 +236,7 @@ export interface DailyManualNodeInput {
   message: string
   result: {
     category?: 'code' | 'version' | 'environment'
+    revert_mode?: 'auto' | 'manual' | 'optimize'
     pr_repository?: string
     pr_url?: string
     pr_number?: number

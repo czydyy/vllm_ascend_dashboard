@@ -6,6 +6,8 @@ from sqlalchemy import func, or_, select, update
 
 from daily_pipeline.code_resolution import process_code_issue
 from daily_pipeline.collection_source import utc_datetime
+from daily_pipeline.github_links import github_issue_url, github_run_url
+from daily_pipeline.processing_rollback import ROLLBACK_STATUSES
 from daily_pipeline.pull_requests import located_pull_request
 from daily_pipeline.version_resolution import flow_view
 from infrastructure.clients.daily_pipeline_collection import (
@@ -20,10 +22,15 @@ from infrastructure.persistence.daily_pipeline_tracking import (
     AUTOMATIC_STAGES,
     CATEGORIES,
     FAILURE_NOTIFICATION_STAGE,
+    OPTIMIZATION_MODE,
     PATHS,
+    ROLLBACK_STAGE_PREFIX,
     STAGES,
     VERSION_BUILD_NOTICE,
+    completed_node_result,
+    failure_notification_recipients,
     now,
+    prepare_failure_notifications,
     reconcile_case_availability,
     retry_failure_notifications,
     save_issue,
@@ -57,7 +64,7 @@ def current_node(nodes):
     completed = {node.id for node in nodes if node.status == "completed"}
     ready = (
         node for node in nodes
-        if node.status in ("pending", "running", "waiting", "failed")
+        if node.status in ("pending", "running", "waiting", "failed", "reset")
         and (node.previous_node_id is None or node.previous_node_id in completed)
     )
     # A promoted shared flow may run alongside the new owner's own failure notice.
@@ -92,17 +99,25 @@ class DailyTrackingService:
         )
         rows = (
             await self.db.execute(
-                select(Failure, Issue, SourceNode, flow_size.c.member_count, shared_size.c.member_count)
+                select(
+                    Failure, Issue, SourceNode, SourceRun.repository,
+                    flow_size.c.member_count, shared_size.c.member_count,
+                )
                 .join(SourceNode, SourceNode.id == Failure.node_id)
+                .join(SourceRun, SourceRun.run_id == SourceNode.run_id)
                 .outerjoin(Issue, Issue.id == Failure.issue_id)
                 .outerjoin(flow_size, flow_size.c.flow_id == Failure.version_flow_id)
                 .outerjoin(shared_size, shared_size.c.owner_id == Failure.shared_flow_owner_id)
                 .order_by(Failure.discovered_at.desc(), Failure.id.desc())
             )
         ).all()
-        return [self.failure_view(f, i, n, versions, shared) for f, i, n, versions, shared in rows]
+        return [
+            self.failure_view(f, i, n, versions, shared, repository=repository)
+            for f, i, n, repository, versions, shared in rows
+        ]
 
-    def failure_view(self, f, issue, source, members=None, shared_members=None):
+    def failure_view(self, f, issue, source, members=None, shared_members=None, *, repository=None):
+        repository = repository or (issue.repository if issue else None)
         return {
             "id": str(f.id),
             "caseId": str(f.id),
@@ -111,6 +126,7 @@ class DailyTrackingService:
             "group": source.case_type,
             "vllmVersion": source.vllm_version,
             "runId": source.run_id,
+            "githubUrl": github_run_url(repository, source.source_run_id or source.run_id, source.source_id),
             "result": "失败",
             "collectedAt": stamp(f.discovered_at),
             "processingProgress": PROGRESS[f.processing_status],
@@ -143,9 +159,12 @@ class DailyTrackingService:
         )
         notice = next((node for node in owner_nodes if node.stage_code == FAILURE_NOTIFICATION_STAGE), None)
         if owner_id != f.id:
-            notice = await self.db.scalar(select(Node).where(
-                Node.failure_id == f.id, Node.stage_code == FAILURE_NOTIFICATION_STAGE
-            ))
+            own_notifications = list(await self.db.scalars(select(Node).where(
+                Node.failure_id == f.id,
+                or_(Node.stage_code == FAILURE_NOTIFICATION_STAGE, Node.stage_code.startswith(ROLLBACK_STAGE_PREFIX)),
+            )))
+            notice = next((node for node in own_notifications if node.stage_code == FAILURE_NOTIFICATION_STAGE), None)
+            owner_nodes.extend(node for node in own_notifications if node.stage_code.startswith(ROLLBACK_STAGE_PREFIX))
         nodes = ([notice] if notice else []) + [
             node for node in owner_nodes if node.stage_code != FAILURE_NOTIFICATION_STAGE
         ]
@@ -161,20 +180,45 @@ class DailyTrackingService:
             else []
         )
         current = current_node(owner_nodes) if f.processing_status in ACTIVE else None
-        if owner_id != f.id and current and current.stage_code == FAILURE_NOTIFICATION_STAGE:
-            current = notice if notice and notice.status in ("pending", "waiting", "failed") else None
-        stages = []
+        if owner_id != f.id and (current is None or current.stage_code == FAILURE_NOTIFICATION_STAGE):
+            current = notice if notice and notice.status in ("pending", "waiting", "failed", "reset") else None
+        editable = f.processing_status in (*ACTIVE, "resolved") and (
+            issue is None or issue.state == "open" and getattr(issue, "deleted_at", None) is None
+        )
+        locating = next((node for node in nodes if node.stage_code == "locating"), None)
+        location = next((
+            item.result_data for item in reversed(executions)
+            if locating and item.node_id == locating.id and item.status == "completed"
+        ), None) or {}
+        revert_mode = location.get("revert_mode", "auto")
+        stages, archived_stages = [], []
         for node in nodes:
             if node.stage_code == VERSION_BUILD_NOTICE:
                 continue
             records = [e for e in executions if e.node_id == node.id]
             latest = next((item for item in reversed(records) if not (item.request_data or {}).get("purpose")), None)
-            name = (
-                "回退版本PR"
-                if node.stage_code == "revert_pr" and f.problem_category == "version"
-                else STAGES[node.stage_code]
-            )
+            archived = node.stage_code.startswith(ROLLBACK_STAGE_PREFIX)
+            stage_code = node.stage_code
+            if archived:
+                stage_code = next((
+                    (item.request_data or {}).get("stage_code") for item in reversed(records)
+                    if (item.request_data or {}).get("purpose") == "process_rollback"
+                ), None)
+                if (
+                    stage_code not in STAGES
+                    or stage_code == FAILURE_NOTIFICATION_STAGE and node.failure_id != f.id
+                    or stage_code != FAILURE_NOTIFICATION_STAGE and node.failure_id != owner_id
+                ):
+                    continue
+            name = STAGES[stage_code]
             result_message = latest.message if latest else None
+            if node.stage_code == "revert_pr":
+                if f.problem_category == "version":
+                    name = "回退版本PR"
+                if revert_mode == "manual" and node.status == "waiting":
+                    result_message = "等待登记用户创建的回退 PR"
+            if node.stage_code == "pr_merge" and revert_mode == OPTIMIZATION_MODE:
+                name = "修复 PR 合入"
             if node.stage_code == FAILURE_NOTIFICATION_STAGE:
                 result_message = {
                     "pending": "等待配置失败通知人",
@@ -182,22 +226,29 @@ class DailyTrackingService:
                     "failed": "部分通知发送失败，可重试",
                     "completed": "通知已完成",
                 }.get(node.status, result_message)
-            stages.append(
+            (archived_stages if archived else stages).append(
                 {
                     "id": str(node.id),
-                    "stageCode": node.stage_code,
+                    "stageCode": stage_code,
                     "name": name,
                     "status": node.status,
-                    "canManuallyComplete": (
+                    "canManuallyComplete": editable and (
                         (current is not None and current.id == node.id and (
-                            not version_flow or node.stage_code in (FAILURE_NOTIFICATION_STAGE, "classify")
+                            not version_flow or stage_code in (FAILURE_NOTIFICATION_STAGE, "classify")
                         ))
                         or (
-                            f.processing_status in ACTIVE
-                            and node.stage_code == FAILURE_NOTIFICATION_STAGE and node.status == "failed"
+                            (f.processing_status in ACTIVE or shared_id is not None)
+                            and stage_code == FAILURE_NOTIFICATION_STAGE and node.status in ("failed", "reset")
                         )
                     ),
+                    "canRollback": editable and not archived and node.status in ROLLBACK_STATUSES
+                    and (not version_flow or stage_code in (FAILURE_NOTIFICATION_STAGE, "classify"))
+                    and (
+                        stage_code != FAILURE_NOTIFICATION_STAGE or f.processing_status in ACTIVE
+                        or shared_id is not None or any(child.previous_node_id == node.id for child in nodes)
+                    ),
                     "problemCategory": f.problem_category,
+                    "revertMode": revert_mode if node.stage_code == "revert_pr" else None,
                     "result": result_message,
                     "resultData": latest.result_data if latest else None,
                     "startedAt": stamp(node.started_at),
@@ -236,7 +287,8 @@ class DailyTrackingService:
             )
         return {
             **self.failure_view(
-                f, issue, source, version_flow.get("memberCount") if version_flow else None, shared_members
+                f, issue, source, version_flow.get("memberCount") if version_flow else None, shared_members,
+                repository=run.repository,
             ),
             "source": {
                 "repository": run.repository,
@@ -250,6 +302,7 @@ class DailyTrackingService:
                     not version_flow or current.stage_code in (FAILURE_NOTIFICATION_STAGE, "classify")
                 ) else None,
                 "stages": stages,
+                "archivedStages": sorted(archived_stages, key=lambda stage: stage["updatedAt"] or "", reverse=True),
                 "sharedMemberCount": shared_members,
                 "versionFlow": version_flow,
             },
@@ -267,6 +320,7 @@ class DailyTrackingService:
                 "title": i.title,
                 "state": i.state,
                 "runId": i.run_id,
+                "githubUrl": github_issue_url(i.repository, i.number),
                 "processingProgress": None,
             }
             for i in rows
@@ -389,6 +443,10 @@ class DailyTrackingService:
             previous = await self.db.get(Node, node.previous_node_id)
             if previous.failure_id != failure.id or previous.status != "completed":
                 raise ValueError("前置节点尚未完成")
+            if node.stage_code == "revert_pr":
+                located = await completed_node_result(self.db, previous.id)
+                if located.get("revert_mode") == "manual":
+                    raise ValueError("请登记用户创建的回退 PR")
         attempt = (
             await self.db.scalar(
                 select(func.max(Execution.attempt_no)).where(Execution.node_id == node.id)
@@ -467,12 +525,15 @@ class DailyTrackingService:
             ):
                 raise ManualInputError("已完成的问题分类不能修改")
         if success and node.stage_code == "locating" and category == "code":
+            revert_mode = result.get("revert_mode", "auto")
+            if revert_mode not in ("auto", "manual", OPTIMIZATION_MODE):
+                raise ManualInputError("请选择有效的代码处理方式")
             try:
                 config = await read_settings(self.db, "repository")
                 repository = config.get("repository")
                 if not repository:
                     raise ValueError("请先配置 Daily 全局仓库")
-                result = {**result, **located_pull_request(result, repository)}
+                result = {**result, **located_pull_request(result, repository), "revert_mode": revert_mode}
             except ValueError as exc:
                 raise ManualInputError(str(exc)) from exc
         automatic_node = None
@@ -499,18 +560,21 @@ class DailyTrackingService:
             codes = () if category == "version" else (
                 ("locating",) if node.stage_code == "classify" else PATHS[category]
             )
+            if category == "code" and result.get("revert_mode") == OPTIMIZATION_MODE:
+                codes = tuple(code for code in codes if code != "revert_pr")
             previous = node
             for code in codes:
+                manual_revert = code == "revert_pr" and result.get("revert_mode") == "manual"
                 step = Node(
                     failure_id=failure.id,
                     previous_node_id=previous.id,
                     stage_code=code,
-                    status="pending",
+                    status="waiting" if manual_revert else "pending",
                     updated_at=point,
                 )
                 self.db.add(step)
                 await self.db.flush()
-                if code == "revert_pr":
+                if previous is node and code in AUTOMATIC_STAGES and not manual_revert:
                     automatic_node = step.id
                 previous = step
         else:
@@ -563,7 +627,7 @@ class DailyTrackingService:
             .execution_options(populate_existing=True)
         ))
         current = current_node(nodes)
-        if current is None or current.id != node_id:
+        if current is None or current.id != node_id or current.status == "reset":
             return True
         point = now()
         await self.db.execute(
@@ -611,17 +675,42 @@ class DailyTrackingService:
             )
         )
         current = current_node(nodes)
-        retry_notice = node.stage_code == FAILURE_NOTIFICATION_STAGE and node.status == "failed"
-        if failure.processing_status not in ACTIVE or (not retry_notice and (current is None or current.id != node.id)):
+        retry_notice = node.stage_code == FAILURE_NOTIFICATION_STAGE and node.status in ("failed", "reset")
+        resolved_notice = retry_notice and failure.processing_status == "resolved" and getattr(
+            failure, "shared_flow_owner_id", None
+        ) is not None
+        if (
+            failure.processing_status not in ACTIVE and not resolved_notice
+            or not retry_notice and (current is None or current.id != node.id)
+        ):
             raise ValueError("仅可重试当前未完成的自动处理节点")
         if failure.problem_category == "version" and node.stage_code != FAILURE_NOTIFICATION_STAGE:
             raise ValueError("请在版本配套流程登记处理结果")
-        if node.stage_code == FAILURE_NOTIFICATION_STAGE and node.status == "failed":
-            await retry_failure_notifications(self.db, node)
+        if retry_notice:
+            if node.status == "reset":
+                recipients = await failure_notification_recipients(self.db, for_update=True)
+                if not recipients:
+                    raise ValueError("请先配置失败通知人")
+                source = await self.db.get(SourceNode, failure.node_id)
+                run = await self.db.get(SourceRun, source.run_id)
+                issue = await self.db.get(Issue, failure.issue_id) if failure.issue_id else None
+                await prepare_failure_notifications(self.db, failure, node, source, run.repository, issue, recipients)
+                if resolved_notice:
+                    failure.processing_status = "resolved"
+            else:
+                await retry_failure_notifications(self.db, node)
             await self.db.commit()
             return {"queued": True}
-        if node.stage_code not in AUTOMATIC_STAGES or node.status not in ("pending", "failed"):
+        if node.stage_code == "pr_merge" and node.status == "reset":
+            node.status, node.updated_at = "pending", now()
+            await self.db.commit()
+            return {"queued": True}
+        if node.stage_code not in AUTOMATIC_STAGES or node.status not in ("pending", "failed", "reset"):
             raise ValueError("仅可重试当前未完成的自动处理节点")
+        if node.stage_code == "revert_pr":
+            located = await completed_node_result(self.db, node.previous_node_id)
+            if located.get("revert_mode") == "manual":
+                raise ValueError("请登记用户创建的回退 PR")
         node.status, node.finished_at, node.updated_at = "pending", None, now()
         failure.processing_status, failure.ended_at = "running", None
         await sync_shared_processing(self.db, failure)
@@ -647,8 +736,14 @@ class DailyTrackingService:
             )
         )
         current = current_node(nodes)
-        retry_notice = node.stage_code == FAILURE_NOTIFICATION_STAGE and node.status == "failed"
-        if failure.processing_status not in ACTIVE or (not retry_notice and (current is None or current.id != node.id)):
+        retry_notice = node.stage_code == FAILURE_NOTIFICATION_STAGE and node.status in ("failed", "reset")
+        resolved_notice = retry_notice and failure.processing_status == "resolved" and getattr(
+            failure, "shared_flow_owner_id", None
+        ) is not None
+        if (
+            failure.processing_status not in ACTIVE and not resolved_notice
+            or not retry_notice and (current is None or current.id != node.id)
+        ):
             raise ValueError("仅可处理当前未完成节点，请刷新后重试")
         if failure.problem_category == "version" and node.stage_code not in (FAILURE_NOTIFICATION_STAGE, "classify"):
             raise ManualInputError("请在版本配套流程登记处理结果")
@@ -658,9 +753,9 @@ class DailyTrackingService:
         if node.stage_code == "classify":
             if not success or result.get("category") not in PATHS:
                 raise ManualInputError("请选择问题分类")
+            if result["category"] == "environment" and message:
+                result = {**result, "note": message}
             message = CATEGORIES[result["category"]]
-        elif not message:
-            raise ManualInputError("请填写处理说明")
         if not operator:
             raise ManualInputError("缺少操作人")
         if success:
@@ -671,8 +766,24 @@ class DailyTrackingService:
             }.get(node.stage_code)
             if required and (type(result.get(required)) is not int or result[required] <= 0):
                 raise ManualInputError("请填写有效的 PR 编号或构建 Run ID")
-            if node.stage_code == "classify" and result.get("category") not in PATHS:
-                raise ManualInputError("请选择问题分类")
+            if node.stage_code == "revert_pr":
+                original_data = await completed_node_result(self.db, node.previous_node_id)
+                original_repo = None
+                if not (original_data.get("pr_url") or original_data.get("pr_repository")):
+                    original_repo = (await read_settings(self.db, "repository")).get("repository")
+                try:
+                    original = located_pull_request(original_data, original_repo)
+                    revert = located_pull_request(result, original["pr_repository"])
+                except ValueError as exc:
+                    raise ManualInputError(str(exc)) from exc
+                if revert["pr_number"] == original["pr_number"]:
+                    raise ManualInputError("回退 PR 和原问题 PR 不能是同一个")
+                result = {
+                    **revert,
+                    "original_pr_number": original["pr_number"],
+                    "original_pr_url": original["pr_url"],
+                }
+                message = message or "已登记回退 PR"
         point = now()
         # Preserve previous attempts. Ending their execution invalidates late callbacks.
         purpose = Execution.request_data["purpose"].as_string()
