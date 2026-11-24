@@ -22,6 +22,8 @@ class RetryableRevertError(RevertError):
 
 
 class DailyRevertClient(DailyCollectionClient):
+    audit_source = "daily_revert"
+
     async def _json(self, method, path, **kwargs):
         try:
             response = await self.client.request(method, path, **kwargs)
