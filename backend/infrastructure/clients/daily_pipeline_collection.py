@@ -9,6 +9,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from infrastructure.clients.github_http import GitHubAsyncClient
+from infrastructure.core.github_credentials import GitHubCredential, daily_github_credential
 
 API_VERSION = "2026-03-10"
 PAGE_SIZE = 100
@@ -24,20 +25,21 @@ class CollectionSourceError(Exception):
 class DailyCollectionClient:
     audit_source = "daily_collection"
 
-    def __init__(self, repository: str, token: str):
+    def __init__(self, repository: str, credential: GitHubCredential | str, *, audit_source: str | None = None):
         parts = repository.split("/")
         if len(parts) != 2 or not all(parts):
             raise CollectionSourceError("Daily 目标仓库配置无效")
         self.repository = repository
         self.prefix = "/repos/" + "/".join(quote(part, safe="") for part in parts)
+        self._credential = (
+            daily_github_credential({}, candidate=credential) if isinstance(credential, str) else credential
+        )
         self.client = GitHubAsyncClient(
-            audit_source=self.audit_source,
-            credential_source="daily",
-            base_url="https://api.github.com",
+            audit_source=audit_source or self.audit_source,
+            credential=self._credential,
             timeout=httpx.Timeout(60, connect=15),
             headers={
                 "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
                 "X-GitHub-Api-Version": API_VERSION,
             },
         )
@@ -156,6 +158,36 @@ class DailyCollectionClient:
             f"{self.prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs",
             "jobs",
         )
+
+    async def latest_jobs(self, run_id: int, attempt: int):
+        # A partial rerun gives jobs new IDs only for the jobs that ran again.
+        # Keep jobs from earlier attempts when a newer attempt omitted them.
+        jobs = []
+        newer_names: set[str] = set()
+        for number in range(attempt, 0, -1):
+            batch = await self.jobs(run_id, number)
+            jobs.extend(job for job in batch if job["name"] not in newer_names)
+            newer_names.update(job["name"] for job in batch)
+        return jobs
+
+    async def rerun_job(self, job_id: int) -> None:
+        try:
+            response = await self.client.post(f"{self.prefix}/actions/jobs/{job_id}/rerun")
+        except httpx.RequestError:
+            raise CollectionSourceError(
+                "未能确认 GitHub 是否受理重跑，请先查看对应的 Actions Run"
+            ) from None
+        if response.status_code == 201:
+            return
+        messages = {
+            401: "Daily GitHub Token 无效或已过期",
+            403: "GitHub 拒绝重跑，请检查 Daily Token 的 Actions 写入权限和重跑期限",
+            404: "GitHub 找不到该 Job，或 Daily Token 无权重跑",
+            409: "该流水线当前无法重跑，请稍后刷新",
+            422: "GitHub 当前无法重跑该 Job，请检查运行状态和重跑期限",
+            429: "GitHub 请求受限，请稍后重试",
+        }
+        raise CollectionSourceError(messages.get(response.status_code, f"GitHub 重跑请求失败（HTTP {response.status_code}）"))
 
     async def download(self, path: str):
         response = await self.request(path, missing_ok=True)

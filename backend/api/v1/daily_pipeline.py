@@ -6,6 +6,7 @@ from fastapi import Path as ApiPath
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from api.deps import CurrentAdminUser, CurrentUser, DbSession
+from daily_pipeline.case_rerun import rerun_daily_case
 from daily_pipeline.cases import CatalogSourceError, DailyCaseService
 from daily_pipeline.collection import DailyCollectionService
 from daily_pipeline.collection_source import CollectionSourceError
@@ -21,7 +22,8 @@ from daily_pipeline.notification_consumption import DailyNotificationConsumption
 from daily_pipeline.notification_recipients import DailyNotificationRecipientService
 from daily_pipeline.overview import daily_overview
 from daily_pipeline.processing_rollback import rollback_processing_node, rollback_version_stage
-from daily_pipeline.shared_processing import share_processing_flow
+from daily_pipeline.shared_processing import share_processing_flow, unshare_processing_flow
+from daily_pipeline.source_recommendation import SourceRecommendation, get_source_recommendation
 from daily_pipeline.tracking import DailyTrackingService, ManualInputError
 from daily_pipeline.trigger_config import (
     DEFAULT_TIMEZONE,
@@ -52,6 +54,17 @@ async def overview(user: CurrentUser, db: DbSession, days: Annotated[int, Query(
     return await daily_overview(db, days)
 
 
+@router.get("/source-ref-recommendation")
+async def source_ref_recommendation(
+    db: DbSession, _: CurrentUser, branch: Annotated[str, Query(min_length=1, max_length=255)],
+    repository: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
+) -> SourceRecommendation:
+    recommendation = await get_source_recommendation(db, branch, repository=repository)
+    if recommendation is None:
+        raise HTTPException(status_code=404, detail="该源码分支暂无可用的 Daily 推荐 SHA")
+    return recommendation
+
+
 def get_case_service(db: DbSession) -> DailyCaseService:
     return DailyCaseService(DailyCaseRepository(db))
 
@@ -70,10 +83,14 @@ class HistoryIds(BaseModel):
     ids: set[Annotated[int, Field(gt=0)]] = Field(min_length=1)
 
 
+class ManualTriggerInput(BaseModel):
+    includeInRecommendation: bool = True
+
+
 @router.post("/trigger")
-async def manual_trigger(user: CurrentAdminUser, db: DbSession):
+async def manual_trigger(user: CurrentAdminUser, db: DbSession, body: ManualTriggerInput | None = None):
     try:
-        return await trigger_daily_pipeline(db)
+        return await trigger_daily_pipeline(db, include_in_recommendation=body.includeInRecommendation if body else True)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -134,8 +151,8 @@ class TriggerTokenInput(BaseModel):
     githubToken: SecretStr | None = Field(default=None, max_length=4096)
 
 
-class TriggerConfigInput(ScheduleInput, TriggerTokenInput):
-    pass
+class TriggerConfigInput(TriggerTokenInput):
+    cron: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None
 
 
 @router.post("/trigger-config/test-connection")
@@ -303,6 +320,16 @@ async def share_failed_case_processing_flow(body: ProcessingFlowShareInput, user
         raise HTTPException(409, str(exc)) from exc
 
 
+@router.post("/failed-cases/{failure_id}/processing-flow/unshare")
+async def unshare_failed_case_processing_flow(failure_id: int, user: CurrentAdminUser, db: DbSession):
+    try:
+        return await unshare_processing_flow(db, failure_id, user.username)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/failed-cases/version-flow/share")
 async def share_failed_case_version_flow(body: ProcessingFlowShareInput, user: CurrentAdminUser, db: DbSession):
     try:
@@ -360,6 +387,18 @@ async def failed_case_detail(failure_id: int, user: CurrentUser, db: DbSession):
         return await DailyTrackingService(db).detail(failure_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/failed-cases/{failure_id}/rerun")
+async def rerun_failed_case(failure_id: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, db: DbSession):
+    try:
+        return await rerun_daily_case(db, failure_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except CollectionSourceError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @router.get("/issues")
