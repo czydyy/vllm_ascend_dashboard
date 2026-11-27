@@ -4,6 +4,7 @@ import logging
 
 from sqlalchemy import func, or_, select, update
 
+from daily_pipeline.case_rerun import can_rerun_case
 from daily_pipeline.code_resolution import process_code_issue
 from daily_pipeline.collection_source import utc_datetime
 from daily_pipeline.github_links import github_issue_url, github_run_url
@@ -15,7 +16,7 @@ from infrastructure.clients.daily_pipeline_collection import (
     DailyCollectionClient,
 )
 from infrastructure.clients.daily_pipeline_scheduler import SchedulerUpdateError, start_processing
-from infrastructure.core.security import decrypt_api_key
+from infrastructure.core.github_credentials import daily_github_credential
 from infrastructure.persistence.daily_pipeline_settings import read_settings
 from infrastructure.persistence.daily_pipeline_tracking import (
     ACTIVE,
@@ -305,6 +306,11 @@ class DailyTrackingService:
                 "archivedStages": sorted(archived_stages, key=lambda stage: stage["updatedAt"] or "", reverse=True),
                 "sharedMemberCount": shared_members,
                 "versionFlow": version_flow,
+                "caseRerun": {
+                    "failureId": str(f.id),
+                    "pending": str(source.source_run_id) in (run.pending_reruns or {}),
+                    "runUrl": github_run_url(run.repository, source.source_run_id),
+                } if can_rerun_case(f, source, run) else None,
             },
         }
 
@@ -328,7 +334,7 @@ class DailyTrackingService:
 
     async def _client(self, repository):
         settings = await read_settings(self.db, "github_token")
-        token = decrypt_api_key(settings.get("github_token") or "")
+        token = daily_github_credential(settings)
         if not token:
             raise CollectionSourceError("请先配置 GitHub Token")
         return DailyCollectionClient(repository, token)

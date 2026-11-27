@@ -8,8 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from daily_pipeline.cron import schedule_trigger
 from infrastructure.clients.daily_pipeline_config import check_trigger_permission
 from infrastructure.clients.daily_pipeline_scheduler import SchedulerUpdateError, update_schedule
-from infrastructure.core.security import decrypt_api_key, encrypt_api_key
-from infrastructure.persistence.daily_pipeline_schedules import read_schedule, save_schedule
+from infrastructure.core.github_credentials import daily_github_credential
+from infrastructure.core.security import encrypt_api_key
+from infrastructure.persistence.daily_pipeline_schedules import (
+    delete_schedule,
+    read_schedule,
+    save_schedule,
+)
 from infrastructure.persistence.daily_pipeline_settings import (
     has_setting,
     read_settings,
@@ -30,26 +35,29 @@ async def trigger_config(db: AsyncSession):
 async def check_trigger_connection(db: AsyncSession, token: str | None):
     keys = ("repository",) if token else ("repository", "github_token")
     settings = await read_settings(db, *keys)
-    token = token or decrypt_api_key(settings.get("github_token") or "")
-    if not token:
+    credential = daily_github_credential(settings, candidate=token)
+    if not credential:
         raise ValueError("请输入 GitHub Token")
-    if not token.isascii() or not token.isprintable() or any(ch.isspace() for ch in token):
-        raise ValueError("GitHub Token 格式无效")
+    credential.validate()
     repository = settings.get("repository")
     if not repository:
         raise ValueError("请先配置目标仓库")
-    verified, detail = await check_trigger_permission(repository, token)
+    verified, detail = await check_trigger_permission(repository, credential)
     return {"verified": verified, "detail": detail}
 
 
-async def save_trigger_config(db: AsyncSession, cron: str, token: str | None):
+async def save_trigger_config(db: AsyncSession, cron: str | None, token: str | None):
+    cron = (cron or "").strip()
     try:
-        schedule = await read_schedule(db, TRIGGER_TASK)
-        timezone = schedule[1] if schedule else DEFAULT_TIMEZONE
-        schedule_trigger(cron, timezone)
+        if cron:
+            schedule = await read_schedule(db, TRIGGER_TASK)
+            timezone = schedule[1] if schedule else DEFAULT_TIMEZONE
+            schedule_trigger(cron, timezone)
+            await save_schedule(db, TRIGGER_TASK, cron, timezone)
+        else:
+            await delete_schedule(db, TRIGGER_TASK)
         if token:
             await set_setting(db, "github_token", encrypt_api_key(token))
-        await save_schedule(db, TRIGGER_TASK, cron, timezone)
         await db.commit()
     except Exception as exc:
         # Database exceptions can contain the encrypted Token in SQL parameters.

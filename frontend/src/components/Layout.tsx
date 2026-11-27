@@ -22,7 +22,9 @@ import {
   CloudServerOutlined,
   CloudUploadOutlined,
   CodeOutlined,
+  ContainerOutlined,
   DashboardOutlined,
+  DeploymentUnitOutlined,
   ExperimentOutlined,
   GithubOutlined,
   LeftOutlined,
@@ -50,6 +52,9 @@ const { Header, Sider, Content } = AntLayout
 
 type NavigationItem = NonNullable<MenuProps['items']>[number]
 
+const imageMenuKey = 'images'
+const submenuChevron = <RightOutlined className="app-submenu-chevron" aria-hidden />
+
 const primaryNavigation: NavigationItem[] = [
   { key: '/', icon: <DashboardOutlined />, label: '运营总览' },
   {
@@ -60,7 +65,15 @@ const primaryNavigation: NavigationItem[] = [
       { key: '/pr-pipeline', icon: <PullRequestOutlined />, label: 'PR 流水线' },
       { key: '/ci', icon: <CheckCircleOutlined />, label: 'CI 运行' },
       { key: '/workflow-actions', icon: <PlayCircleOutlined />, label: 'Actions 操作' },
-      { key: '/image-build-monitor', icon: <BellOutlined />, label: '镜像构建监控' },
+      {
+        key: imageMenuKey,
+        icon: <ContainerOutlined />,
+        label: '镜像',
+        children: [
+          { key: '/image-build', label: '构建' },
+          { key: '/image-build-monitor', label: '监控' },
+        ],
+      },
       {
         key: '/daily-pipeline',
         icon: <ScheduleOutlined />,
@@ -82,6 +95,7 @@ const primaryNavigation: NavigationItem[] = [
     children: [
       { key: '/test-board', icon: <DashboardOutlined />, label: '测试质量' },
       { key: '/models', icon: <ExperimentOutlined />, label: '模型验证' },
+      { key: '/upstream-test', icon: <DeploymentUnitOutlined />, label: '上游测试' },
       { key: '/code-metrics', icon: <CodeOutlined />, label: '代码健康' },
     ],
   },
@@ -114,6 +128,7 @@ const adminNavigation: NavigationItem = {
 const routeMeta = [
   { prefix: '/issue-diagnosis', title: 'AI 问题定位', section: '资源与响应' },
   { prefix: '/code-metrics', title: '代码健康', section: '质量与模型' },
+  { prefix: '/upstream-test', title: '上游测试', section: '质量与模型' },
   { prefix: '/pr-pipeline', title: 'PR 流水线', section: '研发交付' },
   { prefix: '/test-board', title: '测试质量', section: '质量与模型' },
   { prefix: '/resources', title: '算力资源', section: '资源与响应' },
@@ -123,7 +138,8 @@ const routeMeta = [
   { prefix: '/contributor-board', title: '贡献者分析', section: '研发交付' },
   { prefix: '/ci', title: 'CI 运行', section: '研发交付' },
   { prefix: '/workflow-actions', title: 'Actions 操作', section: '研发交付' },
-  { prefix: '/image-build-monitor', title: '镜像构建监控', section: '研发交付' },
+  { prefix: '/image-build', title: '镜像 · 构建', section: '研发交付' },
+  { prefix: '/image-build-monitor', title: '镜像 · 监控', section: '研发交付' },
   { prefix: '/daily-pipeline/overview', title: 'Daily流水线 · 概览', section: '研发交付' },
   { prefix: '/daily-pipeline/cases', title: 'Daily流水线 · daily用例', section: '研发交付' },
   { prefix: '/daily-pipeline/configuration', title: 'Daily流水线 · 配置', section: '研发交付' },
@@ -197,6 +213,10 @@ function Layout() {
     return items
   }, [hasAdminRole, isSuperAdmin])
   const selectedKey = getSelectedNavigation(location.pathname)
+  const defaultOpenKeys = [
+    ...(selectedKey.startsWith('/daily-pipeline') ? ['/daily-pipeline'] : []),
+    ...(['/image-build', '/image-build-monitor'].includes(selectedKey) ? [imageMenuKey] : []),
+  ]
   const currentPage = routeMeta.find((item) => item.prefix === selectedKey) || {
     title: '运营总览',
     section: '社区运维',
@@ -266,7 +286,8 @@ function Layout() {
           <Menu
             theme="dark"
             mode="inline"
-            defaultOpenKeys={location.pathname.startsWith('/daily-pipeline') ? ['/daily-pipeline'] : []}
+            defaultOpenKeys={defaultOpenKeys}
+            expandIcon={submenuChevron}
             selectedKeys={[selectedKey]}
             items={navigationItems}
             onClick={handleNavigate}
@@ -342,8 +363,17 @@ function Layout() {
 
         <Content
           id="main-content"
-          className={['/daily-pipeline/overview', '/daily-pipeline/cases', '/daily-pipeline/configuration', '/daily-pipeline/collection', '/daily-pipeline/issue-tracking', '/daily-pipeline/processing-progress', '/admin/github-operations']
-            .includes(location.pathname.replace(/\/+$/, '')) || location.pathname.startsWith('/daily-pipeline/cases/') || location.pathname.startsWith('/daily-pipeline/collection/runs/') || location.pathname.startsWith('/daily-pipeline/issue-tracking/')
+          className={[
+            '/image-build',
+            '/daily-pipeline/overview',
+            '/daily-pipeline/cases',
+            '/daily-pipeline/configuration',
+            '/daily-pipeline/collection',
+            '/daily-pipeline/issue-tracking',
+            '/daily-pipeline/processing-progress',
+            '/admin/github-operations',
+          ]
+            .includes(location.pathname.replace(/\/+$/, '')) || location.pathname.startsWith('/image-build/collection/runs/') || location.pathname.startsWith('/daily-pipeline/cases/') || location.pathname.startsWith('/daily-pipeline/collection/runs/') || location.pathname.startsWith('/daily-pipeline/issue-tracking/')
             ? 'app-content app-content-wide'
             : 'app-content'}
         >
@@ -361,7 +391,8 @@ function Layout() {
       >
         <Menu
           mode="inline"
-          defaultOpenKeys={location.pathname.startsWith('/daily-pipeline') ? ['/daily-pipeline'] : []}
+          defaultOpenKeys={defaultOpenKeys}
+          expandIcon={submenuChevron}
           selectedKeys={[selectedKey]}
           items={navigationItems}
           onClick={handleNavigate}
