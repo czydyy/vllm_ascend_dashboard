@@ -132,6 +132,27 @@ async def test_pr_merge_advances_to_manual_build_without_resolving(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["waiting_build", "build_failed"])
+async def test_manual_build_completion_without_run_resolves_shared_members(monkeypatch, status):
+    subject = flow(status, {"build_target": TARGET})
+    members = [member(1), member(2)]
+    tracking, client = setup(monkeypatch, subject, members)
+    monkeypatch.setattr(
+        module, "lock_failures_and_flows",
+        AsyncMock(return_value=([members[0]], {20: subject})),
+    )
+
+    result = await module.submit_version_action(tracking, 1, "complete_build", "maintainer", {})
+
+    assert result == {"status": "resolved"}
+    assert subject.build["confirmed_by"] == "maintainer"
+    assert "人工确认" in subject.message
+    assert all(row.processing_status == "resolved" and row.ended_at == NOW for row in members)
+    client.run.assert_not_awaited()
+    tracking.close_resolved_issue.assert_awaited_once_with(7, 100)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("conclusion", ["success", "failure"])
 async def test_valid_build_link_propagates_result_only_to_members(
     monkeypatch, conclusion

@@ -33,7 +33,7 @@ BUILD_RUN_PATH = re.compile(r"/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([
 FLOW_MESSAGES = {
     "waiting_resolution": "等待登记修复或回退 PR，或人工确认外部配套已恢复",
     "waiting_pr": "等待修复或回退 PR 合入",
-    "waiting_build": "等待登记镜像构建 Run 链接",
+    "waiting_build": "等待跟踪构建 Run 或人工确认处理完成",
     "building": "跟踪镜像构建结果",
     "build_failed": "镜像构建未成功，可以重新构建并登记新的链接",
     "resolved": "镜像构建成功",
@@ -239,6 +239,9 @@ async def submit_version_action(tracking, failure_id, action, actor, data):
             raise ValueError("请填写修复 PR 或回退 PR 的完整链接")
         flow.resolution = {"kind": action, "confirmed_by": actor, "references": references}
         flow.status = "waiting_pr"
+    elif action == "complete_build" and flow.status in ("waiting_build", "build_failed"):
+        flow.build = {**(flow.build or {}), "confirmed_by": actor}
+        flow.status = "resolved"
     elif action == "track_build" and flow.status in ("waiting_build", "build_failed"):
         target = flow.resolution["build_target"]
         run_id, url = parse_build_run(data.get("build_url") or "", target["repository"])
@@ -250,11 +253,15 @@ async def submit_version_action(tracking, failure_id, action, actor, data):
         flow.status = "building"
     else:
         raise ValueError("当前流程状态不接受该操作，请刷新后重试")
-    flow.message, flow.updated_at = FLOW_MESSAGES[flow.status], point
+    flow.message = f"{actor} 已人工确认镜像构建处理完成" if action == "complete_build" else FLOW_MESSAGES[flow.status]
+    flow.updated_at = point
     if flow.status == "waiting_build":
         await enqueue_build_notice(db, flow)
     await update_member_status(db, flow)
+    issue_ref = (issue.id, issue.run_id) if issue and flow.status == "resolved" else None
     await db.commit()
+    if issue_ref:
+        await tracking.close_resolved_issue(*issue_ref)
     return {"status": flow.status}
 
 
@@ -303,7 +310,7 @@ async def enqueue_build_notice(db, flow, *, shared_update=False):
         ),
         f"构建入口：{target['trigger_url']}",
         f"待构建分支：{run.source_branch or '以合入或恢复的目标分支为准'}",
-        "请在「问题跟踪 → 失败用例 → 处理进展」登记实际构建 Run 链接。",
+        "请在「问题跟踪 → 失败用例 → 处理进展」登记构建 Run 以跟踪结果，或人工确认处理完成。",
     ]
     if len(members) > 1:
         content.append(f"本次有 {len(members)} 条失败用例共用版本配套流程，只需构建和登记一次。")
@@ -371,7 +378,7 @@ async def advance_version_flow(tracking, flow_id):
             )
             flow.message = (
                 "修复 PR" if kind == "repair" else "回退 PR"
-            ) + " 已合入，等待登记镜像构建链接"
+            ) + " 已合入，等待跟踪构建 Run 或人工确认处理完成"
             break
         else:
             return
