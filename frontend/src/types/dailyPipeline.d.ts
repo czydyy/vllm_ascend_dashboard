@@ -226,7 +226,7 @@ export interface DailyVersionFlow {
 }
 
 export interface DailyVersionFlowInput {
-  action: 'external_recovered' | 'track_pr' | 'track_build'
+  action: 'external_recovered' | 'track_pr' | 'track_build' | 'complete_build'
   repair_url?: string
   revert_url?: string
   build_url?: string
