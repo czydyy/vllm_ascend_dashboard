@@ -147,10 +147,23 @@ export default defineConfig({
   antd: {
     appConfig: {},
     configProvider: {
-      variant: 'filled',
+      variant: 'outlined',
       theme: {
         token: {
-          fontFamily: 'AlibabaSans, sans-serif',
+          fontFamily:
+            "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif",
+          fontFamilyCode:
+            "'Cascadia Code', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+          fontSize: 14,
+          borderRadius: 6,
+          colorBgLayout: '#f7f8fa',
+        },
+        components: {
+          Table: {
+            headerBg: '#fafafa',
+            headerSplitColor: 'transparent',
+            borderColor: '#f0f0f0',
+          },
         },
       },
     },
@@ -173,14 +186,6 @@ export default defineConfig({
    * @doc https://umijs.org/docs/max/access
    */
   access: {},
-  /**
-   * @name Google Analytics
-   * @description 使用 GA4 (gtag.js) 进行站点分析
-   * @doc https://umijs.org/docs/max/analytics
-   */
-  analytics: {
-    ga_v2: 'G-59NF1VHHPF',
-  },
   /**
    * @name <head> 中额外的 script
    * @description 配置 <head> 中额外的 script
@@ -210,10 +215,7 @@ export default defineConfig({
 
   tailwindcss: {},
 
-  mock: {
-    include: ['src/pages/**/_mock.ts'],
-    exclude: ['mock/requestRecord.mock.js'],
-  },
+  mock: false,
   utoopack: {
     module: {
       rules: {

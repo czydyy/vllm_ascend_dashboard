@@ -1,4 +1,5 @@
 import component from './en-US/component';
+import dashboard from './en-US/dashboard';
 import globalHeader from './en-US/globalHeader';
 import menu from './en-US/menu';
 import network from './en-US/network';
@@ -19,4 +20,5 @@ export default {
   ...network,
   ...component,
   ...pages,
+  ...dashboard,
 };

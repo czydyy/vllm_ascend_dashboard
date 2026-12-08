@@ -50,4 +50,11 @@ export default {
   'menu.editor.mind': 'Mind Editor',
   'menu.editor.koni': 'Koni Editor',
   'menu.chatbot': 'AI Assistant',
+  'menu.nightly': 'Nightly',
+  'menu.nightly.smoke': 'Nightly Smoke',
+  'menu.nightly.jobs': 'Nightly Jobs',
+  'menu.nightly.cases': 'Nightly Cases',
+  'menu.system': 'System',
+  'menu.system.users': 'User Management',
+  'menu.system.auth': 'Auth Settings',
 };

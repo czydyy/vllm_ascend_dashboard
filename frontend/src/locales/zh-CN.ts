@@ -1,4 +1,5 @@
 import component from './zh-CN/component';
+import dashboard from './zh-CN/dashboard';
 import globalHeader from './zh-CN/globalHeader';
 import menu from './zh-CN/menu';
 import network from './zh-CN/network';
@@ -19,4 +20,5 @@ export default {
   ...settings,
   ...network,
   ...component,
+  ...dashboard,
 };

@@ -54,4 +54,7 @@ export default {
   'menu.nightly.smoke': 'Nightly 冒烟',
   'menu.nightly.jobs': 'Nightly Jobs',
   'menu.nightly.cases': 'Nightly 用例',
+  'menu.system': '系统管理',
+  'menu.system.users': '用户管理',
+  'menu.system.auth': '认证设置',
 };
