@@ -8,7 +8,8 @@
 
 ```text
 vllm_ascend_dashboard/
-├── AGENTS.md                        # Engineering & AI-agent modification specification
+├── AGENTS.md                        # Architectural boundaries & AI-agent constraints (English, authoritative)
+├── AGENTS.zh-CN.md                  # Architectural boundaries & AI-agent constraints (Chinese)
 ├── LICENSE                          # Apache License 2.0
 ├── README.md                        # English overview
 ├── README.zh-CN.md                  # Chinese overview

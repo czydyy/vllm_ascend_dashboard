@@ -8,7 +8,8 @@
 
 ```text
 vllm_ascend_dashboard/
-├── AGENTS.md                        # 工程与 AI Agent 修改约束规范
+├── AGENTS.md                        # 架构边界与 AI Agent 修改规范（英文权威版）
+├── AGENTS.zh-CN.md                  # 架构边界与 AI Agent 修改规范（中文对照版）
 ├── LICENSE                          # Apache License 2.0 开源协议
 ├── README.md                        # 英文项目总览
 ├── README.zh-CN.md                  # 中文项目总览

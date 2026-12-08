@@ -1,30 +1,46 @@
-# AGENTS.md — Engineering Guidelines & Modification Constraints
+# AGENTS.md — Architectural Boundaries & Modification Constraints
 
-> 本文档定义所有开发者与 AI Coding Agent 在本仓库中设计、修改与提交代码时**必须遵守**的工程约束。
-> This specification defines mandatory architectural, UI, security, and verification rules for all contributors and AI coding agents working in this repository.
+**English (Authoritative)** | [简体中文](./AGENTS.zh-CN.md)
 
----
-
-## 1. 工程与协作原则（Engineering Principles）
-
-1. **务实与克制（Pragmatism Over Over-Engineering）**
-   - 保持实现直接、清晰、可维护；禁止引入缺乏明确工程收益的抽象层、过度封装或过早优化。
-   - **禁止未经讨论引入重量级基础设施或组件**（如 Docker、Redis、Celery、Alembic、动态数据库 RBAC 表等）。
-2. **重大变更先对齐方案（Design Alignment Before Major Changes）**
-   - 涉及以下范围时，须先提出设计方案与取舍说明，确认后再开始编码：
-     - 新增业务模块、数据库表结构变更、核心认证与权限机制调整；
-     - 新增 Python 或 npm 第三方依赖；
-     - 大范围页面交互重构或全局视觉风格调整。
-   - 明确的缺陷修复、局部样式/文案修正及已确认的细节可直接实施。
-3. **安全与权限边界不可弱化（Security Invariants）**
-   - 严禁移除或绕过 CSRF 请求头校验（`X-Dashboard-Request: 1`）、`HttpOnly` Session Cookie、权限守卫（`require_permissions`）或敏感配置加密逻辑。
-   - 生产代码（特别是 `backend/core/deps.py`）禁止混入仅用于测试的后门或 override 逻辑。
+> **Purpose**: This specification defines the architectural boundaries, protected foundations, UI standards, and verification gates of **vLLM Ascend Dashboard**. Every AI coding agent and contributor **MUST** read and follow these rules before modifying code so new features never erode the existing project structure, security invariants, or UX consistency.
 
 ---
 
-## 2. 后端架构与事务红线（Backend Constraints）
+## 1. Core Principles & Operational Guardrails
 
-### 2.1 有向无环分层依赖（Strict Acyclic Layering）
+1. **Pragmatism Over Over-Engineering**
+   - Keep implementations direct, transparent, and maintainable; do not introduce speculative abstractions, wrapper layers, or premature optimizations.
+   - **Do NOT introduce unapproved infrastructure or heavyweight dependencies** (e.g. Docker, Redis, Celery, Alembic, dynamic database RBAC tables) without explicit design approval.
+2. **Align Before Major Changes**
+   - Present a concise design and trade-off summary for approval before implementing:
+     - New business modules, database schema changes, or core auth/permission changes;
+     - New Python (`backend/requirements.txt`) or npm (`frontend/package.json`) dependencies;
+     - Large page interaction redesigns or global theme/layout changes.
+   - Direct bug fixes, localized copy/style fixes, and already-approved changes may be implemented immediately.
+3. **Destructive & High-Risk Operations Require Explicit Confirmation**
+   - **NEVER** run `vllm-dashboard init-db --reset`, `git push --force`, `git reset --hard`, or drop/truncate database tables without explicit user confirmation.
+   - **NEVER** edit, print, commit, or leak secrets from local `backend/.env`.
+
+---
+
+## 2. Protected Foundations (Integrate — Do Not Bypass or Rewrite)
+
+New feature work must build **on top of** these established foundations rather than duplicating, weakening, or bypassing them:
+
+| Subsystem | Source of Truth / Core Files | Invariant |
+| :--- | :--- | :--- |
+| **App & Routing** | `backend/main.py`, `backend/routes.json` | All route prefixes and OpenAPI tags must be registered in `routes.json`. |
+| **RBAC Permissions** | `backend/permissions.json`, `backend/core/permissions.py`, `frontend/src/access.ts` | `permissions.json` is the sole authority; never hardcode page-level permission logic in `access.ts`. |
+| **Auth, CSRF & Crypto** | `backend/core/deps.py`, `core/crypto.py`, `core/middleware.py` | Keep `HttpOnly` session cookies, `X-Dashboard-Request: 1` CSRF guard, `Cache-Control: no-store` on `/api/v1/auth/*`, and secret encryption intact. Zero test backdoors in production code. |
+| **Errors & Envelope** | `backend/core/exceptions.py`, `core/error_handlers.py`, `schemas/common.py` | All JSON endpoints return `ApiResponse[T]`; pagination uses `PageData[T]`; errors raise `AppError` subclasses. |
+| **DB & Transactions** | `backend/db/session.py`, `backend/db/locking.py`, `backend/dao/uow.py` | Preserve pool settings, PG `lock_timeout`/`statement_timeout`, SQLSTATE mapping, and UoW slow-I/O isolation. |
+| **Frontend Client & Theme** | `frontend/src/requestErrorConfig.ts`, `config/config.ts`, `config/defaultSettings.ts`, `src/app.tsx` | Keep `mock: false`, `outlined` variant, system CJK/Latin font stack, and `SettingDrawer`-respecting layout config. |
+
+---
+
+## 3. Backend Layering & Transaction Rules
+
+### 3.1 Strict Acyclic Dependency Graph (DAG — Non-Negotiable)
 
 ```text
 controller  ──▶  core, fastapi, models, schemas, service
@@ -35,108 +51,101 @@ models      ──▶  sqlalchemy
 schemas     ──▶  core, i18n, pydantic
 ```
 
-- `backend/controller/`：**禁止**直接 import `db`、`dao`、`sqlalchemy`；仅负责参数解析、依赖注入、调用 `service` 与封装 `ApiResponse`。
-- `backend/service/`：**禁止** import `fastapi`、`starlette`、`sqlalchemy`、`db.session`；仅依赖 `core`、`dao`、`models`。
-- `backend/dao/`：仅承担数据持久化查询与锁操作，不编排多阶段业务流程。
-- `backend/db/`：仅提供引擎、连接池、会话上下文、锁原语与 SQLSTATE 错误翻译，**禁止**依赖业务 `dao` 或 `service`。
-- `backend/models/`：纯 SQLAlchemy 2.0 ORM 表结构定义，不含业务逻辑。
-- `backend/schemas/`：纯 Pydantic 数据契约，**禁止**构造 FastAPI `JSONResponse`（统一由 `core/error_handlers.py` 处理）。
+- `backend/controller/`: **MUST NOT** import `db`, `dao`, or `sqlalchemy`. Only bind parameters, inject dependencies, call `service`, and wrap `ApiResponse`.
+- `backend/service/`: **MUST NOT** import `fastapi`, `starlette`, `sqlalchemy`, or `db.session`.
+- `backend/dao/`: Persistence queries and locks only; no multi-stage workflow orchestration.
+- `backend/db/`: Engine, pool, session managers, lock primitives, and SQLSTATE translation only; **MUST NOT** depend on business `dao` or `service`.
+- `backend/models/`: Pure SQLAlchemy 2.0 ORM definitions; no business logic.
+- `backend/schemas/`: Pure Pydantic contracts; **MUST NOT** construct FastAPI `JSONResponse` (owned by `core/error_handlers.py`).
 
-### 2.2 事务边界与慢 I/O 隔离（Transactions & Slow I/O）
+### 3.2 Transaction Boundaries & Slow I/O Isolation
 
-- 简单单步 CRUD 使用 `DbSession`（`get_database_session`）。
-- 凡涉及**慢操作**（`scrypt` 密码哈希、SMTP 发信、GitHub/外部 HTTP 调用）或**多阶段事务**的逻辑，必须使用 `UnitOfWork`（`backend/dao/uow.py`）：
-  - **严禁在持有数据库连接或事务锁期间执行外部网络 I/O 或重 CPU 计算**。
-  - 只读鉴权与查询路径须使用 `uow.readonly()` 并显式调用 `detach()`；写操作须在新事务中按主键重新加载受管实体，禁止直接修改已脱离（detached）的 ORM 实例。
-  - 严禁在持有 `SELECT ... FOR UPDATE` 行锁的事务内部开启第二个写事务修改同一行（会导致 PostgreSQL 自死锁）。
+- Use `DbSession` (`get_database_session`) for simple single-step CRUD.
+- Use `UnitOfWork` (`backend/dao/uow.py`) for any multi-step flow or operation involving slow work (`scrypt` hashing, SMTP, GitHub/external HTTP calls):
+  - **NEVER** perform external network I/O or heavy CPU computation while holding a DB connection or row lock.
+  - Read-only auth/lookup paths must use `uow.readonly()` and explicitly `detach()`. Subsequent writes must reload managed entities by primary key inside a fresh write transaction — never mutate detached ORM instances.
+  - **NEVER** open a second write transaction on a row currently locked by `SELECT ... FOR UPDATE` in an outer transaction (PostgreSQL self-deadlock).
 
-### 2.3 API 契约、异常与日志（API, Errors & Logging）
+### 3.3 API, Security, Schema & Logging Contracts
 
-- **路由注册**：新增路由分组前缀与 OpenAPI tag 必须注册在 `backend/routes.json` 并在 `backend/main.py` 装配。
-- **统一响应**：所有接口返回 `ApiResponse[T]`（`{ code, message, data, request_id }`），分页列表返回 `PageData[T]`。
-- **CSRF 防护**：所有 `POST` / `PUT` / `PATCH` / `DELETE` 接口必须挂载 `dependencies=[Depends(verify_csrf_header)]`。
-- **异常与双语提示**：业务错误统一抛出 `backend/core/exceptions.py` 中的 `AppError` 子类（`BadRequestError`、`AuthError`、`ForbiddenError`、`NotFoundError`、`ConflictError`、`ServiceUnavailableError`），并在 `backend/i18n/messages.py` **同时维护 `zh-CN` 与 `en-US` 文案**。
-- **结构化日志**：统一使用 `from core.logging import get_logger`，以关键字参数输出结构化字段；**严禁在日志或错误响应中输出明文密码、密钥、Session Token 或原始输入载荷**。
-
-### 2.4 数据库演进与配置边界（Schema & Configuration）
-
-- **表结构演进**：当前阶段不使用 Alembic；变更表结构时直接编辑 `backend/models/*.py`，同步核对 `backend/dashboard_cli/main.py` 的建表列表，本地通过 `vllm-dashboard init-db --reset` 与 `create-admin` 重建开发库。
-- **配置分层**：
-  - `backend/.env` 仅承载启动级基础设施配置（`DATABASE_URL`、`DASHBOARD_SECRET_KEY`、`DASHBOARD_COOKIE_SECURE`、连接池、日志等）；新增环境变量必须同步更新 `backend/.env.example` 与 [`docs/zh-CN/configuration.md`](./docs/zh-CN/configuration.md) / [`docs/en/configuration.md`](./docs/en/configuration.md)。
-  - 业务与第三方运行时配置（如邮箱注册、GitHub OAuth）存 PostgreSQL `system_settings` 表，默认关闭，由后台页面管理；敏感字段经 `backend/core/crypto.py` 加解密。
-- **依赖约束**：优先使用 Python 标准库与 `backend/requirements.txt` 已有依赖，新增第三方包须先讨论并同步更新 `requirements.txt`。
+- **CSRF**: Every `POST` / `PUT` / `PATCH` / `DELETE` endpoint **MUST** attach `dependencies=[Depends(verify_csrf_header)]`.
+- **Localized Errors**: Raise `AppError` subclasses (`BadRequestError`, `AuthError`, `ForbiddenError`, `NotFoundError`, `ConflictError`, `ServiceUnavailableError`) and maintain both `zh-CN` and `en-US` keys in `backend/i18n/messages.py`.
+- **Logging**: Use `from core.logging import get_logger` with structured keyword arguments. **NEVER** log or return plaintext passwords, secrets, session tokens, or raw validation payloads.
+- **Schema Evolution**: No Alembic at this stage. Edit `backend/models/*.py` directly and keep the table list in `backend/dashboard_cli/main.py` synchronized.
+- **Configuration Split**: Put startup infrastructure settings in `backend/.env` (and `.env.example`); put runtime/third-party feature toggles in PostgreSQL `system_settings` (disabled by default, encrypted via `core/crypto.py`).
 
 ---
 
-## 3. 权限系统约束（Permissions Single Source of Truth）
+## 4. Permissions Boundary
 
-- `backend/permissions.json` 是全站权限规则的唯一事实来源（详见 [中文](./docs/zh-CN/permissions.md) / [English](./docs/en/permissions.md)）。
-- 权限码命名统一为 `<模块>.<页面>:<动作>`（`:view` / `:write` / `:manage`），角色表达式支持 `*`、`|`、`!`。
-- 新增页面或操作权限遵循两步接入：
-  1. 在 `backend/permissions.json` 声明权限码，并在后端接口挂载 `Depends(require_permissions("..."))`；
-  2. 在 `frontend/config/routes.ts` 配置 `access: '...'`，页面局部按钮/区域使用 `<Permission code="..." mode="hide|disable" />`。
-- **禁止**在 `frontend/src/access.ts` 中为单个业务页面编写硬编码权限判断（`access.ts` 已自动展开后端下发的 `permissions`）。
+- Declare permission codes in `backend/permissions.json` using `<module>.<page>:<action>` (`:view` / `:write` / `:manage`) and role expressions (`*`, `|`, `!`).
+- Enforce on backend routes via `Depends(require_permissions("..."))`; enforce in frontend routes via `access: '...'` (`frontend/config/routes.ts`) and in UI components via `<Permission code="..." mode="hide|disable" />`.
 
 ---
 
-## 4. 前端与 UI 设计约束（Frontend & UI Standards）
+## 5. Frontend, UI & Template Isolation Rules
 
-### 4.1 极简文字原则（Minimalist UI Text — CRITICAL）
+### 5.1 Minimalist UI Text (CRITICAL)
 
-**界面应依靠布局层级与视觉状态传达信息，文字能省则省。**
+**Communicate through layout hierarchy and component state — eliminate unnecessary text.**
 
-- **禁止**在非必填表单项标签后附加 `（可选）` / `(optional)` —— 缺少红色必填星号 `*` 本身即表示可选。
-- **禁止**堆砌解释性说明段落、引导横幅、帮助长句或与面包屑重复的标题：
-  - 页面统一使用 `<PageContainer title={false}>`；
-  - `ProTable` 不写与页面或面包屑重复的 `headerTitle`。
-- **禁止**使用冗长的解释型 `placeholder`（如“如不填写将默认使用用户名”“留空则保持当前密钥不变”），保持极短词组或留空。
-- **精简按钮与状态标签**：例如使用「新建」而非「新建用户」，角色标签直接显示「管理员 / 维护者 / 普通用户」而不附带括号英文码。
+- **NEVER** append `（可选）` or `(optional)` to optional form labels (absence of the red `*` already indicates optional).
+- **NEVER** add explanatory filler paragraphs, redundant banners, help essays, or titles duplicating the breadcrumb:
+  - Always set `<PageContainer title={false}>`;
+  - Omit `ProTable` `headerTitle` when it duplicates the page/breadcrumb title.
+- **NEVER** write verbose instructional `placeholder` text; keep placeholders ultra-short or omit them.
+- Keep buttons and tags concise (e.g. `New` / `新建`, role tags `Admin / Maintainer / User` without parenthetical codes).
 
-### 4.2 强制双语国际化（Mandatory i18n）
+### 5.2 Mandatory Bilingual Localization
 
-- **严禁**在前端 TSX/TS 中硬编码中文或英文业务文案。
-- 所有可见文案必须通过 `useIntl()` / `getIntl()` 读取，并**成对维护**于：
-  - `frontend/src/locales/zh-CN/dashboard.ts`
-  - `frontend/src/locales/en-US/dashboard.ts`
-- 新增菜单项须同步更新 `zh-CN/menu.ts` 与 `en-US/menu.ts`。
+- **NEVER** hardcode Chinese or English user-facing copy in TSX/TS files.
+- Always read copy through `useIntl()` / `getIntl()` and maintain matched key pairs in:
+  - `frontend/src/locales/zh-CN/dashboard.ts` and `frontend/src/locales/en-US/dashboard.ts`
+  - `frontend/src/locales/zh-CN/menu.ts` and `frontend/src/locales/en-US/menu.ts` (for menu items)
 
-### 4.3 布局、主题与请求封装（Layout, Theme & HTTP Client）
+### 5.3 Layout Consistency & Legacy Template Isolation
 
-- **保持一致的成熟布局模式**：
-  - 管理列表页统一使用全宽 `ProTable`；
-  - 系统配置页采用全宽 `ProCard` Tabs + 简洁水平表单 + 左对齐底部操作栏；
-  - 状态与角色交互保持克制统一（如 `<Tag>` + `<Dropdown>`）。
-- **主题与字体**：
-  - 保持 `frontend/config/config.ts` 中 `mock: false`、`antd.configProvider.variant: 'outlined'` 及系统级中英文字体栈（禁止引入仅含拉丁字符的外部 WebFont）；
-  - 默认布局与主题写在 `frontend/config/defaultSettings.ts`，`src/app.tsx` 必须尊重 `initialState.settings`，不得硬编码覆盖 `SettingDrawer` 可调开关（如 `footerRender`）。
-- **请求封装**：
-  - 所有接口调用封装在 `frontend/src/services/*.ts`，通过 `@umijs/max` 的 `request` 发起（`src/requestErrorConfig.ts` 自动注入 `X-Dashboard-Request: 1`、`Accept-Language` 并统一处理 401 与错误提示）。
-  - 禁止将模板遗留示例页暴露到 `frontend/config/routes.ts` 主菜单。
+- **Established Patterns**: Full-width `ProTable` for management/data lists; full-width `ProCard` Tabs + clean horizontal forms + left-aligned footer actions for settings; restrained `<Tag>` + `<Dropdown>` for inline status/role controls.
+- **HTTP Client**: Encapsulate all API calls in `frontend/src/services/*.ts` using `@umijs/max` `request` (automatically injects `X-Dashboard-Request: 1`, `Accept-Language`, and 401 handling).
+- **Theme & Settings**: Respect `initialState.settings` in `frontend/src/app.tsx`; do not hardcode overrides that break `SettingDrawer` toggles (such as `footerRender`).
+- **Legacy Template Isolation**: Unused Ant Design Pro sample directories remaining under `frontend/src/pages/` (`dashboard/`, `form/`, `list/`, `profile/`, `account/`, `result/`, `table-list/`) are reference-only. **NEVER** expose them in `frontend/config/routes.ts`, **NEVER** copy their `_mock.ts` patterns, and **NEVER** place new business features inside them — create a dedicated domain directory under `frontend/src/pages/<module>/`.
 
 ---
 
-## 5. 交付前验证与 Git 规范（Verification & Git Hygiene）
+## 6. Standard Path for Adding a New Business Module
 
-### 5.1 必检清单
+Follow this exact sequence so structure stays consistent across modules:
 
-- **修改后端代码后**：
-  1. 确认未违反 2.1 节分层依赖规则（无跨层 import）；
-  2. 确认 FastAPI 应用与 OpenAPI 路由装配正常；
-  3. 同步更新或补充单元测试（`backend/tests/`）并运行验证：
+1. **Backend**: `models/<module>.py` (update table list in `dashboard_cli/main.py`) → `dao/<module>_dao.py` (wire into `dao/uow.py` if multi-step/slow I/O) → `service/<module>_service.py` → `schemas/<module>.py` → `controller/<module>_controller.py` → register prefix/tags in `routes.json` & `main.py` → add permission codes in `permissions.json` → add bilingual keys in `i18n/messages.py` → add tests in `backend/tests/`.
+2. **Frontend**: `src/services/<module>.ts` → paired keys in `src/locales/{zh-CN,en-US}/{dashboard,menu}.ts` → route & `access` in `config/routes.ts` → page components in `src/pages/<module>/` (using `<Permission />`).
+3. **Documentation**: Sync the affected bilingual docs listed in Section 7.
+
+---
+
+## 7. Documentation Sync Rules
+
+Keep documentation strictly accurate and **1:1 paired** between `docs/en/` and `docs/zh-CN/`:
+
+- API endpoint or contract changes → update `docs/en/api.md` & `docs/zh-CN/api.md`.
+- Architecture, module layering, or database table changes → update `docs/en/architecture.md` & `docs/zh-CN/architecture.md`.
+- Environment variables, CLI commands, or runtime settings → update `backend/.env.example`, `docs/en/configuration.md`, & `docs/zh-CN/configuration.md`.
+- Permission model or role changes → update `docs/en/permissions.md` & `docs/zh-CN/permissions.md`.
+- Changes to engineering constraints → update both `AGENTS.md` and `AGENTS.zh-CN.md`.
+- Never leave broken relative links or update only one language.
+
+---
+
+## 8. Pre-Delivery Verification & Git Hygiene
+
+- **After backend edits**:
+  1. Verify zero DAG layering violations (Section 3.1) and clean FastAPI OpenAPI assembly.
+  2. Update/add tests in `backend/tests/` and run:
      ```powershell
      cd backend
      .\.venv\Scripts\python.exe -m unittest discover -s tests -v
      ```
-- **修改前端代码后**：
-  1. 执行 TypeScript 类型检查且 0 报错：
-     ```bash
-     cd frontend
-     npm run tsc
-     ```
-  2. 确认 `zh-CN/dashboard.ts` 与 `en-US/dashboard.ts` 词条 key 完全一致，无硬编码文案与冗余 UI 提示。
-
-### 5.2 Git 提交规范
-
-- **严禁提交**敏感配置与本地产物：`.env`、`*.log`、`.idea/`、`.vscode/`、`__pycache__/`、`.venv/`、`node_modules/`、`dist/`。
-- 提交前核对 `git status` 与 `git diff --cached`，保证变更边界干净。
-- 提交信息遵循 Conventional Commits 规范（如 `feat(backend): ...`、`fix(frontend): ...`、`docs: ...`、`chore: ...`）。
+- **After frontend edits**:
+  1. Run `cd frontend && npm run tsc` with **0 errors**.
+  2. Verify 100% key parity between `zh-CN/dashboard.ts` and `en-US/dashboard.ts`, zero hardcoded copy, and compliance with Minimalist UI Text.
+- **After documentation edits**: Verify all relative markdown links resolve to existing files.
+- **Git Hygiene**: Never commit `.env`, `*.log`, `.idea/`, `.vscode/`, `__pycache__/`, `.venv/`, `node_modules/`, or `dist/`. Inspect `git status` and `git diff --cached` before committing, and use Conventional Commits (`feat(...)`, `fix(...)`, `docs:`, `chore:`).
