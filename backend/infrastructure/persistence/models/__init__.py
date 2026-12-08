@@ -58,7 +58,7 @@ __all__ = [
     "ImageBuildCollectionRun", "ImageBuildConfig", "ImageBuildScheduledTask", "ImageBuildTriggerRecord", "ImageBuildTriggerTask",
     "ReleaseThirdPartyVersion", "ReleaseThirdPartyBaseline",
     "WorkflowActionLog", "WorkflowActionPermission",
-    "WorkflowActionSchedule", "WorkflowSchedulePermission",
+    "WorkflowActionSchedule", "ActionsModulePermission",
     "ReleaseAIEvaluation", "ReleaseAnalysisTask",
     "NotificationContact", "NotificationGroup", "NotificationGroupMember",
     "NotificationEvent", "NotificationDelivery", "NotificationAction",
@@ -114,7 +114,7 @@ from infrastructure.persistence.models.workflow_actions import (
     WorkflowActionLog,
     WorkflowActionPermission,
     WorkflowActionSchedule,
-    WorkflowSchedulePermission,
+    ActionsModulePermission,
 )
 
 
