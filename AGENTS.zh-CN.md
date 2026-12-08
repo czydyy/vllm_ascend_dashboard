@@ -103,12 +103,12 @@ schemas     ──▶  core, i18n, pydantic
   - `frontend/src/locales/zh-CN/dashboard.ts` 与 `frontend/src/locales/en-US/dashboard.ts`
   - `frontend/src/locales/zh-CN/menu.ts` 与 `frontend/src/locales/en-US/menu.ts`（菜单项）
 
-### 5.3 布局一致性与模板遗留隔离
+### 5.3 布局一致性与模块组织规范
 
 - **既有布局模式**：管理/数据列表页统一采用全宽 `ProTable`；配置页采用全宽 `ProCard` Tabs + 简洁水平表单 + 左对齐底部操作栏；行内状态/角色切换保持 `<Tag>` + `<Dropdown>` 克制风格。
 - **统一请求层**：所有接口封装在 `frontend/src/services/*.ts`，通过 `@umijs/max` 的 `request` 发起（自动注入 `X-Dashboard-Request: 1`、`Accept-Language` 并处理 401 跳转）。
 - **主题与设置**：`frontend/src/app.tsx` 必须尊重 `initialState.settings`，不得硬编码覆盖 `SettingDrawer` 开关（如 `footerRender`）。
-- **模板遗留文件隔离**：`frontend/src/pages/` 下尚未清理的 Ant Design Pro 示例目录（`dashboard/`、`form/`、`list/`、`profile/`、`account/`、`result/`、`table-list/`）仅作参考。**严禁**将其暴露到 `frontend/config/routes.ts`，**严禁**模仿其中的 `_mock.ts` 模式，**严禁**把新业务写进这些目录 —— 新业务一律在 `frontend/src/pages/<模块名>/` 独立建目录。
+- **模块独立目录与零 Mock**：每个新业务模块一律在 `frontend/src/pages/<模块名>/` 下独立建目录，**严禁**重新引入 `mock/` 目录或 `_mock.ts` 假数据文件。
 
 ---
 

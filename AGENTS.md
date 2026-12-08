@@ -103,12 +103,12 @@ schemas     ──▶  core, i18n, pydantic
   - `frontend/src/locales/zh-CN/dashboard.ts` and `frontend/src/locales/en-US/dashboard.ts`
   - `frontend/src/locales/zh-CN/menu.ts` and `frontend/src/locales/en-US/menu.ts` (for menu items)
 
-### 5.3 Layout Consistency & Legacy Template Isolation
+### 5.3 Layout Consistency & Module Isolation
 
 - **Established Patterns**: Full-width `ProTable` for management/data lists; full-width `ProCard` Tabs + clean horizontal forms + left-aligned footer actions for settings; restrained `<Tag>` + `<Dropdown>` for inline status/role controls.
 - **HTTP Client**: Encapsulate all API calls in `frontend/src/services/*.ts` using `@umijs/max` `request` (automatically injects `X-Dashboard-Request: 1`, `Accept-Language`, and 401 handling).
 - **Theme & Settings**: Respect `initialState.settings` in `frontend/src/app.tsx`; do not hardcode overrides that break `SettingDrawer` toggles (such as `footerRender`).
-- **Legacy Template Isolation**: Unused Ant Design Pro sample directories remaining under `frontend/src/pages/` (`dashboard/`, `form/`, `list/`, `profile/`, `account/`, `result/`, `table-list/`) are reference-only. **NEVER** expose them in `frontend/config/routes.ts`, **NEVER** copy their `_mock.ts` patterns, and **NEVER** place new business features inside them — create a dedicated domain directory under `frontend/src/pages/<module>/`.
+- **Module Organization & No Mocks**: Create a dedicated domain directory under `frontend/src/pages/<module>/` for each new business module. **NEVER** re-introduce `mock/` directories or `_mock.ts` files.
 
 ---
 
