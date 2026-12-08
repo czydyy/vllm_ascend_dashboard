@@ -9,13 +9,15 @@ import logging
 import os
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy import select, update
 
-from infrastructure.db.base import SessionLocal
+from infrastructure.clients.github_http import GITHUB_API_URL
 from infrastructure.core.github_audit import github_actor, github_audit_writer
+from infrastructure.core.github_credentials import GITHUB_TOKEN_KEY
+from infrastructure.db.base import SessionLocal
 from workflow_actions.function_cron import enqueue_due_functions
 from workflow_actions.function_github import GitHubDispatch
 from workflow_actions.function_models import FunctionRun
@@ -50,7 +52,7 @@ async def execute(source, event, dispatch):
         await proc.stdin.drain()
 
     async def protocol():
-        await send({"source": source, "event": event})
+        await send({"source": source, "event": event, "github_api_url": GITHUB_API_URL, "token_key": GITHUB_TOKEN_KEY})
         for _ in range(100):
             line = await proc.stdout.readline()
             if not line:

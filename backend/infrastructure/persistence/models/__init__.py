@@ -111,10 +111,10 @@ from infrastructure.persistence.models.upstream_test import (
     UpstreamTestSnapshot,
 )
 from infrastructure.persistence.models.workflow_actions import (
+    ActionsModulePermission,
     WorkflowActionLog,
     WorkflowActionPermission,
     WorkflowActionSchedule,
-    ActionsModulePermission,
 )
 
 

@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+
 from infrastructure.core.github_credentials import GitHubCredential
 from workflow_actions import function_github
 

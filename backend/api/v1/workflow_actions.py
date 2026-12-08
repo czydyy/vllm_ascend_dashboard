@@ -10,10 +10,10 @@ from sqlalchemy.exc import IntegrityError
 
 from api.deps import CurrentAdminUser, CurrentUser, DbSession
 from infrastructure.persistence.models import (
+    ActionsModulePermission,
     User,
     WorkflowActionLog,
     WorkflowActionSchedule,
-    ActionsModulePermission,
 )
 from workflow_actions.credentials import (
     clear_github_token,
