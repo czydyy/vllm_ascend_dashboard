@@ -2,11 +2,12 @@
 import re
 import secrets
 
-from infrastructure.clients.github_http import GitHubAsyncClient
+from sqlalchemy import select
+
+from infrastructure.clients.github_http import GITHUB_API_URL, GitHubAsyncClient
 from infrastructure.core.config import settings
 from infrastructure.db.base import SessionLocal
 from infrastructure.persistence.models import User
-from sqlalchemy import select
 from workflow_actions.credentials import get_github_credential
 from workflow_actions.permissions import require_actions_permission
 
@@ -29,11 +30,13 @@ class GitHubDispatch:
             return {"handle": self.handle}
         url = message.get("url", "")
         route = re.fullmatch(
-            r"https://api\.github\.com/repos/([^/?#]+/[^/?#]+)/actions/workflows/([A-Za-z0-9_.-]+\.ya?ml)/dispatches", url,
+            re.escape(GITHUB_API_URL) + r"(?P<path>/repos/(?P<repo>[^/?#]+/[^/?#]+)"
+            r"/actions/workflows/(?P<workflow>[A-Za-z0-9_.-]+\.ya?ml)/dispatches)",
+            url,
         )
         if (message["op"] != "request" or message.get("method") != "POST"
                 or message.get("authorization") != "Bearer " + self.handle
-                or not route or route[1] != self.repository):
+                or not route or route["repo"] != self.repository):
             raise ValueError("只支持配置仓库的 GitHub workflow dispatch 请求")
         payload = message["json"]
         if not isinstance(payload, dict):
@@ -42,7 +45,7 @@ class GitHubDispatch:
                                      headers={"Accept": "application/vnd.github+json",
                                               "X-GitHub-Api-Version": "2022-11-28"},
                                      timeout=30.0, verify=True) as client:
-            response = await client.request("POST", url[len("https://api.github.com"):], json={**payload, "return_run_details": True})
+            response = await client.request("POST", route["path"], json={**payload, "return_run_details": True})
         if response.is_success:
             run_id = None
             if response.content:
@@ -52,7 +55,7 @@ class GitHubDispatch:
                     details = None
                 if isinstance(details, dict) and type(details.get("workflow_run_id")) is int:
                     run_id = str(details["workflow_run_id"])
-            self.runs.append({"repository": route[1], "workflow": route[2], "run_id": run_id})
+            self.runs.append({"repository": route["repo"], "workflow": route["workflow"], "run_id": run_id})
             # Keep the 2022 API response contract seen by existing guest functions.
             if not payload.get("return_run_details"):
                 return {"status": 204, "body": ""}

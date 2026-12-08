@@ -23,9 +23,19 @@ def exchange(message):
 
 class Context:
     def getUserData(self, key):
-        if key == "GITHUB_TOKEN":
+        if key == invocation["token_key"]:
             return exchange({"op": "credential"})["handle"]
         return None
+
+
+    def dispatch_workflow(self, repository, workflow, *, ref, inputs):
+        token = self.getUserData(invocation["token_key"])
+        return requests.post(
+            f"{invocation['github_api_url']}/repos/{repository}/actions/workflows/{workflow}/dispatches",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"ref": ref, "inputs": inputs},
+            timeout=30,
+        )
 
 
 class GitHubTransport(requests.adapters.BaseAdapter):
@@ -50,7 +60,7 @@ original_init = requests.Session.__init__
 
 def init_session(self):
     original_init(self)
-    self.mount("https://api.github.com/", GitHubTransport())
+    self.mount(invocation["github_api_url"] + "/", GitHubTransport())
 
 
 requests.Session.__init__ = init_session

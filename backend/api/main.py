@@ -26,6 +26,7 @@ from api.middleware.usage_tracking import (
     stop_usage_tracking_worker,
 )
 from api.v1 import (
+    action_functions,
     alert_rules,
     auth,
     ci,
@@ -58,7 +59,6 @@ from api.v1 import (
     test_board,
     upstream_test,
     users,
-    action_functions,
     workflow_actions,
     workflows,
 )
