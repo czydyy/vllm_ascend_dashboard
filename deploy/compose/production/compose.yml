@@ -265,7 +265,13 @@ services:
       mysql:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "/opt/venv/bin/python", "-m", "workflow_actions.python_runner", "--healthcheck"]
+      # Do not import the application/DB stack on every health probe.
+      test:
+        - CMD
+        - /opt/venv/bin/python
+        - -S
+        - -c
+        - "from os import stat; from time import time; t=time(); assert t-stat('/tmp/actions-function-runner/schedule').st_mtime < 15 and t-stat('/tmp/actions-function-runner/queue').st_mtime < 215"
       interval: 10s
       timeout: 5s
       retries: 3
