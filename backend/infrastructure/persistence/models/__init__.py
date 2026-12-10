@@ -494,6 +494,7 @@ class DailyPipelineTestCase(Base):
     tags = Column(JSON, nullable=False, default=list)
     enabled = Column(Boolean, nullable=False, server_default="1")
     is_daily = Column(Boolean, nullable=False, server_default="0")
+    is_agent_recommended = Column(Boolean, nullable=False, server_default="0")
     success_count = Column(Integer, nullable=False, server_default="0")
     failure_count = Column(Integer, nullable=False, server_default="0")
     auto_disabled = Column(Boolean, nullable=False, server_default="0")
@@ -1517,6 +1518,10 @@ class ContributorAIReport(Base):
 
 from infrastructure.persistence.models.daily_pipeline_notifications import (
     DailyPipelineNotificationRecipient,
+)
+from infrastructure.persistence.models.daily_pipeline_case_recommendation import (  # noqa: E402
+    DailyCaseRecommendationBatch,
+    DailyScheduledDispatch,
 )
 from infrastructure.persistence.models.daily_pipeline_tracking import (
     DailyPipelineFailure,
