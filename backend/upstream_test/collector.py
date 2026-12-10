@@ -5,7 +5,11 @@
 仓库结构::
 
     weekly/upstream_cases_<YYYYMMDDHHMMSS>.csv   本周用例快照（每次 CI 覆盖新增一份）
+                                                 新格式只含「未通过」用例的分析；
+                                                 通过用例由当次 CI 的 upstream_config.yaml
+                                                 （已上线 CI 的用例全集）补齐
     local/<version>.csv                          某个 vLLM 版本的本地上游用例结果
+    local/local.csv                              v0.32.0 之前历史用例的执行分析（未来启用）
     issue/issue.csv                              未关闭的关联 issue
     issue/issue_resolved.csv                     已关闭的关联 issue
     issue/issue_other.csv                        其他状态（已修复待确认、非问题等）
@@ -15,14 +19,16 @@ CSV 列固定为：``test_path,status,关键片段,分析,原因分类,版本,�
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import io
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+import yaml
 
 from infrastructure.clients.github_http import GitHubAsyncClient
 from infrastructure.core.github_credentials import GitHubCredential, global_github_credential
@@ -42,13 +48,21 @@ DEFAULT_CI_WORKFLOW_FILE = "e2e-upstream.yaml"
 # vLLM 主社区仓库：用于统计上游 tests 目录下的用例规模（可迁移率的分母）
 UPSTREAM_TEST_OWNER = "vllm-project"
 UPSTREAM_TEST_REPO = "vllm"
-UPSTREAM_TEST_DEFAULT_REF = "main"
 
 WEEKLY_PREFIX = "upstream_cases_"
 VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*$", re.IGNORECASE)
 WEEKLY_TS_RE = re.compile(r"(\d{14})")
 
+# vllm-ascend 仓库里记录「已上线 CI 的用例全集」的配置
+UPSTREAM_CI_CONFIG_PATH = ".github/workflows/scripts/upstream_config.yaml"
+
+# 「是否已删除」列可能出现的真值写法
+REMOVED_TRUE_VALUES = {"是", "yes", "y", "true", "1"}
+
 STATUS_KEYS = ("passed", "failed", "skipped", "unknown")
+
+# 上游测试情况里失败原因分类最多展示多少类（超出合并为「其他」）
+REASON_LIMIT = 12
 
 # 首页失败原因展示的最大字符数：横条下方要能一行扫完，完整分析留在详情页
 SUMMARY_CHARS = 40
@@ -148,6 +162,139 @@ def parse_issue_csv(text: str, state: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _is_removed(value: str | None) -> bool:
+    """「是否已删除」列是否为真。"""
+    return (value or "").strip().lower() in REMOVED_TRUE_VALUES
+
+
+def _csv_timestamp(filename: str | None) -> datetime | None:
+    """从 weekly CSV 文件名里取时间戳（按北京时间理解：CI 在夜里跑、次日上午出文件）。"""
+    match = WEEKLY_TS_RE.search(filename or "")
+    if not match:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%Y%m%d%H%M%S").replace(
+            tzinfo=timezone(timedelta(hours=8))
+        )
+    except ValueError:
+        return None
+
+
+def _case_area(path: str) -> str:
+    """用例所在二级目录；直接放在 tests/ 下的归到根目录。"""
+    parts = path.split("/")
+    return parts[1] if len(parts) >= 3 else "tests（根目录）"
+
+
+def open_issue_paths(issues: list[dict[str, Any]]) -> set[str]:
+    """已经提了「未关闭」issue 的用例路径集合（resolved/other 不算）。"""
+    return {
+        str(row["test_path"])
+        for row in issues
+        if row.get("test_path") and row.get("state") == "open"
+    }
+
+
+def build_local_case_status(
+    files: list[tuple[str, list[dict[str, Any]]]],
+) -> dict[str, dict[str, Any]]:
+    """把 local/ 全部 CSV 展开成「用例路径 → 最近一次执行情况」。
+
+    用于特性覆盖视察：判断相关用例在上游测试里是否有历史执行记录。同一用例
+    只出现在一个文件里；``是否已删除=是`` 的不收录。
+    """
+    status_map: dict[str, dict[str, Any]] = {}
+    for name, rows in files:
+        version = name[:-4] if name.lower().endswith(".csv") else name
+        for row in rows:
+            if _is_removed(row.get("removed")):
+                continue
+            path = str(row.get("test_path") or "").strip()
+            if not path:
+                continue
+            status_map[path] = {
+                "status": row.get("status"),
+                "category": row.get("category"),
+                "version": version,
+            }
+    return status_map
+
+
+def summarize_local_cases(
+    files: list[tuple[str, list[dict[str, Any]]]],
+    *,
+    issue_paths: set[str] | None = None,
+) -> dict[str, Any]:
+    """汇总 local/ 下所有 CSV 的执行情况。
+
+    口径：同一用例只出现在一个文件里；``是否已删除=是`` 的行不纳入统计，
+    但会单独记下被排除的条数，便于页面说明。
+
+    ``issue_paths`` 是已经提过**未关闭** issue 的用例路径集合：未通过用例如果没有
+    「原因分类」，但已经关联了未关闭 issue，就归到「已提issue」，剩下的才算「未分类」。
+    """
+    issue_paths = issue_paths or set()
+    status_keys = ("total", "passed", "failed", "skipped", "unknown")
+    totals = dict.fromkeys(status_keys, 0)
+    areas: dict[str, dict[str, int]] = {}
+    file_rows: list[dict[str, Any]] = []
+    removed_total = 0
+    reason_counts: dict[str, int] = {}
+
+    for name, rows in files:
+        counts = dict.fromkeys(status_keys, 0)
+        removed = 0
+        for row in rows:
+            if _is_removed(row.get("removed")):
+                removed += 1
+                continue
+            status = row.get("status") or "unknown"
+            if status not in STATUS_KEYS:
+                status = "unknown"
+            counts["total"] += 1
+            counts[status] += 1
+            area = _case_area(row["test_path"])
+            bucket = areas.setdefault(area, dict.fromkeys(status_keys, 0))
+            bucket["total"] += 1
+            bucket[status] += 1
+            if status != "passed":
+                reason = (row.get("category") or "").strip()
+                if not reason:
+                    reason = "已提issue" if row["test_path"] in issue_paths else "未分类"
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        removed_total += removed
+        if counts["total"] == 0 and removed == 0:
+            continue
+        version = name[:-4] if name.lower().endswith(".csv") else name
+        file_rows.append(
+            {"file": name, "version": version, **counts, "removed_excluded": removed}
+        )
+        for key in status_keys:
+            totals[key] += counts[key]
+
+    area_rows = [
+        {"area": area, **values}
+        for area, values in sorted(
+            areas.items(), key=lambda item: (-item[1]["total"], item[0])
+        )
+    ]
+    ordered_reasons = sorted(reason_counts.items(), key=lambda item: (-item[1], item[0]))
+    if len(ordered_reasons) > REASON_LIMIT:
+        kept = ordered_reasons[: REASON_LIMIT - 1]
+        rest = sum(count for _, count in ordered_reasons[REASON_LIMIT - 1 :])
+        ordered_reasons = kept + [("其他", rest)]
+    failure_reasons = [
+        {"reason": reason, "count": count} for reason, count in ordered_reasons
+    ]
+    return {
+        "totals": totals,
+        "files": file_rows,
+        "areas": area_rows,
+        "failure_reasons": failure_reasons,
+        "removed_excluded": removed_total,
+    }
+
+
 def _pick_latest_weekly(names: list[str]) -> str | None:
     candidates = [n for n in names if n.startswith(WEEKLY_PREFIX) and n.endswith(".csv")]
     if not candidates:
@@ -235,6 +382,19 @@ def _request_error(exc: Exception) -> str:
     return "无法处理 GitHub 数据"
 
 
+def _cached_commit(version: str | None, cached_ref: dict[str, Any] | None) -> str | None:
+    """版本号一致时才复用缓存里的 commit sha。
+
+    缓存只有一份（藏在最近一次成功快照的 ``upstream_tests`` 里）：版本一变
+    就对不上，新版本重新解析后自然覆盖旧缓存，不需要额外的失效逻辑。
+    """
+    if not version or not cached_ref:
+        return None
+    if cached_ref.get("version") != version:
+        return None
+    return cached_ref.get("commit_sha") or None
+
+
 class UpstreamTestCollector:
     """从 upstream-test 仓库抓取并汇总上游测试结果。"""
 
@@ -298,11 +458,128 @@ class UpstreamTestCollector:
         response = await self._get(client, f"{RAW_BASE}/{path}")
         return response.text
 
+    async def _resolve_commit(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        ref: str,
+        owner: str,
+        repo: str,
+    ) -> str | None:
+        """把版本 tag 解析成 commit sha（每个版本只做一次，结果由调用方缓存）。"""
+        response = await client.get(f"/repos/{owner}/{repo}/commits/{ref}")
+        response.raise_for_status()
+        payload = response.json() or {}
+        sha = payload.get("sha")
+        return str(sha) if sha else None
+
+    async def fetch_test_tree(
+        self,
+        *,
+        commit_sha: str,
+        owner: str = UPSTREAM_TEST_OWNER,
+        repo: str = UPSTREAM_TEST_REPO,
+    ) -> dict[str, Any]:
+        """读取某个 commit 的完整文件树（含 blob 大小），用于全量用例全景。
+
+        与 ``count_upstream_tests`` 读的是同一个接口，但这里把整棵树交给调用方
+        聚合；因为结果按版本缓存，正常每个版本只会调用一次。
+        """
+        async with self._client(global_github_credential()) as client:
+            response = await client.get(
+                f"/repos/{owner}/{repo}/git/trees/{commit_sha}",
+                params={"recursive": "1"},
+            )
+            response.raise_for_status()
+            payload = response.json() or {}
+            return payload
+
+    async def fetch_weekly_passed_paths(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        ci_summary: dict[str, Any],
+        weekly_file: str | None,
+        ci_owner: str = DEFAULT_CI_OWNER,
+        ci_repo: str = DEFAULT_CI_REPO,
+    ) -> dict[str, Any]:
+        """新格式 weekly CSV 只含未通过用例时，用它来补齐「通过」的用例。
+
+        做法：
+        1. 用 CSV 文件名时间戳匹配出对应的那次定时 CI（取该时间点之前最近的一次）；
+        2. 读该 CI 提交下 vllm-ascend 仓库的 ``.github/workflows/scripts/upstream_config.yaml``，
+           也就是已上线 CI 的用例全集；
+        3. CSV 里没有出现的用例都视为通过。
+
+        注意：分母是「已上线 CI 的用例」，不是 vLLM 仓库 tests 下的全量用例。
+        """
+        runs = [run for run in (ci_summary.get("recent_scheduled") or []) if run.get("id")]
+        if not runs:
+            return {"available": False, "reason": "未找到本周 CI 的定时运行记录"}
+
+        chosen: dict[str, Any] | None = None
+        csv_dt = _csv_timestamp(weekly_file)
+        if csv_dt is None:
+            chosen = runs[0]
+        else:
+            eligible = []
+            for run in runs:
+                created = run.get("created_at")
+                try:
+                    created_dt = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+                except (TypeError, ValueError):
+                    continue
+                if created_dt <= csv_dt:
+                    eligible.append(run)
+            chosen = eligible[0] if eligible else runs[0]
+
+        head_sha = (chosen or {}).get("head_sha")
+        if not head_sha:
+            return {"available": False, "reason": "本周 CI 运行记录缺少提交 SHA"}
+
+        response = await client.get(
+            f"/repos/{ci_owner}/{ci_repo}/contents/{UPSTREAM_CI_CONFIG_PATH}",
+            params={"ref": head_sha},
+        )
+        response.raise_for_status()
+        payload = response.json() or {}
+        encoded = payload.get("content") or ""
+        try:
+            config_text = base64.b64decode(encoded).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return {"available": False, "reason": "无法解码 upstream_config.yaml"}
+
+        try:
+            config = yaml.safe_load(config_text) or {}
+        except yaml.YAMLError as exc:
+            return {"available": False, "reason": f"无法解析 upstream_config.yaml：{exc}"}
+        if not isinstance(config, dict):
+            return {"available": False, "reason": "upstream_config.yaml 格式不符合预期"}
+
+        paths: set[str] = set()
+        for items in config.values():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                name = str((item or {}).get("name") or "").split("::")[0].strip()
+                if name:
+                    paths.add(name)
+        if not paths:
+            return {"available": False, "reason": "upstream_config.yaml 里没有用例"}
+
+        return {
+            "available": True,
+            "run_id": chosen.get("id"),
+            "head_sha": head_sha,
+            "paths": paths,
+        }
+
     async def count_upstream_tests(
         self,
         client: httpx.AsyncClient,
         *,
         version: str | None,
+        cached_commit_sha: str | None = None,
         owner: str = UPSTREAM_TEST_OWNER,
         repo: str = UPSTREAM_TEST_REPO,
     ) -> dict[str, Any]:
@@ -312,50 +589,84 @@ class UpstreamTestCollector:
         - 仓库：``vllm-project/vllm``（vLLM 主社区仓库）
         - 路径：``tests/`` 目录及其所有子目录
         - 文件名：以 ``test_`` 开头、``.py`` 结尾的文件（Git blob 计数，不做任何去重）
-        - 版本：优先用当前分析版本对应的 tag（如 ``v0.33.0``），拿不到则退回默认分支
+        - 版本：按当前分析版本对应的 tag 解析出 commit，再按 commit 取树；
+          解析结果由 service 缓存，同一版本后续同步直接命中，不再解析 tag
 
-        用 Git Trees API 一次性递归取全量文件列表（v0.33.0 约 9600 个条目，未截断），
-        比逐个目录遍历省请求。该接口消耗 API 额度，失败只降级为"未统计"。
+        拿不到就返回 ``available=False``，**不回退到默认分支**：回退会让
+        「v0.34.0 的分母」在 2049 和 main 的 2268 之间来回漂移，比报错更误导人。
         """
-        refs = [ref for ref in (version, UPSTREAM_TEST_DEFAULT_REF) if ref]
-        last_error: str | None = None
-        for ref in refs:
-            try:
-                response = await client.get(
-                    f"/repos/{owner}/{repo}/git/trees/{ref}",
-                    params={"recursive": "1"},
-                )
-                response.raise_for_status()
-                payload = response.json()
-            except Exception as exc:  # noqa: BLE001 - 总用例数是辅助指标
-                last_error = _request_error(exc)
-                logger.warning("Failed to count upstream tests: %s", last_error)
-                continue
+        repo_name = f"{owner}/{repo}"
+        base: dict[str, Any] = {"repo": repo_name, "version": version, "ref": version}
 
-            tree = payload.get("tree") or []
-            count = sum(
-                1
-                for item in tree
-                if item.get("type") == "blob"
-                and item.get("path", "").startswith("tests/")
-                and item["path"].endswith(".py")
-                and item["path"].rsplit("/", 1)[-1].startswith("test_")
-            )
+        if not version:
             return {
-                "available": True,
-                "repo": f"{owner}/{repo}",
-                "ref": ref,
-                "count": count,
-                "truncated": bool(payload.get("truncated")),
-                "rule": "tests/**/test_*.py（Git 树中 blob 文件计数）",
+                **base,
+                "available": False,
+                "commit_sha": None,
+                "count": None,
+                "reason": "未找到上游版本文件，无法确定统计 ref",
             }
 
+        commit_sha = cached_commit_sha
+        if commit_sha:
+            base["cache_hit"] = True
+        else:
+            try:
+                commit_sha = await self._resolve_commit(client, ref=version, owner=owner, repo=repo)
+            except Exception as exc:  # noqa: BLE001 - 解析失败必须显式失败，不做任何顶替
+                reason = _request_error(exc)
+                logger.warning("Failed to resolve upstream test ref %s: %s", version, reason)
+                return {
+                    **base,
+                    "available": False,
+                    "commit_sha": None,
+                    "count": None,
+                    "reason": f"无法解析 {version} 对应的 commit：{reason}",
+                }
+            if not commit_sha:
+                return {
+                    **base,
+                    "available": False,
+                    "commit_sha": None,
+                    "count": None,
+                    "reason": f"{version} 未解析出 commit sha",
+                }
+
+        try:
+            response = await client.get(
+                f"/repos/{owner}/{repo}/git/trees/{commit_sha}",
+                params={"recursive": "1"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except Exception as exc:  # noqa: BLE001 - 总用例数是辅助指标，但失败必须可见
+            reason = _request_error(exc)
+            logger.warning("Failed to read vLLM tree for %s: %s", version, reason)
+            return {
+                **base,
+                "available": False,
+                "commit_sha": commit_sha,
+                "count": None,
+                "reason": f"无法读取 {version} 的 tests 目录树：{reason}",
+            }
+
+        tree = payload.get("tree") or []
+        count = sum(
+            1
+            for item in tree
+            if item.get("type") == "blob"
+            and item.get("path", "").startswith("tests/")
+            and item["path"].endswith(".py")
+            and item["path"].rsplit("/", 1)[-1].startswith("test_")
+        )
         return {
-            "available": False,
-            "repo": f"{owner}/{repo}",
-            "ref": version,
-            "count": None,
-            "reason": last_error or "未获取到仓库文件树",
+            **base,
+            "available": True,
+            "commit_sha": commit_sha,
+            "tree_sha": payload.get("sha"),
+            "count": count,
+            "truncated": bool(payload.get("truncated")),
+            "rule": "tests/**/test_*.py（Git 树中 blob 文件计数）",
         }
 
     async def fetch_ci_summary(
@@ -432,6 +743,7 @@ class UpstreamTestCollector:
                 "status": run.get("status"),
                 "conclusion": run.get("conclusion"),
                 "branch": run.get("head_branch"),
+                "head_sha": run.get("head_sha"),
                 "created_at": run.get("created_at"),
                 "updated_at": run.get("updated_at"),
                 "html_url": run.get("html_url"),
@@ -511,11 +823,15 @@ class UpstreamTestCollector:
         ci_owner: str = DEFAULT_CI_OWNER,
         ci_repo: str = DEFAULT_CI_REPO,
         ci_workflow_id: int | None = None,
+        cached_ref: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """抓取一次完整结果。
 
         每个数据源独立降级：某份 CSV 或 CI 接口失败时记录 warning，其余数据照常
         入库，避免一次瞬断导致整天的数据缺失。全部数据源都失败才上抛。
+
+        ``cached_ref`` 是上次成功同步留下的 ``{"version": ..., "commit_sha": ...}``：
+        版本号一致就直接按 commit 取树，跳过 tag 解析。
         """
         warnings: list[str] = []
 
@@ -535,8 +851,10 @@ class UpstreamTestCollector:
             weekly_file = _pick_latest_weekly(weekly_names)
             version_file = _pick_latest_version(local_names)
             previous_version_file = _pick_previous_version(local_names, version_file)
+            version_name = version_file[:-4] if version_file else None
 
             weekly_cases: list[dict[str, Any]] = []
+            weekly_csv_ok = False
             if weekly_file:
                 raw = await safe(
                     self._read_raw(client, f"weekly/{weekly_file}"), weekly_file, None
@@ -547,16 +865,23 @@ class UpstreamTestCollector:
                     warnings.append(f"{weekly_file}: 抓取失败，本周用例数据缺失")
                 else:
                     weekly_cases = parse_case_csv(raw)
+                    weekly_csv_ok = True
 
+            # local/ 下的 CSV 全部读一遍：除了给「最新版本用例」用，还要汇总
+            # 上游用例的历史执行情况（排除「是否已删除=是」）。
+            local_files: list[tuple[str, list[dict[str, Any]]]] = []
             version_cases: list[dict[str, Any]] = []
-            if version_file:
-                raw = await safe(
-                    self._read_raw(client, f"local/{version_file}"), version_file, None
-                )
+            for name in local_names:
+                if not name.lower().endswith(".csv"):
+                    continue
+                raw = await safe(self._read_raw(client, f"local/{name}"), name, None)
                 if raw is None:
-                    warnings.append(f"{version_file}: 抓取失败，版本用例数据缺失")
-                else:
-                    version_cases = parse_case_csv(raw)
+                    warnings.append(f"{name}: 抓取失败，本地执行数据缺失")
+                    continue
+                rows = parse_case_csv(raw)
+                local_files.append((name, rows))
+                if name == version_file:
+                    version_cases = rows
 
             issues: list[dict[str, Any]] = []
             for path, state in (
@@ -582,14 +907,58 @@ class UpstreamTestCollector:
                 {"available": False, "reason": "获取失败"},
             )
 
-            upstream_tests = await safe(
-                self.count_upstream_tests(
-                    client,
-                    version=version_file[:-4] if version_file else None,
-                ),
-                "上游总用例数",
-                {"available": False, "count": None, "reason": "获取失败"},
+            upstream_tests = await self.count_upstream_tests(
+                client,
+                version=version_name,
+                cached_commit_sha=_cached_commit(version_name, cached_ref),
             )
+            if not upstream_tests.get("available"):
+                # 总用例数失败必须显式提示：静默缺失会让页面上的可迁移率
+                # 显示 "-"，而顶替成别的 ref 又会让分母悄悄变化。
+                warnings.append(f"上游总用例数: {upstream_tests.get('reason')}")
+
+            # 新格式：weekly CSV 只保留未通过用例的分析；通过用例改从当次 CI
+            # 使用的 vLLM 发布 tag 里取全集，CSV 没提到的都算通过。
+            if (
+                weekly_csv_ok
+                and weekly_file
+                and not any(row.get("status") == "passed" for row in weekly_cases)
+            ):
+                passed = await safe(
+                    self.fetch_weekly_passed_paths(
+                        client,
+                        ci_summary=ci_summary,
+                        weekly_file=weekly_file,
+                        ci_owner=ci_owner,
+                        ci_repo=ci_repo,
+                    ),
+                    "本周通过用例",
+                    {"available": False, "reason": "获取失败"},
+                )
+                if passed.get("available"):
+                    known = {row["test_path"] for row in weekly_cases}
+                    for path in sorted(passed["paths"]):
+                        if path in known:
+                            continue
+                        known.add(path)
+                        weekly_cases.append(
+                            {
+                                "test_path": path,
+                                "status": "passed",
+                                "snippet": None,
+                                "analysis": None,
+                                "category": None,
+                                "case_version": None,
+                                "removed": None,
+                            }
+                        )
+                else:
+                    warnings.append(f"本周通过用例: {passed.get('reason')}")
+
+            local_case_summary = summarize_local_cases(
+                local_files, issue_paths=open_issue_paths(issues)
+            )
+            local_case_status = build_local_case_status(local_files)
 
         if not weekly_cases and not version_cases and not issues:
             raise UpstreamTestUnavailable(
@@ -630,7 +999,7 @@ class UpstreamTestCollector:
             "weekly_cases": weekly_cases,
             "weekly_summary": _summary(weekly_cases),
             "weekly_failure_reasons": weekly_failure_reasons,
-            "version_name": version_file[:-4] if version_file else None,
+            "version_name": version_name,
             "version_file": version_file,
             "previous_version_name": previous_version_file[:-4] if previous_version_file else None,
             "version_cases": version_cases,
@@ -640,6 +1009,8 @@ class UpstreamTestCollector:
             "issue_summary": issue_counts,
             "issue_added_count": issue_added_count,
             "upstream_tests": upstream_tests,
+            "local_case_summary": local_case_summary,
+            "local_case_status": local_case_status,
             "ci_summary": ci_summary,
             "warnings": warnings,
         }

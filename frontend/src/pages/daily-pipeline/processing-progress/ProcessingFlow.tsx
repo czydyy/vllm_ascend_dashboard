@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { Badge, Button, Descriptions, Drawer, List, Space, Spin, Typography } from 'antd'
 import type { DailyFailedCaseDetail, DailyProcessingStage, DailyVersionFlow } from '../../../types/dailyPipeline'
 import { formatCollectionTime } from '../collection/collectionDisplay'
 import { processingTimelinePaths } from './processingTimelinePaths'
-import CaseRerunAction from './CaseRerunAction'
+import { StageRecommendation } from './AnalysisAdvice'
 import ManualProcessingAction from './ManualProcessingAction'
 import RollbackProcessingAction from './RollbackProcessingAction'
 import VersionCompatibilityFlow from './VersionCompatibilityFlow'
@@ -41,8 +41,14 @@ function versionStages(flow: DailyVersionFlow): DailyProcessingStage[] {
   ]
 }
 
-function ProcessingFlow({ flow, allowManual = false, loading = false }: { flow: DailyFailedCaseDetail['processingFlow']; allowManual?: boolean; loading?: boolean }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+function ProcessingFlow({ flow, failureId, initialStageId = null, allowManual = false, loading = false }: {
+  flow: DailyFailedCaseDetail['processingFlow']
+  failureId?: string
+  initialStageId?: string | null
+  allowManual?: boolean
+  loading?: boolean
+}) {
+  const [selectedId, setSelectedId] = useState<string | null>(initialStageId)
   const version = flow.versionFlow
   const currentId = flow.currentStageId ?? (version?.canEdit
     ? version.status === 'waiting_resolution' || version.status === 'waiting_pr' ? 'version-resolution' : 'version-build'
@@ -54,8 +60,9 @@ function ProcessingFlow({ flow, allowManual = false, loading = false }: { flow: 
   ].filter((stage) => stage.status !== 'pending' || stage.id === currentId), [flow.stages, version, currentId])
   const selectedStage = stages.find((stage) => stage.id === selectedId)
     ?? flow.archivedStages?.find((stage) => stage.id === selectedId)
-  const classification = stages.find((stage) => stage.stageCode === 'classify')
-    ?? stages.find((stage) => stage.stageCode === 'locating')
+  const selectedCode = selectedStage?.stageCode ?? selectedStage?.id
+  const adviceStage = selectedCode === 'classify' ? 'classify'
+    : selectedCode === 'locating' && selectedStage?.problemCategory === 'code' ? 'locate' : null
   const timelineRef = useRef<HTMLDivElement>(null)
   const [connections, setConnections] = useState<string[]>([])
   useEffect(() => {
@@ -122,10 +129,11 @@ function ProcessingFlow({ flow, allowManual = false, loading = false }: { flow: 
         </Button>)}
       </Space>
     </details>}
-    <Drawer rootClassName="daily-processing-stage-drawer" title={selectedStage?.name} placement="right" width={520}
+    <Drawer rootClassName="daily-processing-stage-drawer" title={selectedStage?.name} placement="right" width={760}
       styles={{ wrapper: { maxWidth: '100vw' } }} open={Boolean(selectedStage)} onClose={() => setSelectedId(null)} destroyOnHidden>
       <Spin spinning={loading}>
-      {selectedStage && <><Descriptions size="small" column={1} items={[
+      {selectedStage && <Fragment key={`${failureId ?? ''}:${selectedStage.id}`}>
+        <Descriptions size="small" column={1} items={[
         { key: 'status', label: '状态', children: <Badge color={stageStatus[selectedStage.status].color} text={stageStatus[selectedStage.status].label} /> },
         { key: 'time', label: '更新时间', children: formatCollectionTime(selectedStage.updatedAt) },
         ...(selectedStage.result ? [{
@@ -139,13 +147,13 @@ function ProcessingFlow({ flow, allowManual = false, loading = false }: { flow: 
         ...(selectedStage.resultData?.original_pr_url ? [{ key: 'original-pr', label: '原问题 PR', children: <a href={selectedStage.resultData.original_pr_url} target="_blank" rel="noopener noreferrer">{selectedStage.resultData.original_pr_url}</a> }] : []),
         ...(selectedStage.resultData?.run_id ? [{ key: 'run', label: '构建 Run ID', children: selectedStage.resultData.run_id }] : []),
       ]} />
+        {failureId && adviceStage && <StageRecommendation failureId={failureId}
+          stage={adviceStage} canRequest={allowManual && selectedStage.id === currentId && !!selectedStage.canManuallyComplete} />}
         {(selectedStage.stageCode === 'version_resolution' || selectedStage.stageCode === 'version_build') && version
           ? <VersionCompatibilityFlow flow={version} allowManual={allowManual && selectedStage.id === currentId} />
-          : allowManual && <ManualProcessingAction key={selectedStage.id} stage={selectedStage} />}
-        {allowManual && flow.caseRerun && selectedStage === classification && selectedStage.status === 'completed'
-          && <CaseRerunAction rerun={flow.caseRerun} />}
+          : allowManual && selectedStage.canManuallyComplete && <ManualProcessingAction stage={selectedStage} />}
         {allowManual && selectedStage.canRollback && <RollbackProcessingAction
-          key={selectedStage.id} stage={selectedStage} failureId={version?.failureId}
+          stage={selectedStage} failureId={version?.failureId}
           sharedMemberCount={selectedStage.stageCode === 'failure_notification' ? 0 : version?.memberCount ?? flow.sharedMemberCount ?? 0}
           onRolledBack={() => setSelectedId(null)} />}
         {selectedStage.records.length > 0 && <div className="daily-processing-execution-records">
@@ -164,7 +172,7 @@ function ProcessingFlow({ flow, allowManual = false, loading = false }: { flow: 
             </div>
           </List.Item>} />
         </div>}
-      </>}
+      </Fragment>}
       </Spin>
     </Drawer>
   </section>

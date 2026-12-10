@@ -72,7 +72,11 @@ class ScoreUpdateAuditResponse(BaseModel):
     version_id: int | None = None
     snapshot_id: int | None = None
     repo_name: str | None = None
+    summary: str | None = None
+    weight_diff: dict | None = None
+    max_weight_shift: float | None = None
     created_at: datetime | None = None
+    created_by: str | None = None
 
 
 class CalculateAutoWeightsResponse(BaseModel):
@@ -110,6 +114,10 @@ class AIReportResponse(BaseModel):
     confidence_overall: float | None = None
     repo_name: str | None = None
     created_at: datetime | None = None
+    quality_status: str | None = None
+    quality_issues: list[str] | None = None
+    report_source: str | None = None
+    attempts: int | None = None
 
 
 class AIReportDetailResponse(BaseModel):
@@ -146,9 +154,14 @@ class AIReportDetailResponse(BaseModel):
     individual_evaluations: list[dict] | None = None
     confidence_overall: float | None = None
     report_content: str | None = None
+    quality_status: str | None = None
+    quality_issues: list[str] | None = None
+    report_source: str | None = None
+    attempts: int | None = None
     report_file_url: str | None = None
     schedule_cron: str | None = None
     enabled: bool = True
     repo_name: str | None = None
+    share_token: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None

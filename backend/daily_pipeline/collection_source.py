@@ -211,11 +211,21 @@ class DailyCollectionSource:
     async def collect_snapshot(self, history: dict, known_runs: list[dict], pending_reruns=None):
         try:
             async with DailyCollectionClient(self.repository, self.credential) as client:
-                for child_id, expected_attempt in (pending_reruns or {}).items():
-                    child = await client.run(int(child_id))
-                    if int(child.get("run_attempt", 1)) < expected_attempt or child.get("status") != "completed":
-                        return None
-                return await self._collect(client, history, known_runs)
+                if not pending_reruns:
+                    return await self._collect(client, history, known_runs)
+                completed = []
+                for run_id, expected_attempt in pending_reruns.items():
+                    run = await client.run(int(run_id))
+                    if int(run.get("run_attempt", 1)) >= expected_attempt and run.get("status") == "completed":
+                        completed.append(run_id)
+                if not completed:
+                    return None
+                snapshot = await self._collect(client, history, known_runs)
+                snapshot["completed_reruns"] = completed
+                if len(completed) < len(pending_reruns):
+                    snapshot["complete"] = False
+                    snapshot["run"]["finished_at"] = None
+                return snapshot
         except CollectionSourceError:
             raise
         except (KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
@@ -229,7 +239,10 @@ class DailyCollectionSource:
     async def _collect(self, client, history, known_runs):
         root_id = int(history["run_id"])
         root = await client.run(root_id)
-        root_jobs = await client.jobs(root_id, int(root.get("run_attempt", 1)))
+        root_attempt = int(root.get("run_attempt", 1))
+        root_jobs = await (
+            client.latest_jobs(root_id, root_attempt) if root_attempt > 1 else client.jobs(root_id, root_attempt)
+        )
         collected_at = datetime.now(UTC).replace(tzinfo=None)
         children, pending = [], False
         job_cache = {root_id: root_jobs}
@@ -265,12 +278,22 @@ class DailyCollectionSource:
                     break
             if child is None and expected:
                 child = await self._find_child(
-                    client, root, hardware, history, known_runs, job_cache, log_cache
+                    client, root, hardware, history, known_runs, job_cache, log_cache, dispatch=job,
                 )
             if child is None:
                 pending = pending or expected
                 continue
             children.append((hardware, child))
+        # Rerunning a dispatch can produce a second Nightly Run for the same YAML.
+        # Keep previously associated Runs addressable by ID when the dispatch log changes.
+        discovered = {int(child["id"]) for _, child in children}
+        hardware_by_workflow = {workflow: hardware for hardware, workflow in WORKFLOWS.items()}
+        for known in known_runs:
+            child_id = int(known["run_id"])
+            hardware = hardware_by_workflow.get(known.get("workflow"))
+            if hardware and known.get("parent_run_id") == root_id and child_id not in discovered:
+                children.append((hardware, await client.run(child_id)))
+                discovered.add(child_id)
         record = run_record(root, collected_at)
         nodes = main_job_nodes(root_jobs)
         child_finished_at = []
@@ -386,9 +409,11 @@ class DailyCollectionSource:
                 node["failed_at"] = utc_datetime(raw.get("completed_at"))
         return {"run": record, "nodes": nodes, "complete": complete}
 
-    async def _find_child(self, client, root, hardware, history, known_runs, job_cache, log_cache):
+    async def _find_child(self, client, root, hardware, history, known_runs, job_cache, log_cache, *, dispatch):
         workflow = WORKFLOWS[hardware]
-        identity = f"daily-{root['id']}-{root.get('run_attempt', 1)}"
+        # A partial rerun can carry forward a dispatch Job from an earlier attempt.
+        attempt = dispatch.get("run_attempt") or root.get("run_attempt", 1)
+        identity = f"daily-{root['id']}-{attempt}"
         candidates = {
             int(run["run_id"]): run
             for run in known_runs
@@ -397,7 +422,7 @@ class DailyCollectionSource:
         remote = await client.workflow_runs(
             workflow,
             history["source_branch"],
-            iso_time(root.get("run_started_at") or root["created_at"]),
+            iso_time(dispatch.get("started_at") or root["created_at"]),
         )
         candidates.update({int(run["id"]): run for run in remote})
         for candidate_id in sorted(candidates, reverse=True):
