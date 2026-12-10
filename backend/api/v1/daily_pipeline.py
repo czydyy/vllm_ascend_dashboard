@@ -6,6 +6,7 @@ from fastapi import Path as ApiPath
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
 from api.deps import CurrentAdminUser, CurrentUser, DbSession
+from api.v1.daily_analysis import router as analysis_router
 from daily_pipeline.case_rerun import rerun_daily_case
 from daily_pipeline.cases import CatalogSourceError, DailyCaseService
 from daily_pipeline.collection import DailyCollectionService
@@ -35,6 +36,7 @@ from daily_pipeline.trigger_config import (
 )
 from daily_pipeline.version_resolution import submit_version_action
 from daily_pipeline.workflow_config import WorkflowSyncBusy, sync_daily_workflow
+from daily_pipeline.workflow_rerun import rerun_failed_workflow
 from infrastructure.clients.daily_pipeline_scheduler import SchedulerUpdateError
 from infrastructure.core.github_audit import (
     GITHUB_AUDIT_UNAVAILABLE_MESSAGE,
@@ -51,6 +53,7 @@ from infrastructure.persistence.daily_pipeline_schedules import read_schedule
 from tooling.parsers.workflow_dispatch import WorkflowInputValue
 
 router = APIRouter(prefix="/daily-pipeline", tags=["Daily 流水线"])
+router.include_router(analysis_router)
 
 
 @router.get("/overview")
@@ -293,6 +296,21 @@ async def collection_detail(
         raise HTTPException(404, str(exc)) from exc
 
 
+@router.post("/collection/runs/{run_id}/workflows/{source_run_id}/rerun-failed")
+async def rerun_collection_workflow(
+    run_id: Annotated[int, ApiPath(gt=0)], source_run_id: Annotated[int, ApiPath(gt=0)],
+    user: CurrentAdminUser, db: DbSession,
+):
+    try:
+        return await rerun_failed_workflow(db, run_id, source_run_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except CollectionSourceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @router.post("/collection/runs/{run_id}/recollect")
 async def recollect_run(
     run_id: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, service: CollectionService,
@@ -366,7 +384,7 @@ async def share_failed_case_version_flow(body: ProcessingFlowShareInput, user: C
 
 class VersionFlowActionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["external_recovered", "track_pr", "track_build"]
+    action: Literal["external_recovered", "track_pr", "track_build", "complete_build"]
     repair_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     revert_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     build_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None

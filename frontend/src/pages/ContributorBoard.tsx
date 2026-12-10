@@ -1,4 +1,6 @@
-﻿import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
+﻿import { isAxiosError } from 'axios'
+import { responseErrorText } from '../utils/requestError'
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import * as echarts from 'echarts'
 import {useNavigate, useParams} from 'react-router-dom'
 
@@ -60,6 +62,7 @@ import {
   RocketOutlined,
   SearchOutlined,
   SettingOutlined,
+  ShareAltOutlined,
   SortAscendingOutlined,
   StarOutlined,
   StopOutlined,
@@ -91,17 +94,12 @@ import {
   type RoleStats,
   getContributorBoardSettings,
   type ContributorBoardSettings as SettingsType,
-  type ScoringWeightsConfig,
-  updateQuadrantConfig,
-  updateScoringWeights,
-  updateRoleThresholds,
   recalculateScores,
   getActiveScoringVersion,
   listScoringVersions,
   listScoreSnapshots,
   listScoreAuditLogs,
   createScoringVersion,
-  applyScoringVersion,
   rollbackScoringVersion,
   compareScoringVersions,
   calculateAutoWeights,
@@ -110,6 +108,7 @@ import {
   generateAIReport,
   listAIReports,
   getAIReportDetail,
+  exportAIReportPdf,
   exportComprehensivePdf,
   generateScoreSnapshot,
   type AIReportListItem,
@@ -124,24 +123,38 @@ import {
   WEIGHT_LABELS,
   METHOD_CONFIG,
   normalizeWeights,
-   type AutoWeightsResult,
+  type AutoWeightsResult,
   getSyncSchedule,
   updateSyncSchedule,
   type ContributorSyncScheduleConfig,
-     syncContributors,
-     type SyncRecord,
-     type SyncSummary,
-      getSyncStatus,
-      getSyncHistory,
-       getSyncSummary,
-       cancelSync,
-       clearSyncData,
-       triggerDailyBackfill,
+  syncContributors,
+  type SyncRecord,
+  type SyncSummary,
+  getSyncStatus,
+  getSyncHistory,
+  getSyncSummary,
+  cancelSync,
+  clearSyncData,
+  triggerDailyBackfill,
 } from '../services/contributorBoard'
 import { getLLMProviders, type LLMProvider } from '../services/dailySummary'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 
 const { Title, Text, Paragraph } = Typography
+
+const LEGACY_WEIGHT_LABELS: Record<string, string> = {
+  bugfix_weight: '缺陷修复',
+  feature_weight: '功能开发',
+  review_weight: '代码评审',
+  approval_weight: '审批',
+  code_review_weight: '代码检视',
+  merged_pr_weight: 'PR 合并',
+  core_module_weight: '核心模块',
+  revert_rate_weight: '回滚率',
+  files_changed_weight: '文件变更',
+  active_duration_weight: '活跃时长',
+  code_line_weight: '代码行数',
+}
 
 /* ------------------------------------------------------------------ */
 /*                             颜色映射                                 */
@@ -262,7 +275,7 @@ function SingleChart({
   const navigate = useNavigate()
   const disabledQuadsRef = useRef(new Set<string>())
 
-  const buildOption = useCallback((disabled: Set<string>) => {
+  const buildOption = useCallback((disabled: Set<string>): echarts.EChartsOption | null => {
     let filtered = data
     if (highlightedLogins.size > 0) {
       filtered = filtered.filter(p => highlightedLogins.has(p.login))
@@ -277,7 +290,7 @@ function SingleChart({
     const xMax = Math.ceil((fXMax + 1) * 1.15)
     const yMax = Math.max(15, Math.ceil((fYMax + 1) * 1.15))
 
-    const series: any[] = []
+    const series: echarts.SeriesOption[] = []
     const allQuads = ['INCENTIVE', 'ENCOURAGE', 'IMPROVE', 'REPLACE']
     for (const q of allQuads) {
       const qData = filtered.filter(p => p.quadrant === q)
@@ -303,9 +316,9 @@ function SingleChart({
     return {
       tooltip: {
         trigger: 'item',
-        formatter: (params: any) => {
-          const raw = params.data
-          if (!raw || !raw.value) return ''
+        formatter: (params) => {
+          const raw = (Array.isArray(params) ? params[0] : params).data
+          if (!isScatterDatum(raw)) return ''
           const [xVal, yVal, zVal] = raw.value
           const login = raw.login
           const quadrant = raw.quadrant
@@ -381,15 +394,16 @@ function SingleChart({
     const opt = buildOption(disabledQuadsRef.current)
     if (opt) inst.setOption(opt, true)
 
-    inst.on('click', (params: any) => {
-      if (params.data?.login) navigateToDetail(navigate, params.data.login, sourceTab, undefined)
+    inst.on('click', (params) => {
+      if (isScatterDatum(params.data) && params.data.login) navigateToDetail(navigate, params.data.login, sourceTab, undefined)
     })
 
-    inst.on('legendselectchanged', (params: any) => {
-      const selected = params.selected
+    inst.on('legendselectchanged', (params) => {
+      if (!params || typeof params !== 'object' || !('selected' in params) || !params.selected || typeof params.selected !== 'object') return
+      const selected = new Map(Object.entries(params.selected))
       const newDisabled = new Set<string>()
       for (const q of ['INCENTIVE', 'ENCOURAGE', 'IMPROVE', 'REPLACE']) {
-        if (!selected[quadrantLabels[q]]) {
+        if (!selected.get(quadrantLabels[q])) {
           newDisabled.add(q)
         }
       }
@@ -405,7 +419,7 @@ function SingleChart({
       window.removeEventListener('resize', onResize)
       inst.dispose()
     }
-  }, [buildOption, navigate])
+  }, [buildOption, navigate, sourceTab])
 
   return <div ref={containerRef} style={{ height, width: '100%' }} />
 }
@@ -417,7 +431,7 @@ function QuadSubChart({
   count,
   height = 350,
 }: {
-  option: any;
+  option: echarts.EChartsOption | null;
   title: string;
   color: string;
   count: number;
@@ -433,8 +447,8 @@ function QuadSubChart({
     const inst = echarts.init(el)
     if (option) inst.setOption(option, true)
 
-    inst.on('click', (params: any) => {
-      if (params.data?.login) navigateToDetail(navigate, params.data.login, title.toLowerCase(), undefined)
+    inst.on('click', (params) => {
+      if (isScatterDatum(params.data) && params.data.login) navigateToDetail(navigate, params.data.login, title.toLowerCase(), undefined)
     })
 
     const onResize = () => inst.resize()
@@ -444,7 +458,7 @@ function QuadSubChart({
       window.removeEventListener('resize', onResize)
       inst.dispose()
     }
-  }, [option, navigate])
+  }, [option, navigate, title])
 
   return (
     <Card
@@ -472,6 +486,16 @@ function QuadSubChart({
   )
 }
 
+const quadOrder = ['INCENTIVE', 'ENCOURAGE', 'IMPROVE', 'REPLACE']
+
+function isScatterDatum(data: unknown): data is { value: number[]; login: string; quadrant: string } {
+  return typeof data === 'object' && data !== null
+    && 'value' in data && Array.isArray(data.value) && data.value.length >= 3
+    && data.value.every((value) => typeof value === 'number')
+    && 'login' in data && typeof data.login === 'string'
+    && 'quadrant' in data && typeof data.quadrant === 'string'
+}
+
 function buildScatterOption(
   data: ScatterDataPoint[],
   yLabel: string,
@@ -481,7 +505,7 @@ function buildScatterOption(
   quadFilter?: string,
   isSearchMode?: boolean,
   showXAxisName?: boolean,
-): any {
+): echarts.EChartsOption | null {
   let filtered = quadFilter ? data.filter(p => p.quadrant === quadFilter) : data
 
   if (isSearchMode && filtered.length > 0) {
@@ -498,7 +522,7 @@ function buildScatterOption(
   const xMax = Math.ceil((fXMax + 1) * 1.15)
   const yMax = Math.max(15, Math.ceil((fYMax + 1) * 1.15))
 
-  const series: any[] = []
+  const series: echarts.SeriesOption[] = []
   const quadsToShow = quadFilter ? [quadFilter] : ['INCENTIVE', 'ENCOURAGE', 'IMPROVE', 'REPLACE']
 
   for (const q of quadsToShow) {
@@ -527,9 +551,9 @@ function buildScatterOption(
   return {
     tooltip: {
       trigger: 'item',
-      formatter: (params: any) => {
-        const raw = params.data
-        if (!raw || !raw.value) return ''
+      formatter: (params) => {
+        const raw = (Array.isArray(params) ? params[0] : params).data
+        if (!isScatterDatum(raw)) return ''
         const [xVal, yVal, zVal] = raw.value
         const login = raw.login
         const quadrant = raw.quadrant
@@ -672,7 +696,7 @@ function QuadrantTab({ refreshKey, selectedRepo }: { refreshKey?: number; select
   const quadX = quadrantData?.quad_x ?? 0
   const quadY = quadrantData?.quad_y ?? 0
 
-  const quadOrder = ['INCENTIVE', 'ENCOURAGE', 'IMPROVE', 'REPLACE']
+
 
   const quadOptions = useMemo(() => {
     return quadOrder.map(q =>
@@ -786,7 +810,7 @@ function RankingTab({ loading: _, selectedRepo }: { loading: boolean; selectedRe
   const [roleStats, setRoleStats] = useState<RoleStats | null>(null)
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20 })
   const [rankingDays, setRankingDays] = useState(30)
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
+  const [, setHasLoadedOnce] = useState(false)
   // 排行榜象限 Y 轴已固定为 error_score，无需手动切换（四象限看板的维度选择保留）
 
   const [searchText, setSearchText] = useState('')
@@ -820,14 +844,14 @@ function RankingTab({ loading: _, selectedRepo }: { loading: boolean; selectedRe
   // 立即加载排行榜数据（不等待 settings/stats）
   useEffect(() => {
     fetchRanking(pagination.current, pagination.pageSize)
-  }, [fetchRanking, pagination.current, pagination.pageSize])
+  }, [fetchRanking, pagination])
 
   // 异步加载 stats 和 settings（不阻塞排行榜表格）
   useEffect(() => {
     let cancelled = false
     const loadStats = async () => {
       try {
-        const [_roleStats, _settings] = await Promise.all([
+        const [_roleStats] = await Promise.all([
           getRoleStats({ repo_name: selectedRepo || undefined, days: rankingDays }),
           getContributorBoardSettings().catch(() => null),
         ])
@@ -1225,7 +1249,7 @@ function CronModal({ open, cron, onChange, onClose }: {
   const cronToText = (expr: string) => {
     const parts = expr.split(' ')
     if (parts.length !== 5) return expr
-    const [min, hour, day, _month, dow] = parts
+    const [min, hour, day, , dow] = parts
     if (dow !== '*') {
       const dayNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
       const days = dow.split(',').map(n => parseInt(n)).map(n => dayNames[n] || n).join('、')
@@ -1439,177 +1463,6 @@ function CronModal({ open, cron, onChange, onClose }: {
   )
 }
 
-function SettingsTab() {
-  const [form] = Form.useForm()
-  const [settings, setSettings] = useState<SettingsType | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [recalculating, setRecalculating] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      setLoading(true)
-      try {
-        const settingsData = await getContributorBoardSettings()
-        if (!cancelled) {
-          setSettings(settingsData)
-          form.setFieldValue('y_axis_type', settingsData.quadrant_config.y_axis_type)
-          for (const dw of WEIGHT_DIMENSIONS) {
-            form.setFieldValue(dw.key, (settingsData.scoring_weights as unknown as Record<string, number>)[dw.key] ?? 0)
-          }
-          form.setFieldValue('star_threshold', settingsData.role_thresholds.star_threshold)
-          form.setFieldValue('active_threshold', settingsData.role_thresholds.active_threshold)
-          form.setFieldValue('max_error_score', settingsData.role_thresholds.max_error_score)
-        }
-      } catch { /* ignore */ } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    load()
-    return () => { cancelled = true }
-  }, [form])
-
-  const handleSave = async () => {
-    try {
-        const values = await form.validateFields()
-        setSaving(true)
-        const weightsPayload: Record<string, number> = {}
-        for (const dw of WEIGHT_DIMENSIONS) {
-          weightsPayload[dw.key] = values[dw.key] ?? 0
-        }
-        await Promise.all([
-          updateQuadrantConfig(values.y_axis_type),
-          updateScoringWeights(weightsPayload as unknown as ScoringWeightsConfig),
-        updateRoleThresholds({
-          star_threshold: values.star_threshold,
-          active_threshold: values.active_threshold,
-          max_error_score: values.max_error_score,
-        }),
-      ])
-      message.success('设置已保存')
-      window.dispatchEvent(new CustomEvent('settings-updated'))
-      const data = await getContributorBoardSettings()
-      setSettings(data)
-    } catch (err) {
-      message.error('保存失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleRecalculate = async () => {
-    try {
-      setRecalculating(true)
-      const result = await recalculateScores()
-      message.success(`重算完成，共更新 ${result?.recalculated_count ?? 0} 位贡献者的分数`)
-      window.dispatchEvent(new CustomEvent('settings-updated'))
-    } catch {
-      message.error('重算失败')
-    } finally {
-      setRecalculating(false)
-    }
-  }
-
-  const cardStyle = {
-    background: '#fff',
-    borderRadius: 12,
-    boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
-    border: '1px solid #f0f0f0',
-  }
-
-  const sliderFormItemStyle = {
-    marginBottom: '8px',
-  }
-
-  return (
-    <Spin spinning={loading}>
-      {/* 顶部操作栏 */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 20,
-      }}>
-        <div>
-          <Title level={4} style={{ margin: 0 }}>
-            <SettingOutlined style={{ marginRight: 8, color: '#5b46f5' }} />
-            贡献者分析设置
-          </Title>
-          <Text type="secondary" style={{ fontSize: 13 }}>
-            以下配置将同时影响「四象限看板」和「排行榜中的象限标识」。修改保存后，点击"重算分数"使新权重生效。
-          </Text>
-        </div>
-        <Space>
-          <Button type="primary" loading={saving} onClick={handleSave}>
-            保存设置
-          </Button>
-          <Button danger loading={recalculating} onClick={handleRecalculate}>
-            重算分数
-          </Button>
-        </Space>
-      </div>
-
-      {/* 卡片布局 */}
-      <Row gutter={[20, 20]}>
-        {/* 第一排：Y轴 + 阈值 */}
-        <Col xs={24} md={12}>
-          <Card title={<><FlagOutlined style={{ marginRight: 6, color: '#1890ff' }} />Y 轴指标</>}
-            size="small" style={cardStyle} bodyStyle={{ padding: '20px 24px 24px' }}>
-            <Form form={form}>
-              <Form.Item name="y_axis_type">
-                <Radio.Group buttonStyle="solid" size="middle">
-                  <Radio.Button value="review_count">检视次数</Radio.Button>
-                  <Radio.Button value="error_score">出错评分</Radio.Button>
-                  <Radio.Button value="merged_pr_count">PR合并数</Radio.Button>
-                  <Radio.Button value="code_additions">代码行数</Radio.Button>
-                </Radio.Group>
-              </Form.Item>
-            </Form>
-          </Card>
-        </Col>
-        <Col xs={24} md={12}>
-          <Card title={<><StarOutlined style={{ marginRight: 6, color: '#faad14' }} />角色标签阈值</>}
-            size="small" style={cardStyle} bodyStyle={{ padding: '20px 24px 24px' }}>
-            <Form form={form}>
-              <Form.Item label="明星分数阈值" name="star_threshold" style={sliderFormItemStyle}>
-                <Slider min={0} max={100} step={5}
-                  marks={{ 0: '0', 50: '50', 100: '100' }}
-                  tooltip={{ formatter: (v) => (v ?? 0).toFixed(0) }} />
-              </Form.Item>
-              <Form.Item label="活跃分数阈值" name="active_threshold" style={sliderFormItemStyle}>
-                <Slider min={0} max={50} step={5}
-                  marks={{ 0: '0', 25: '25', 50: '50' }}
-                  tooltip={{ formatter: (v) => (v ?? 0).toFixed(0) }} />
-              </Form.Item>
-              <Form.Item label="最大容错分数" name="max_error_score" style={{ marginBottom: 0 }}>
-                <Slider min={0} max={10} step={0.5}
-                  marks={{ 0: '0', 5: '5', 10: '10' }}
-                  tooltip={{ formatter: (v) => (v ?? 0).toFixed(1) }} />
-              </Form.Item>
-            </Form>
-          </Card>
-        </Col>
-
-        {/* 第二排：7维权重（全宽，标签有足够空间） */}
-        <Col xs={24}>
-          <Card title={<><TrophyOutlined style={{ marginRight: 6, color: '#fa8c16' }} />贡献分数权重（7维，合计建议 ≈ 100）</>}
-            size="small" style={cardStyle} bodyStyle={{ padding: '16px 24px 16px' }}>
-            <Form form={form} layout="inline">
-              {WEIGHT_DIMENSIONS.map((dw, _idx) => (
-                <Form.Item key={dw.key} label={dw.label} name={dw.key}
-                  style={{ marginBottom: 6, display: 'flex', width: '100%', alignItems: 'center' }}>
-                  <Slider style={{ flex: 1, margin: '0 8px' }} min={dw.min} max={dw.max} step={dw.step}
-                    tooltip={{ formatter: (v) => (v ?? 0).toFixed(0) }} />
-                </Form.Item>
-              ))}
-            </Form>
-          </Card>
-        </Col>
-      </Row>
-    </Spin>
-  )
-}
 
 /* ------------------------------------------------------------------ */
 /*                     分析设置 — 权重版本管理                        */
@@ -1619,11 +1472,11 @@ function ContributorBoardSettingsPage() {
   const [activeSubTab, setActiveSubTab] = useState('current')
   const [activeVersion, setActiveVersion] = useState<ScoringVersion | null>(null)
   const [versions, setVersions] = useState<ScoringVersion[]>([])
-  const [versionsTotal, setVersionsTotal] = useState(0)
+  const [, setVersionsTotal] = useState(0)
   const [snapshots, setSnapshots] = useState<ScoreSnapshot[]>([])
-  const [snapshotsTotal, setSnapshotsTotal] = useState(0)
+  const [, setSnapshotsTotal] = useState(0)
   const [audits, setAudits] = useState<ScoreUpdateAudit[]>([])
-  const [auditsTotal, setAuditsTotal] = useState(0)
+  const [, setAuditsTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [calculating, setCalculating] = useState(false)
   const [aiCalculating, setAiCalculating] = useState(false)
@@ -1635,11 +1488,9 @@ function ContributorBoardSettingsPage() {
   const [compareResult, setCompareResult] = useState<VersionCompareResult | null>(null)
   const [selectedSnapshot, setSelectedSnapshot] = useState<ScoreSnapshot | null>(null)
   const [aiReporting, setAiReporting] = useState(false)
-  const [aiReport, setAiReport] = useState<any>(null)
   const [reportLoading, setReportLoading] = useState(false)
   const [aiReports, setAiReports] = useState<AIReportListItem[]>([])
   const [selectedReport, setSelectedReport] = useState<AIReportDetailType | null>(null)
-  const [reportsPage, setReportsPage] = useState(1)
   const [manualWeights, setManualWeights] = useState<Record<string, number>>({})
   const [applyMode, setApplyMode] = useState<'draft' | 'apply' | null>(null)
   const [savingWeights, setSavingWeights] = useState(false)
@@ -1757,16 +1608,16 @@ function ContributorBoardSettingsPage() {
         weights: result.weights as Record<string, number>,
         data_summary: result.data_summary,
         confidence_score: result.confidence,
-        ai_prompt: result.data_summary?.ai_prompt as any,
-        ai_response: aiAnalysis as any,
-        ai_model: aiModel as any,
+        ai_prompt: result.data_summary?.ai_prompt,
+        ai_response: aiAnalysis,
+        ai_model: aiModel,
         description: `AI 评权 (模型: ${aiModel}, 置信度: ${result.confidence.toFixed(2)})`,
         apply_immediately: false,
       })
       message.success(`AI 评权完成 (置信度: ${result.confidence.toFixed(2)}, 模型: ${aiModel})，已创建新版本（草稿）`)
       await loadAll()
-    } catch (e: any) {
-      const msg = e.response?.data?.msg || 'AI 评权失败，请检查 LLM 配置'
+    } catch (e) {
+      const msg = responseErrorText(e, 'msg') || 'AI 评权失败，请检查 LLM 配置'
       message.error(msg)
     } finally {
        setAiCalculating(false)
@@ -1782,13 +1633,18 @@ function ContributorBoardSettingsPage() {
   const handleGenerateAIReport = async (model: string | null, provider?: string | null) => {
     try {
       setAiReporting(true)
-      setAiReport(null)
       const report = await generateAIReport({ report_type: 'adhoc', model, provider }) as AIReportListItem
       message.success(`AI 综合分析报告生成成功 (报告: ${report.report_name})`)
       await loadAll()
-    } catch (e: any) {
-      const msg = e.response?.data?.detail || 'AI 报告生成失败，请检查 LLM 配置'
-      message.error(msg)
+    } catch (error) {
+      const detail = isAxiosError<{ detail?: string | { message?: string; detail?: string; suggested_action?: string } }>(error)
+        ? error.response?.data?.detail
+        : undefined
+      const msg = typeof detail === 'string' ? detail : detail?.message || detail?.detail
+      message.error(msg || 'AI 报告生成失败，请检查 LLM 配置')
+      if (typeof detail === 'object' && detail?.suggested_action) {
+        message.warning(`建议：${detail.suggested_action}`)
+      }
     } finally {
       setAiReporting(false)
     }
@@ -1850,18 +1706,40 @@ function ContributorBoardSettingsPage() {
     }
   }
 
-  const handleApply = async (versionId: number) => {
+  const handleExportReportPdf = async (reportId: number) => {
     try {
-      setApplying(versionId)
-      await applyScoringVersion(versionId)
-      message.success('版本应用成功，已重新计算所有分数')
-      await loadAll()
+      const blob = await exportAIReportPdf(reportId)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `contributor_report_${reportId}_${new Date().toISOString().slice(0, 10)}.pdf`
+      a.click()
+      URL.revokeObjectURL(url)
+      message.success('报告 PDF 导出成功')
     } catch {
-      message.error('应用失败')
-    } finally {
-      setApplying(null)
+      message.error('报告 PDF 导出失败')
     }
   }
+
+  const handleShareReport = async (reportId: number, shareToken?: string | null) => {
+    try {
+      let token = shareToken
+      if (!token) {
+        const detail = await getAIReportDetail(reportId)
+        token = detail.share_token
+      }
+      if (!token) {
+        message.error('无法生成分享链接')
+        return
+      }
+      const url = `${window.location.origin}/share/contributor/${token}`
+      await navigator.clipboard.writeText(url)
+      message.success('分享链接已复制')
+    } catch {
+      message.error('分享链接生成失败')
+    }
+  }
+
 
   const handleRollback = async (versionId: number) => {
     try {
@@ -1937,9 +1815,9 @@ function ContributorBoardSettingsPage() {
       <Tabs activeKey={activeSubTab} onChange={setActiveSubTab}>
         {/* Tab 1: 当前权重 */}
         <Tabs.TabPane tab="当前权重" key="current">
-          <Row gutter={[20, 16]}>
+          <Row gutter={[20, 16]} align="stretch">
             <Col xs={24} md={12}>
-              <Card title="生效版本信息" size="small">
+              <Card title="生效版本信息" size="small" style={{ height: '100%' }}>
                 {activeVersion ? (
                   <Descriptions column={1} size="small" bordered>
                     <Descriptions.Item label="版本">{activeVersion.version}</Descriptions.Item>
@@ -1950,12 +1828,13 @@ function ContributorBoardSettingsPage() {
                     </Descriptions.Item>
                     <Descriptions.Item label="置信度">
                       {activeVersion.confidence_score ? (
-                        <Progress percent={Math.round(activeVersion.confidence_score * 100)} size="small" />
-                      ) : <Text type="secondary">N/A</Text>}
+                        <Progress percent={Math.round(activeVersion.confidence_score * 100)} size="small"
+                          strokeColor="#9d7bea" trailColor="#f0f0f0" />
+                      ) : <Text type="secondary">暂无</Text>}
                     </Descriptions.Item>
-                    <Descriptions.Item label="操作人">{activeVersion.activated_by || 'N/A'}</Descriptions.Item>
+                    <Descriptions.Item label="操作人">{activeVersion.activated_by || '暂无'}</Descriptions.Item>
                     <Descriptions.Item label="生效时间">{formatTimezone(activeVersion.activated_at)}</Descriptions.Item>
-                    <Descriptions.Item label="说明">{activeVersion.description || '-'}</Descriptions.Item>
+                    <Descriptions.Item label="说明">{activeVersion.description || '暂无'}</Descriptions.Item>
                   </Descriptions>
                 ) : (
                   <Empty description="暂无生效版本" />
@@ -1963,19 +1842,24 @@ function ContributorBoardSettingsPage() {
               </Card>
              </Col>
               <Col xs={24} md={12}>
-               <Card title="权重配置" size="small">
+               <Card title="权重配置" size="small" style={{ height: '100%' }}
+                 styles={{ body: { height: 'calc(100% - 39px)', overflowY: 'auto' } }}>
                  {activeVersion ? (() => {
                     const entries = Object.entries(activeVersion.weights)
-                    const maxVal = Math.max(...entries.map(([, v]) => Math.abs(v as number)))
+                      .map(([k, v]) => [k, v as number] as [string, number])
+                      .sort((a, b) => b[1] - a[1])
+                    const maxVal = Math.max(...entries.map(([, v]) => Math.abs(v)), 0)
                     return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                         {entries.map(([key, value]) => (
-                          <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <Text style={{ width: 72, flexShrink: 0, fontSize: 12 }}>{WEIGHT_LABELS[key as keyof typeof WEIGHT_LABELS] || key}</Text>
-                            <div style={{ flex: 1, background: '#f0f0f0', borderRadius: 4, height: 16, overflow: 'hidden' }}>
-                              <div style={{ width: `${maxVal > 0 ? (Math.abs(value as number) / maxVal) * 100 : 0}%`, background: `linear-gradient(90deg, #722ed1, #b745d3)`, height: '100%', borderRadius: 4, minWidth: 2 }} />
+                          <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <Text style={{ width: 84, flexShrink: 0, fontSize: 13, color: '#595959' }}>
+                              {WEIGHT_LABELS[key as keyof typeof WEIGHT_LABELS] || LEGACY_WEIGHT_LABELS[key] || key}
+                            </Text>
+                            <div style={{ flex: 1, background: '#f5f5f5', borderRadius: 4, height: 8, overflow: 'hidden' }}>
+                              <div style={{ width: `${maxVal > 0 ? (Math.abs(value) / maxVal) * 100 : 0}%`, background: '#b39ddb', height: '100%', borderRadius: 4 }} />
                             </div>
-                            <Text strong style={{ width: 56, textAlign: 'right', flexShrink: 0, fontSize: 12 }}>
+                            <Text style={{ width: 56, textAlign: 'right', flexShrink: 0, fontSize: 13, fontWeight: 500, color: '#262626' }}>
                               {typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : value}
                             </Text>
                           </div>
@@ -2152,17 +2036,21 @@ function ContributorBoardSettingsPage() {
 
         {/* Tab 2: 版本历史 */}
         <Tabs.TabPane tab="版本历史" key="versions">
-          <div style={{ marginBottom: 12 }}>
-            <Select value={selectedForCompare} placeholder="选择基准版本" allowClear style={{ width: 180, marginRight: 8 }}
-              onChange={v => setSelectedForCompare(v)}>
-              {versions.map(v => <Select.Option key={v.id} value={v.id}>{v.version} ({v.method})</Select.Option>)}
-            </Select>
-            <Select value={comparingVersion} placeholder="选择对比版本" allowClear style={{ width: 180, marginRight: 8 }}
-              onChange={v => setComparingVersion(v)}>
-              {versions.map(v => <Select.Option key={v.id} value={v.id}>{v.version} ({v.method})</Select.Option>)}
-            </Select>
-            <Button onClick={handleCompare}>对比</Button>
-          </div>
+          <Card size="small" style={{ marginBottom: 16 }} styles={{ body: { padding: '12px 16px' } }}>
+            <Space wrap>
+              <Text type="secondary">基准版本</Text>
+              <Select value={selectedForCompare} placeholder="请选择基准版本" allowClear style={{ width: 200 }}
+                onChange={v => setSelectedForCompare(v)}>
+                {versions.map(v => <Select.Option key={v.id} value={v.id}>{v.version}（{METHOD_CONFIG[v.method]?.label || v.method}）</Select.Option>)}
+              </Select>
+              <Text type="secondary" style={{ marginLeft: 8 }}>对比版本</Text>
+              <Select value={comparingVersion} placeholder="请选择对比版本" allowClear style={{ width: 200 }}
+                onChange={v => setComparingVersion(v)}>
+                {versions.map(v => <Select.Option key={v.id} value={v.id}>{v.version}（{METHOD_CONFIG[v.method]?.label || v.method}）</Select.Option>)}
+              </Select>
+              <Button type="primary" onClick={handleCompare}>开始对比</Button>
+            </Space>
+          </Card>
 
           {compareResult && (
             <Card title={`对比: ${compareResult.version_a.version} vs ${compareResult.version_b.version}`} size="small" style={{ marginBottom: 16 }}
@@ -2178,7 +2066,7 @@ function ContributorBoardSettingsPage() {
                 <div style={{ marginTop: 8 }}>
                   <Text strong>象限变动 ({compareResult.score_impact.quadrant_changes.length} 人):</Text>
                   <div style={{ marginTop: 4 }}>
-                    {compareResult.score_impact.quadrant_changes.map((c: any, i: number) => (
+                    {compareResult.score_impact.quadrant_changes.map((c, i: number) => (
                       <Tag key={i}>{c.login}: {c.from} → {c.to}</Tag>
                     ))}
                   </div>
@@ -2187,107 +2075,149 @@ function ContributorBoardSettingsPage() {
             </Card>
           )}
 
-          <Timeline
-            items={versions.map(v => ({
-              color: v.status === 'active' ? 'green' : 'gray',
-              children: (
-                <div>
-                  <Space>
-                    <Text strong>{v.version}</Text>
-                    <Tag color={v.status === 'active' ? 'green' : v.status === 'draft' ? 'orange' : 'default'}>{v.status}</Tag>
-                     <Tag color={METHOD_CONFIG[v.method]?.color || 'default'}>
-                       {METHOD_CONFIG[v.method]?.emoji || ''} {METHOD_CONFIG[v.method]?.label || v.method}
-                    </Tag>
-                    {v.confidence_score != null && <Text type="secondary">置信度: {v.confidence_score.toFixed(2)}</Text>}
-                  </Space>
-                  <div style={{ marginTop: 4, marginBottom: 4 }}>
-                    <Text type="secondary">{v.created_by}</Text>
-                    <Text type="secondary" style={{ marginLeft: 8 }}>{formatTimezone(v.created_at)}</Text>
-                    {v.description && <Text style={{ marginLeft: 8 }}>{v.description}</Text>}
-                  </div>
-                  <Space size="small" style={{ marginBottom: 8 }}>
-                    {v.status !== 'active' && (
-                      <Button size="small" onClick={() => handleRollback(v.id)} loading={applying === v.id}>
-                        {v.status === 'draft' ? '应用' : '回滚'}
-                      </Button>
-                    )}
-                     <Button size="small" type="link" onClick={() => handleExportByVersion(v.id, 'pdf')}>导出 PDF</Button>
-                    <Button size="small" type="link" onClick={() => generateScoreSnapshot(v.id).then(r => { if (r) { message.success('快照生成成功'); loadAll(); } })}>生成快照</Button>
-                  </Space>
-                  {v.ai_response ? (() => {
-                    const isMarkdown = /\n|^- |###|\*\*/.test(v.ai_response)
-                    const preview = v.ai_response.slice(0, 80)
-                    const hasMore = v.ai_response.length > 80
-                    return (
-                      <div style={{ marginTop: 8, padding: '8px 12px', background: '#f5f5f5', borderRadius: 4, fontSize: 12 }}>
-                        <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                          <Text strong style={{ fontSize: 12 }}>AI 分析</Text>
-                          <Button
-                            type="link"
-                            size="small"
-                            style={{ padding: 0, fontSize: 12 }}
-                            onClick={() => {
-                              Modal.info({
-                                title: `AI 分析 — ${v.version}`,
-                                width: 720,
-                                content: (
-                                  <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
-                                    {isMarkdown ? (
-                                      <MarkdownRenderer content={v.ai_response!} />
-                                    ) : (
-                                      <Paragraph style={{ whiteSpace: 'pre-wrap', fontSize: 13, marginBottom: 0 }}>{v.ai_response}</Paragraph>
-                                    )}
-                                  </div>
-                                ),
-                                footer: null,
-                                closable: true,
-                              })
-                            }}
-                          >
-                            查看详情 →
+          {versions.length === 0 ? (
+            <Empty description="暂无版本记录" />
+          ) : (
+            <>
+            <style>{`
+              .cb-version-actions .ant-btn { transition: all .18s ease; }
+              .cb-version-actions .cb-apply-btn:hover {
+                color: #4f3bdb !important;
+                background: #e9e3ff !important;
+                border-color: #b7a6f7 !important;
+                transform: translateY(-1px);
+                box-shadow: 0 4px 10px rgba(91, 70, 245, .16);
+              }
+              .cb-version-actions .cb-apply-btn:active {
+                transform: translateY(0) scale(.98);
+                box-shadow: none;
+              }
+              .cb-version-actions .ant-btn-link {
+                border-radius: 6px !important;
+                padding-inline: 6px;
+                background: transparent;
+              }
+              .cb-version-actions .ant-btn-link:hover,
+              .cb-version-actions .ant-btn-link:focus {
+                color: #5b46f5 !important;
+                background: rgba(91, 70, 245, .08) !important;
+                border-color: transparent !important;
+              }
+              .cb-version-actions .ant-btn-link:active { transform: scale(.96); }
+            `}</style>
+            <Timeline
+              style={{ maxWidth: '100%', paddingTop: 4 }}
+              items={versions.map(v => ({
+                color: v.status === 'active' ? 'green' : 'gray',
+                children: (
+                  <Card size="small" style={{ width: '100%' }} styles={{ body: { padding: '14px 18px' } }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+                      <Space wrap size={8}>
+                        <Text strong style={{ fontSize: 15 }}>{v.version}</Text>
+                        <Tag color={v.status === 'active' ? 'green' : v.status === 'draft' ? 'orange' : 'default'}>
+                          {v.status === 'active' ? '生效中' : v.status === 'draft' ? '草稿' : '已归档'}
+                        </Tag>
+                        <Tag color={METHOD_CONFIG[v.method]?.color || 'default'}>
+                          {METHOD_CONFIG[v.method]?.emoji || ''} {METHOD_CONFIG[v.method]?.label || v.method}
+                        </Tag>
+                        {v.confidence_score != null && <Text type="secondary">置信度 {v.confidence_score.toFixed(2)}</Text>}
+                      </Space>
+                      <Space size="small" className="cb-version-actions">
+                        {v.status !== 'active' && (
+                          <Button size="small" className="cb-apply-btn" onClick={() => handleRollback(v.id)} loading={applying === v.id}
+                            style={{ color: '#5b46f5', background: '#f4f1ff', borderColor: '#d9cffb', fontWeight: 500 }}>
+                            {v.status === 'draft' ? '应用' : '回滚'}
                           </Button>
-                        </Space>
-                        <div style={{ marginTop: 4, color: '#555', lineHeight: 1.6 }}>
-                          {preview}{hasMore ? '…' : ''}
+                        )}
+                        <Button size="small" type="link" onClick={() => handleExportByVersion(v.id, 'pdf')}>导出 PDF</Button>
+                        <Button size="small" type="link" onClick={() => generateScoreSnapshot(v.id).then(r => { if (r) { message.success('快照生成成功'); loadAll(); } })}>生成快照</Button>
+                      </Space>
+                    </div>
+                    <div style={{ marginTop: 8, color: '#8c8c8c', fontSize: 13 }}>
+                      创建人：{v.created_by || '系统'}
+                      <span style={{ margin: '0 8px' }}>·</span>
+                      创建时间：{formatTimezone(v.created_at) || '暂无'}
+                      {v.description && (
+                        <>
+                          <span style={{ margin: '0 8px' }}>·</span>
+                          说明：{v.description}
+                        </>
+                      )}
+                    </div>
+                    {v.ai_response ? (() => {
+                      const isMarkdown = /\n|^- |###|\*\*/.test(v.ai_response)
+                      const preview = v.ai_response.slice(0, 80)
+                      const hasMore = v.ai_response.length > 80
+                      return (
+                        <div style={{ marginTop: 10, padding: '10px 14px', background: '#faf9fe', border: '1px solid #f0ecfb', borderRadius: 6, fontSize: 12 }}>
+                          <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                            <Text strong style={{ fontSize: 12 }}>AI 分析</Text>
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ padding: 0, fontSize: 12 }}
+                              onClick={() => {
+                                Modal.info({
+                                  title: `AI 分析 — ${v.version}`,
+                                  width: 720,
+                                  content: (
+                                    <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+                                      {isMarkdown ? (
+                                        <MarkdownRenderer content={v.ai_response!} />
+                                      ) : (
+                                        <Paragraph style={{ whiteSpace: 'pre-wrap', fontSize: 13, marginBottom: 0 }}>{v.ai_response}</Paragraph>
+                                      )}
+                                    </div>
+                                  ),
+                                  footer: null,
+                                  closable: true,
+                                })
+                              }}
+                            >
+                              查看详情 →
+                            </Button>
+                          </Space>
+                          <div style={{ marginTop: 4, color: '#595959', lineHeight: 1.6 }}>
+                            {preview}{hasMore ? '…' : ''}
+                          </div>
                         </div>
-                      </div>
-                    )
-                  })() : null}
-                </div>
-              ),
-            }))}
-          />
+                      )
+                    })() : null}
+                  </Card>
+                ),
+              }))}
+            />
+            </>
+          )}
         </Tabs.TabPane>
 
         {/* Tab 3: 分数快照 */}
         <Tabs.TabPane tab="分数快照" key="snapshots">
-          <div style={{ marginBottom: 12 }}>
-            <Space>
-              <Button size="small" onClick={() => activeVersion && handleExportByVersion(activeVersion.id, 'pdf')} loading={exporting}>
-                导出 PDF (当前版本)
-              </Button>
-            </Space>
-          </div>
-          <Table
-            dataSource={snapshots}
-            rowKey="id"
-            size="small"
-            pagination={{ pageSize: 10, showSizeChanger: true }}
-            columns={[
-              { title: 'ID', dataIndex: 'id', width: 60 },
-              { title: '日期', width: 180, render: (r: ScoreSnapshot) => formatTimezone(r.created_at) || (r.snapshot_date || '-') },
-              { title: '贡献者数', dataIndex: 'contributor_count', width: 100 },
-              { title: '均值', render: (r: ScoreSnapshot) => r.statistics?.score_mean?.toFixed?.(1) || '-', width: 80 },
-              { title: '操作人', dataIndex: 'created_by', width: 100 },
-              {
-                title: '操作',
-                width: 80,
-                render: (r: ScoreSnapshot) => (
-                  <Button size="small" onClick={() => setSelectedSnapshot(r)}>查看</Button>
-                ),
-              },
-            ]}
-          />
+          <Card size="small" title="快照记录"
+            extra={<Button size="small" onClick={() => activeVersion && handleExportByVersion(activeVersion.id, 'pdf')} loading={exporting}>导出 PDF（当前版本）</Button>}
+            styles={{ body: { paddingTop: 8 } }}>
+            <Table
+              dataSource={snapshots}
+              rowKey="id"
+              size="middle"
+              locale={{ emptyText: <Empty description="暂无快照记录" /> }}
+              pagination={{ pageSize: 10, showSizeChanger: true, showTotal: t => `共 ${t} 条` }}
+              columns={[
+                { title: '快照时间', width: 190, render: (r: ScoreSnapshot) => formatTimezone(r.created_at) || r.snapshot_date || '暂无' },
+                { title: '所属版本', width: 120, render: (r: ScoreSnapshot) => versions.find(v => v.id === r.version_id)?.version || '暂无' },
+                { title: '贡献者数', dataIndex: 'contributor_count', width: 110, render: (v: number) => <Text strong>{v ?? 0}</Text> },
+                { title: '分数均值', width: 110, render: (r: ScoreSnapshot) => r.statistics?.score_mean != null ? <Text strong>{r.statistics.score_mean.toFixed(1)}</Text> : <Text type="secondary">暂无</Text> },
+                { title: '操作人', dataIndex: 'created_by', width: 120, render: (v: string | null) => v || <Text type="secondary">系统</Text> },
+                {
+                  title: '操作',
+                  width: 90,
+                  render: (r: ScoreSnapshot) => (
+                    <Button size="small" type="link" onClick={() => setSelectedSnapshot(r)}>查看详情</Button>
+                  ),
+                },
+              ]}
+            />
+          </Card>
           {selectedSnapshot && (
             <Card title={`快照 ${selectedSnapshot.snapshot_date}`} size="small" style={{ marginTop: 16 }}
               extra={<Button size="small" onClick={() => setSelectedSnapshot(null)}>关闭</Button>}>
@@ -2314,7 +2244,7 @@ function ContributorBoardSettingsPage() {
                 pagination={{ pageSize: 10 }}
                 columns={[
                   { title: '用户', dataIndex: 'login', width: 180 },
-                  { title: '分数', dataIndex: 'score', width: 100, sorter: (a: any, b: any) => a.score - b.score, render: (v: number) => Number(v).toFixed(2) },
+                  { title: '分数', dataIndex: 'score', width: 100, sorter: (a, b) => a.score - b.score, render: (v: number) => Number(v).toFixed(2) },
                   { title: '错误分', dataIndex: 'error_score', width: 100 },
                   { title: '象限', dataIndex: 'quadrant', width: 100, render: (q: string) => <Tag color={quadrantColors[q]}>{quadrantLabels[q] || q}</Tag> },
                 ]}
@@ -2325,36 +2255,74 @@ function ContributorBoardSettingsPage() {
 
         {/* Tab 4: 审计日志 */}
         <Tabs.TabPane tab="审计日志" key="audit">
-          <Table
-            dataSource={audits}
-            rowKey="id"
-            size="small"
-            pagination={{ pageSize: 10, showSizeChanger: true }}
-            columns={[
-              { title: 'ID', dataIndex: 'id', width: 60 },
-              { title: '操作', dataIndex: 'action', width: 180, render: (a: string) => {
-                  const map: Record<string, {color: string, label: string}> = {
-                    'create_version': {color: 'blue', label: '创建版本'},
-                    'apply_version': {color: 'green', label: '应用版本'},
-                    'rollback_version': {color: 'orange', label: '回滚版本'},
-                    'generate_snapshot': {color: 'purple', label: '生成快照'},
-                  }
-                  const info = map[a] || {color: 'default', label: a}
-                  return <Tag color={info.color}>{info.label}</Tag>
-                }},
-              { title: '操作人', dataIndex: 'created_by', width: 100 },
-              { title: '详情', dataIndex: 'summary', ellipsis: true },
-              {
-                title: '最大变动',
-                dataIndex: 'max_weight_shift',
-                width: 100,
-                render: (v: number | null) => v != null
-                  ? <Tag color={v > 30 ? 'red' : v > 15 ? 'orange' : 'green'}>{v.toFixed(1)}%</Tag>
-                  : '-',
-              },
-              { title: '时间', dataIndex: 'created_at', render: (v: string) => formatTimezone(v), width: 180 },
-            ]}
-          />
+          <Card size="small" title="操作审计" styles={{ body: { paddingTop: 8 } }}>
+            <Table
+              dataSource={audits}
+              rowKey="id"
+              size="middle"
+              locale={{ emptyText: <Empty description="暂无审计记录" /> }}
+              pagination={{ pageSize: 10, showSizeChanger: true, showTotal: t => `共 ${t} 条` }}
+              expandable={{
+                rowExpandable: (r: ScoreUpdateAudit) => !!(r.weight_diff && Object.keys(r.weight_diff).length),
+                expandedRowRender: (r: ScoreUpdateAudit) => {
+                  const entries = Object.entries(r.weight_diff || {})
+                  return (
+                    <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: '14px 16px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                        <Text strong style={{ fontSize: 13 }}>权重变动明细</Text>
+                        <Text type="secondary" style={{ fontSize: 12 }}>共 {entries.length} 个维度</Text>
+                      </div>
+                      <Row gutter={[12, 10]}>
+                        {entries.map(([key, d]) => {
+                          const change = Number(d.change) * 100
+                          const up = change > 0.001
+                          const down = change < -0.001
+                          return (
+                            <Col xs={24} sm={12} key={key}>
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: '#fff', border: '1px solid #f0f0f0', borderRadius: 6, padding: '8px 12px' }}>
+                                <Text style={{ color: '#595959', fontSize: 13 }}>{WEIGHT_LABELS[key as keyof typeof WEIGHT_LABELS] || LEGACY_WEIGHT_LABELS[key] || key}</Text>
+                                <Space size={8}>
+                                  <Text type="secondary" style={{ fontSize: 12 }}>{Number(d.from).toFixed(1)}%</Text>
+                                  <span style={{ color: '#bfbfbf' }}>→</span>
+                                  <Text style={{ fontSize: 12 }}>{Number(d.to).toFixed(1)}%</Text>
+                                  <Tag color={up ? 'red' : down ? 'green' : 'default'} style={{ marginInlineEnd: 0, minWidth: 58, textAlign: 'center' }}>
+                                    {up ? '+' : ''}{change.toFixed(1)}%
+                                  </Tag>
+                                </Space>
+                              </div>
+                            </Col>
+                          )
+                        })}
+                      </Row>
+                    </div>
+                  )
+                },
+              }}
+              columns={[
+                { title: '操作', dataIndex: 'action', width: 130, render: (a: string) => {
+                    const map: Record<string, {color: string, label: string}> = {
+                      'create_version': {color: 'blue', label: '创建版本'},
+                      'apply_version': {color: 'green', label: '应用版本'},
+                      'rollback_version': {color: 'orange', label: '回滚版本'},
+                      'generate_snapshot': {color: 'purple', label: '生成快照'},
+                    }
+                    const info = map[a] || {color: 'default', label: a}
+                    return <Tag color={info.color}>{info.label}</Tag>
+                  }},
+                { title: '操作人', dataIndex: 'created_by', width: 120, render: (v: string | null) => v || <Text type="secondary">系统</Text> },
+                { title: '详情', dataIndex: 'summary', ellipsis: true, render: (v: string | null, r: ScoreUpdateAudit) => v || <Text type="secondary">版本 {versions.find(x => x.id === r.version_id)?.version || r.version_id || '暂无'} 的操作记录</Text> },
+                {
+                  title: '最大变动',
+                  dataIndex: 'max_weight_shift',
+                  width: 110,
+                  render: (v: number | null) => v != null
+                    ? <Tag color={v > 30 ? 'red' : v > 15 ? 'orange' : 'green'}>{v.toFixed(1)}%</Tag>
+                    : <Text type="secondary">暂无</Text>,
+                },
+                { title: '时间', dataIndex: 'created_at', render: (v: string) => formatTimezone(v) || '暂无', width: 180 },
+              ]}
+            />
+          </Card>
         </Tabs.TabPane>
 
         {/* Tab 5: AI 综合报告 */}
@@ -2382,9 +2350,34 @@ function ContributorBoardSettingsPage() {
           <Spin spinning={reportLoading}>
             {selectedReport ? (
               <div>
-                <Button size="small" onClick={() => setSelectedReport(null)} style={{ marginBottom: 12 }}>
-                  ← 返回列表
-                </Button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <Button size="small" onClick={() => setSelectedReport(null)}>
+                    ← 返回列表
+                  </Button>
+                  <Space>
+                    <Button size="small" icon={<FilePdfOutlined />} onClick={() => handleExportReportPdf(selectedReport.id)}>
+                      导出 PDF
+                    </Button>
+                    <Button size="small" icon={<ShareAltOutlined />} onClick={() => handleShareReport(selectedReport.id, selectedReport.share_token)}>
+                      复制分享链接
+                    </Button>
+                  </Space>
+                </div>
+
+                {selectedReport.quality_status === 'degraded' && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message="报告为降级生成"
+                    description={
+                      `模型输出未通过完整性校验，本报告由统计快照确定性生成，结论仅作参考。` +
+                      (selectedReport.quality_issues?.length
+                        ? ` 质量问题：${selectedReport.quality_issues.join('、')}`
+                        : '')
+                    }
+                  />
+                )}
 
                 <Descriptions bordered column={3} size="small" style={{ marginBottom: 16 }}>
                   <Descriptions.Item label="报告名称">
@@ -2488,6 +2481,25 @@ function ContributorBoardSettingsPage() {
                           render: (v: number) => <Text strong style={{ color: v >= 70 ? '#52c41a' : v >= 40 ? '#1890ff' : '#faad14' }}>{v}</Text>,
                         },
                         {
+                          title: '较上期', dataIndex: 'score_change', width: 110,
+                          render: (v: number | null, r: AITopContributor) => {
+                            if (v == null) return <Text type="secondary">-</Text>
+                            const rank = (r as AITopContributor & { rank_change?: number | null }).rank_change
+                            return (
+                              <Space direction="vertical" size={0}>
+                                <Text style={{ color: v > 0 ? '#52c41a' : v < 0 ? '#ff4d4f' : '#999', fontSize: 12 }}>
+                                  {v > 0 ? '+' : ''}{v.toFixed(2)} 分
+                                </Text>
+                                {rank != null && rank !== 0 && (
+                                  <Text type="secondary" style={{ fontSize: 11 }}>
+                                    排名 {rank > 0 ? `↑${rank}` : `↓${Math.abs(rank)}`}
+                                  </Text>
+                                )}
+                              </Space>
+                            )
+                          },
+                        },
+                        {
                           title: '象限', dataIndex: 'quadrant', width: 100,
                           render: (q: string) => q ? <Tag color={quadrantColors[q]}>{quadrantLabels[q] || q}</Tag> : '-',
                         },
@@ -2501,7 +2513,7 @@ function ContributorBoardSettingsPage() {
 
                 {/* 四象限分析（兼容旧数据 / LLM 额外返回） */}
                 {selectedReport.quadrant_analysis && (() => {
-                  const qa = selectedReport.quadrant_analysis as Record<string, any>
+                  const qa = selectedReport.quadrant_analysis
                   const rows = qa.quadrants ? Object.entries(qa.quadrants).map(([k, v]) => (
                     { key: k, quadrant: quadrantLabels[k] || k, count: v as number, pct: qa.total ? `${((v as number) / qa.total * 100).toFixed(1)}%` : '-' }
                   )) : []
@@ -2551,7 +2563,7 @@ function ContributorBoardSettingsPage() {
                 {/* 决策建议 */}
                 {selectedReport.recommendations && selectedReport.recommendations.length > 0 && (
                   <Card title="决策建议" size="small">
-                    {selectedReport.recommendations.map((rec: Record<string, any> | string, i: number) => {
+                    {selectedReport.recommendations.map((rec, i) => {
                       const text = typeof rec === 'string' ? rec : (rec?.description || rec?.title || JSON.stringify(rec))
                       const isMarkdown = /\n|^- |\*\*|###/.test(text)
                       return (
@@ -2605,11 +2617,13 @@ function ContributorBoardSettingsPage() {
                   {
                     title: '操作',
                     render: (_: unknown, r: AIReportListItem) => (
-                      <Space>
+                      <Space size={4}>
                         <Button size="small" type="link" onClick={() => handleLoadReportDetail(r.id)}>查看</Button>
+                        <Button size="small" type="link" onClick={() => handleExportReportPdf(r.id)}>导出 PDF</Button>
+                        <Button size="small" type="link" onClick={() => handleShareReport(r.id)}>分享</Button>
                       </Space>
                     ),
-                    width: 120,
+                    width: 220,
                   },
                 ]}
               />
@@ -2687,15 +2701,7 @@ function ContributorDetailPage() {
   const [distLoading, setDistLoading] = useState(false)
   const [timelineLoading, setTimelineLoading] = useState(false)
 
-  useEffect(() => {
-    try {
-      setReferrerTab(sessionStorage.getItem('cb_last_tab'))
-      setReferrerRepo(sessionStorage.getItem('cb_last_repo'))
-    } catch { /* ignore */ }
-    loadAll()
-  }, [login])
-
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     if (!login) return
     setLoading(true)
     try {
@@ -2718,7 +2724,15 @@ function ContributorDetailPage() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [login])
+
+  useEffect(() => {
+    try {
+      setReferrerTab(sessionStorage.getItem('cb_last_tab'))
+      setReferrerRepo(sessionStorage.getItem('cb_last_repo'))
+    } catch { /* ignore */ }
+    loadAll()
+  }, [loadAll])
 
   const loadHeatmap = async () => {
     if (!login) return
@@ -3169,7 +3183,7 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null)
   const [targetRepo, setTargetRepo] = useState<string | undefined>(selectedRepo)
   const [syncLoading, setSyncLoading] = useState(false)
-  const [currentRecord, setCurrentRecord] = useState<SyncRecord | null>(null)
+  const [currentRecord, setCurrentRecord] = useState<Pick<SyncRecord, 'id' | 'status' | 'contributors_synced' | 'commits_classified'> | null>(null)
   const [syncProgress, setSyncProgress] = useState(0)
   const [syncProgressMsg, setSyncProgressMsg] = useState('')
   const [repos, setRepos] = useState<string[]>([])
@@ -3381,7 +3395,7 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
           })
           message.success(`日度明细补录已启动，任务 ID: ${res.record_id}`)
           setSyncLoading(true)
-          setCurrentRecord({ id: res.record_id, status: 'running', progress_percent: 5, progress_message: '日度明细补录中...' } as any)
+          setCurrentRecord({ id: res.record_id, status: 'running', contributors_synced: 0, commits_classified: 0 })
           startPollSync(res.record_id)
         } catch (err: unknown) {
           const msg = typeof err === 'object' && err && 'detail' in err ? (err as { detail: string }).detail : '启动补录失败'
@@ -3579,7 +3593,7 @@ function SyncHistoryTab() {
     init()
   }, [])
 
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     setLoading(true)
     try {
       const offset = (pagination.current - 1) * pagination.pageSize
@@ -3594,14 +3608,14 @@ function SyncHistoryTab() {
     } catch { /* ignore */ } finally {
       setLoading(false)
     }
-  }
+  }, [filterRepo, filterStatus, pagination])
 
-  const loadSummary = async () => {
+  const loadSummary = useCallback(async () => {
     try {
       const data = await getSyncSummary({ repo_name: filterRepo })
       setSummary(data)
     } catch { /* ignore */ }
-  }
+  }, [filterRepo])
 
   const handleCancel = async (recordId: number) => {
     if (cancellingId) return
@@ -3655,7 +3669,7 @@ function SyncHistoryTab() {
   useEffect(() => {
     loadHistory()
     loadSummary()
-  }, [filterRepo, filterStatus, pagination.current, pagination.pageSize, refreshTrigger])
+  }, [loadHistory, loadSummary, refreshTrigger])
 
   useEffect(() => {
     const handler = () => {
@@ -4075,7 +4089,7 @@ function ScheduleSettingsPanel() {
   const cronToText = (expr: string) => {
     const p = expr.split(' ')
     if (p.length !== 5) return expr
-    const [min, hour, day, _month, dow] = p
+    const [min, hour, day, , dow] = p
     if (dow !== '*') {
       const dayNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
       const days = dow.split(',').map(n => parseInt(n)).map(n => dayNames[n] || n).join('、')
@@ -4197,7 +4211,7 @@ function ContributorBoard() {
    const navigate = useNavigate()
    const searchParams = new URLSearchParams(window.location.search)
     const [activeTab, setActiveTab] = useState<'quadrant' | 'ranking' | 'sync' | 'settings'>(
-     (searchParams.get('tab') as any) || 'quadrant'
+     () => { const tab = searchParams.get('tab'); return tab === 'ranking' || tab === 'sync' || tab === 'settings' ? tab : 'quadrant' }
     )
    const [selectedRepo, setSelectedRepo] = useState<string | undefined>(
      searchParams.get('repo') || undefined
@@ -4228,17 +4242,16 @@ function ContributorBoard() {
     loadRepos()
    }, [])
 
-    const updateUrlState = (tab: string, repo: string | undefined) => {
-     const params = new URLSearchParams()
-     if (tab && tab !== 'quadrant') params.set('tab', tab)
-     if (repo) params.set('repo', repo)
-     const query = params.toString()
-     navigate(`/contributor-board${query ? '?' + query : ''}`, { replace: true })
-    }
-
    useEffect(() => {
-    updateUrlState(activeTab, selectedRepo)
-   }, [selectedRepo])
+     const params = new URLSearchParams()
+     if (activeTab !== 'quadrant') params.set('tab', activeTab)
+     if (selectedRepo) params.set('repo', selectedRepo)
+     const query = params.toString()
+     const search = query ? '?' + query : ''
+     if (window.location.search !== search) {
+       navigate(`/contributor-board${search}`, { replace: true })
+     }
+   }, [activeTab, selectedRepo, navigate])
 
     const tabItems = [
     {
@@ -4280,7 +4293,7 @@ function ContributorBoard() {
             status="warning"
             title="暂无贡献者数据"
             subTitle="首次使用请先执行全量数据同步，采集 GitHub PR/提交数据后即可使用分析功能"
-            extra={<Button type="primary" onClick={() => { setActiveTab('sync'); updateUrlState('sync', undefined) }}>前往数据同步</Button>}
+            extra={<Button type="primary" onClick={() => { setActiveTab('sync'); setSelectedRepo(undefined) }}>前往数据同步</Button>}
             style={{ padding: '40px 0' }}
           />
       )}
@@ -4305,7 +4318,6 @@ function ContributorBoard() {
         destroyInactiveTabPane
         onChange={(key) => {
           setActiveTab(key as typeof activeTab)
-          updateUrlState(key, selectedRepo)
         }}
        />
       </div>

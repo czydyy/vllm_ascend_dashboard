@@ -68,6 +68,12 @@ class UpstreamTestSnapshot(Base):
     # 上游总用例统计（vLLM 主仓库 tests/**/test_*.py），可迁移率的分母
     upstream_tests = Column(JSONType, nullable=True)
 
+    # local/ 下全部 CSV 的执行情况汇总（已排除「是否已删除=是」的行）
+    local_case_summary = Column(JSONType, nullable=True)
+
+    # 用例路径 → 最近一次上游执行情况（特性覆盖视察用，不下发全景页）
+    local_case_status = Column(JSONType, nullable=True)
+
     # CI 执行信息（E2E-upstream workflow）
     ci_summary = Column(JSONType, nullable=True)
 
@@ -112,3 +118,22 @@ class UpstreamTestIssue(Base):
     impact = Column(Text, nullable=True)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
+
+
+class UpstreamTestLandscapeCache(Base):
+    """全量用例全景缓存。
+
+    只在分析版本切换时计算一次：同一版本（例如 v0.34.0）无论同步多少次、
+    手动刷新多少次，都直接复用这份结果，不会再去取用例或重算。表里只保留
+    一行，换版本时整行覆盖。
+    """
+
+    __tablename__ = "upstream_test_landscape_cache"
+
+    id = Column(Integer, primary_key=True, autoincrement=False)
+    # 这份全景对应的分析版本（local/<version>.csv 的版本名）
+    version = Column(String(64), nullable=False, index=True)
+    # 计算时锁定的 vLLM commit，便于排查数据来自哪棵树
+    commit_sha = Column(String(64), nullable=True)
+    payload = Column(JSONType, nullable=True)
+    updated_at = Column(DateTime, default=_utcnow, nullable=False)

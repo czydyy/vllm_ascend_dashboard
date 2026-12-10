@@ -58,7 +58,7 @@ __all__ = [
     "ImageBuildCollectionRun", "ImageBuildConfig", "ImageBuildScheduledTask", "ImageBuildTriggerRecord", "ImageBuildTriggerTask",
     "ReleaseThirdPartyVersion", "ReleaseThirdPartyBaseline",
     "WorkflowActionLog", "WorkflowActionPermission",
-    "WorkflowActionSchedule", "WorkflowSchedulePermission",
+    "WorkflowActionSchedule", "ActionsModulePermission",
     "ReleaseAIEvaluation", "ReleaseAnalysisTask",
     "NotificationContact", "NotificationGroup", "NotificationGroupMember",
     "NotificationEvent", "NotificationDelivery", "NotificationAction",
@@ -98,6 +98,7 @@ from infrastructure.persistence.models.release_management import (
     ReleaseBuildRun,
     ReleaseSyncSchedule,
     ReleaseThirdPartyBaseline,
+    ReleaseThirdPartyDependency,
     ReleaseThirdPartyVersion,
     ReleaseWorkflow,
 )
@@ -106,13 +107,14 @@ from infrastructure.persistence.models.release_management import (
 from infrastructure.persistence.models.upstream_test import (
     UpstreamTestCaseResult,
     UpstreamTestIssue,
+    UpstreamTestLandscapeCache,
     UpstreamTestSnapshot,
 )
 from infrastructure.persistence.models.workflow_actions import (
+    ActionsModulePermission,
     WorkflowActionLog,
     WorkflowActionPermission,
     WorkflowActionSchedule,
-    WorkflowSchedulePermission,
 )
 
 
@@ -732,6 +734,15 @@ class JobFailureAnalysis(Base):
     agent_trace = Column(JSON)
     agent_steps = Column(Integer, default=0)
     error_message = Column(String(500))
+    error_category = Column(String(30), index=True)
+    error_phase = Column(String(30))
+    error_detail = Column(Text)
+    attempts = Column(Integer, default=1)
+    next_retry_at = Column(TIMESTAMP)
+    quality_status = Column(String(20), default="unknown")
+    quality_issues = Column(JSON)
+    report_source = Column(String(20))
+    phase_durations = Column(JSON)
     triggered_by = Column(String(20), default="manual")  # "manual" | "scheduler"
     share_token = Column(String(64), unique=True)  # 公开分享 token
     created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
@@ -1484,6 +1495,10 @@ class ContributorAIReport(Base):
     recommendations = Column(JSON, nullable=True)
     confidence_overall = Column(Float, nullable=True)
     report_content = Column(Text, nullable=True)
+    quality_status = Column(String(20), default="unknown")
+    quality_issues = Column(JSON, nullable=True)
+    report_source = Column(String(20), nullable=True)
+    attempts = Column(Integer, default=1)
     # 结构化 5 维 + Top N + risk_level 的聚合 JSON，避免多次加列 migration
     # 形如 {"team_health": {...}, "core_contributors": {...}, "new_contributors": {...},
     #       "improvement_areas": {...}, "top_contributors": [...], "risk_level": "..."}

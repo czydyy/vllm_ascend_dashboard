@@ -124,6 +124,21 @@ async def run() -> dict[str, int]:
             created["upstream_test_issues"] = 1
             logger.info("Created upstream_test_issues")
 
+        if not await _table_exists(db, "upstream_test_landscape_cache"):
+            await db.execute(text("""
+                CREATE TABLE upstream_test_landscape_cache (
+                    id INT NOT NULL PRIMARY KEY,
+                    version VARCHAR(64) NOT NULL,
+                    commit_sha VARCHAR(64) DEFAULT NULL,
+                    payload JSON DEFAULT NULL,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    KEY ix_upstream_landscape_version (version)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                  COMMENT='上游全量用例全景缓存（按版本只保留一份）'
+            """))
+            created["upstream_test_landscape_cache"] = 1
+            logger.info("Created upstream_test_landscape_cache")
+
         if await _table_exists(db, "upstream_test_snapshots"):
             for column, ddl in (
                 ("warnings", "JSON DEFAULT NULL"),
@@ -132,6 +147,10 @@ async def run() -> dict[str, int]:
                 ("version_failure_reasons", "JSON DEFAULT NULL"),
                 ("issue_added_count", "INT DEFAULT NULL"),
                 ("upstream_tests", "JSON DEFAULT NULL"),
+                # local/ 全部 CSV 的执行情况汇总（已排除「是否已删除=是」）
+                ("local_case_summary", "JSON DEFAULT NULL"),
+                # 用例路径 → 最近一次上游执行情况（特性覆盖视察用）
+                ("local_case_status", "JSON DEFAULT NULL"),
             ):
                 if not await _column_exists(db, "upstream_test_snapshots", column):
                     await db.execute(

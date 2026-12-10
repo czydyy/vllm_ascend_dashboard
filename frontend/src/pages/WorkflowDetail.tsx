@@ -1,3 +1,6 @@
+import type { FailureAnalysis } from '../services/failureAnalysis'
+import type { CIJob } from '../services/ci'
+import { responseErrorText } from '../utils/requestError'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { Card, Table, Tag, Button, Space, Typography, Descriptions, Divider, Alert, Tooltip, Switch, message } from 'antd'
 import { useState } from 'react'
@@ -16,7 +19,7 @@ import { useJobsByRun, useRuns } from '../hooks/useCI'
 import { useJobOwners } from '../hooks/useJobOwners'
 import { useFailureAnalysisList, useAnalyzeFailedJob } from '../hooks/useFailureAnalysis'
 import { useCurrentUser } from '../hooks/useCurrentUser'
-import { PROBLEM_CATEGORY_MAP } from '../services/failureAnalysis'
+import { PROBLEM_CATEGORY_MAP, ERROR_CATEGORY_MAP } from '../services/failureAnalysis'
 import { FailureAnalysisDetailModal } from '../components/FailureAnalysisDetailModal'
 import dayjs from 'dayjs'
 import duration from 'dayjs/plugin/duration'
@@ -42,7 +45,7 @@ function WorkflowDetail() {
   const [showSkipped, setShowSkipped] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null)
-  const [selectedAnalysis, setSelectedAnalysis] = useState<any>(null)
+  const [selectedAnalysis, setSelectedAnalysis] = useState<FailureAnalysis | null>(null)
   const historyJobIds = (() => {
     const raw = searchParams.get('historyJobIds') || searchParams.get('historyJobId') || ''
     return raw
@@ -62,8 +65,8 @@ function WorkflowDetail() {
     setSearchParams(next, { replace: true })
   }
 
-  const { data: jobs, isLoading: jobsLoading, refetch: refetchJobs } = useJobsByRun(runIdNum)
-  const { data: runs, refetch: refetchRuns } = useRuns({ limit: 100 })
+  const { data: jobs, isLoading: jobsLoading } = useJobsByRun(runIdNum)
+  const { data: runs } = useRuns({ limit: 100 })
   const { data: jobOwners } = useJobOwners()
   const analyzeMutation = useAnalyzeFailedJob()
   const { data: currentUser } = useCurrentUser()
@@ -84,17 +87,13 @@ function WorkflowDetail() {
     ownerMap.set(key, { owner: owner.owner, display_name: owner.display_name })
   })
 
-  const analysisMap = new Map<number, any>()
+  const analysisMap = new Map<number, FailureAnalysis>()
   if (analysisData?.items) {
     for (const item of analysisData.items) {
       analysisMap.set(item.job_id, item)
     }
   }
 
-  const handleRefresh = async () => {
-    await Promise.all([refetchJobs(), refetchRuns()])
-    message.success('数据已刷新')
-  }
 
   const handleViewAnalysis = (jobId: number) => {
     const analysis = analysisMap.get(jobId)
@@ -114,8 +113,8 @@ function WorkflowDetail() {
           setSelectedAnalysis(data)
           setModalOpen(true)
         },
-        onError: (error: any) => {
-          const detail = error?.response?.data?.detail || error?.message || '分析启动失败'
+        onError: (error) => {
+          const detail = responseErrorText(error) || error?.message || '分析启动失败'
           message.error(detail)
         },
       }
@@ -129,7 +128,7 @@ function WorkflowDetail() {
       key: 'job_name',
       width: 250,
       ellipsis: true,
-      render: (text: string, record: any) => {
+      render: (text: string, record: CIJob) => {
         const ownerKey = `${record.workflow_name}-${record.job_name}`
         const ownerInfo = ownerMap.get(ownerKey)
         return (
@@ -188,9 +187,9 @@ function WorkflowDetail() {
         { text: '其他', value: 'other' },
       ],
       filteredValue: conclusionFilter,
-      onFilter: (value: any, record: any) => {
+      onFilter: (value: boolean | React.Key, record: CIJob) => {
         if (value === 'other') {
-          return !['success', 'failure', 'cancelled', 'skipped', 'in_progress', 'queued'].includes(record.conclusion)
+          return !['success', 'failure', 'cancelled', 'skipped', 'in_progress', 'queued'].includes(record.conclusion ?? '')
         }
         return record.conclusion === value
       },
@@ -221,11 +220,11 @@ function WorkflowDetail() {
     {
       title: 'Steps',
       key: 'steps',
-      render: (_: any, record: any) => {
+      render: (_: unknown, record: CIJob) => {
         if (!record.steps_summary || record.steps_summary.length === 0) return '-'
-        const successCount = record.steps_summary.filter((s: any) => s.conclusion === 'success').length
-        const failureCount = record.steps_summary.filter((s: any) => s.conclusion === 'failure').length
-        const skippedCount = record.steps_summary.filter((s: any) => s.conclusion === 'skipped').length
+        const successCount = record.steps_summary.filter((s) => s.conclusion === 'success').length
+        const failureCount = record.steps_summary.filter((s) => s.conclusion === 'failure').length
+        const skippedCount = record.steps_summary.filter((s) => s.conclusion === 'skipped').length
 
         return (
           <Space size="small">
@@ -246,7 +245,8 @@ function WorkflowDetail() {
       title: '操作',
       key: 'action',
       width: 260,
-      render: (_: any, record: any) => {
+      render: (_: unknown, record: CIJob) => {
+        const analysis = analysisMap.get(record.job_id)
         const isFailed = record.conclusion === 'failure' || record.conclusion === 'cancelled'
         return (
           <Space>
@@ -262,20 +262,39 @@ function WorkflowDetail() {
               {historyJobIds.includes(record.job_id) ? '收起历史' : '查看历史'}
             </Button>
             {isFailed && (
-              analysisMap.get(record.job_id) ? (
-                <Button
-                  type="link"
-                  danger={analysisMap.get(record.job_id)?.analysis_status === 'failed'}
-                  icon={<FileSearchOutlined />}
-                  onClick={() => handleViewAnalysis(record.job_id)}
-                  style={{ padding: 0 }}
+              analysis ? (
+                <Tooltip
+                  title={
+                    analysis.analysis_status === 'failed'
+                      ? (
+                        <span>
+                          {analysis.error_message || '点击查看失败原因'}
+                          <br />
+                          尝试次数：{analysis.attempts ?? '-'}
+                          {analysis.next_retry_at
+                            ? `；下次重试：${new Date(analysis.next_retry_at).toLocaleString()}`
+                            : '；不会自动重试或已达上限'}
+                        </span>
+                      )
+                      : ''
+                  }
                 >
-                  {analysisMap.get(record.job_id)?.analysis_status === 'failed'
-                    ? '分析失败'
-                    : analysisMap.get(record.job_id)?.analysis_status === 'analyzing'
-                      ? '分析中'
-                      : '分析报告'}
-                </Button>
+                  <Button
+                    type="link"
+                    danger={analysis.analysis_status === 'failed'}
+                    icon={<FileSearchOutlined />}
+                    onClick={() => handleViewAnalysis(record.job_id)}
+                    style={{ padding: 0 }}
+                  >
+                    {analysis.analysis_status === 'failed'
+                      ? `分析失败${analysis.error_category
+                        ? `·${ERROR_CATEGORY_MAP[analysis.error_category]?.label || analysis.error_category}`
+                        : ''}`
+                      : analysis.analysis_status === 'analyzing'
+                        ? '分析中'
+                        : '分析报告'}
+                  </Button>
+                </Tooltip>
               ) : (
                 <Button
                   type="link"
@@ -297,7 +316,7 @@ function WorkflowDetail() {
       title: '问题分类',
       key: 'problem_category',
       width: 100,
-      render: (_: any, record: any) => {
+      render: (_: unknown, record: CIJob) => {
         const analysis = analysisMap.get(record.job_id)
         if (!analysis || !analysis.problem_category) return '-'
         const catInfo = PROBLEM_CATEGORY_MAP[analysis.problem_category] || { color: '#64748d', label: analysis.problem_category }
@@ -309,7 +328,7 @@ function WorkflowDetail() {
       key: 'root_cause_summary',
       width: 180,
       ellipsis: true,
-      render: (_: any, record: any) => {
+      render: (_: unknown, record: CIJob) => {
         const analysis = analysisMap.get(record.job_id)
         if (!analysis?.root_cause_summary) return '-'
         return (
@@ -324,7 +343,7 @@ function WorkflowDetail() {
       key: 'improvement_measures_summary',
       width: 180,
       ellipsis: true,
-      render: (_: any, record: any) => {
+      render: (_: unknown, record: CIJob) => {
         const analysis = analysisMap.get(record.job_id)
         if (!analysis?.improvement_measures_summary) return '-'
         return (
@@ -337,7 +356,7 @@ function WorkflowDetail() {
     {
       title: '责任人',
       key: 'owner',
-      render: (_: any, record: any) => {
+      render: (_: unknown, record: CIJob) => {
         const ownerKey = `${record.workflow_name}-${record.job_name}`
         const ownerInfo = ownerMap.get(ownerKey)
         if (!ownerInfo) return '-'

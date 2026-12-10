@@ -10,7 +10,8 @@ import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import CIBoard from './pages/CIBoard'
 import WorkflowDetail from './pages/WorkflowDetail'
-import WorkflowActions from './pages/WorkflowActions'
+import { WorkflowCreatePage } from './components/ActionFunctions'
+import { WorkflowCommands, WorkflowActionLogs } from './pages/WorkflowActions'
 import JobDetail from './pages/JobDetail'
 import JobRuns from './pages/JobRuns'
 import CIDailyReport from './pages/CIDailyReport'
@@ -50,6 +51,7 @@ import UserStats from './pages/UserStats'
 import TestObservabilityDashboard from './pages/TestObservabilityDashboard'
 import LogCenter from './pages/LogCenter'
 import ShareReport from './pages/ShareReport'
+import ShareContributorReport from './pages/ShareContributorReport'
 import ReleaseManagement from './components/release/ReleaseManagement'
 import BuildRunDetail from './pages/BuildRunDetail'
 import ImageBuild from './pages/ImageBuild'
@@ -59,6 +61,8 @@ import UpstreamTest from './pages/UpstreamTest'
 import UpstreamVersionDetail from './pages/upstream-test/VersionDetail'
 import UpstreamCiDetail from './pages/upstream-test/CiDetail'
 import UpstreamIssueDetail from './pages/upstream-test/IssueDetail'
+import UpstreamLandscape from './pages/upstream-test/Landscape'
+import UpstreamFeatureReview from './pages/upstream-test/FeatureReview'
 import { useCurrentUser } from './hooks/useCurrentUser'
 import { credentialsRejected, serviceUnavailable } from './services/api'
 import { appBasePath } from './utils/basePath'
@@ -217,6 +221,7 @@ function App() {
         <BrowserRouter basename={appBasePath}>
           <Routes>
             {/* 公开分享页面 */}
+            <Route path="/share/contributor/:token" element={<ShareContributorReport />} />
             <Route path="/share/:token" element={<ShareReport />} />
             {/* 登录页面 */}
             <Route path="/login" element={<Login />} />
@@ -231,7 +236,13 @@ function App() {
             }>
               <Route index element={<Dashboard />} />
               <Route path="ci" element={<CIBoard />} />
-              <Route path="workflow-actions" element={<WorkflowActions />} />
+              <Route path="workflow-actions">
+                <Route index element={<Navigate to="commands" replace />} />
+                <Route path="commands" element={<WorkflowCommands />} />
+                <Route path="commands/new" element={<WorkflowCreatePage />} />
+                <Route path="commands/:id/edit" element={<WorkflowCreatePage />} />
+                <Route path="logs" element={<WorkflowActionLogs />} />
+              </Route>
               <Route path="image-build" element={<ImageBuild />} />
               <Route path="image-build/collection/runs/:runId" element={<ImageBuildCollectionDetail />} />
               <Route path="image-build-monitor" element={<ImageBuildMonitor />} />
@@ -269,6 +280,8 @@ function App() {
               <Route path="upstream-test/version" element={<UpstreamVersionDetail />} />
               <Route path="upstream-test/ci" element={<UpstreamCiDetail />} />
               <Route path="upstream-test/issues" element={<UpstreamIssueDetail />} />
+              <Route path="upstream-test/landscape" element={<UpstreamLandscape />} />
+              <Route path="upstream-test/feature-review" element={<UpstreamFeatureReview />} />
               <Route path="resources" element={<ResourceDashboard />} />
               {/* 模型每日报告页面 */}
               <Route path="models/reports/:date" element={<ModelDailyReport />} />

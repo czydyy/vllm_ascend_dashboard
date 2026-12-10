@@ -34,7 +34,8 @@ async def test_batch_analysis_only_queues_unanalysed_jobs(monkeypatch):
 
     queued = await service.analyze_batch(days_back=7, db=db)
 
-    assert queued == [101]
+    assert queued["queued_job_ids"] == [101]
+    assert queued["queued"] == 1
     assert create_task.await_count == 1
     assert create_task.await_args.args[2] == {"job_id": 101, "triggered_by": "manual"}
     direct_analysis.assert_not_awaited()

@@ -34,6 +34,11 @@ export interface UpstreamTestsStat {
   available: boolean
   repo?: string
   ref?: string | null
+  // 统计时实际使用的 vLLM commit 与目录树（ref 解析一次后缓存复用）
+  version?: string | null
+  commit_sha?: string | null
+  tree_sha?: string | null
+  cache_hit?: boolean
   count?: number | null
   truncated?: boolean
   rule?: string
@@ -142,6 +147,71 @@ export interface IssueQuery {
   page_size?: number
 }
 
+export interface UpstreamLandscapeArea {
+  area: string
+  label: string
+  files: number
+  bytes: number
+  avg_bytes: number
+}
+
+export interface UpstreamSubArea {
+  name: string
+  files: number
+  bytes: number
+  avg_bytes: number
+}
+
+export interface LocalCaseStatusCounts {
+  total: number
+  passed: number
+  failed: number
+  skipped: number
+  unknown: number
+}
+
+export interface LocalCaseFileRow extends LocalCaseStatusCounts {
+  file: string
+  version: string
+  removed_excluded: number
+}
+
+export interface LocalCaseAreaRow extends LocalCaseStatusCounts {
+  area: string
+}
+
+export interface LocalCaseSummary {
+  totals: LocalCaseStatusCounts
+  files: LocalCaseFileRow[]
+  areas: LocalCaseAreaRow[]
+  // 未通过用例按「原因分类」聚合（已合并尾部为「其他」）
+  failure_reasons?: Array<{ reason: string; count: number }>
+  // 「是否已删除=是」被排除的条数
+  removed_excluded: number
+}
+
+export interface UpstreamLandscape {
+  available: boolean
+  cached?: boolean
+  message?: string
+  reason?: string
+  version?: string | null
+  commit_sha?: string | null
+  tree_sha?: string | null
+  source_repo?: string
+  generated_at?: string
+  truncated?: boolean
+  schema?: number
+  totals?: { files: number; bytes: number; avg_bytes: number; areas: number }
+  areas?: UpstreamLandscapeArea[]
+  // 重点目录（v1 / models）按二级子目录的拆解
+  sub_areas?: Record<string, UpstreamSubArea[]>
+  // local/ 下全部 CSV 的执行情况汇总（排除已删除用例）
+  local_tests?: LocalCaseSummary
+  // 上游 issue 概况（open / resolved / other）
+  issues_summary?: Record<string, number>
+}
+
 export async function getUpstreamOverview(): Promise<UpstreamOverview> {
   const { data } = await api.get<UpstreamOverview>('/upstream-test/overview')
   return data
@@ -159,6 +229,88 @@ export async function listUpstreamIssues(params: IssueQuery): Promise<Paged<Issu
 
 export async function syncUpstreamTest(): Promise<Record<string, unknown>> {
   const { data } = await api.post<Record<string, unknown>>('/upstream-test/sync')
+  return data
+}
+
+export async function getUpstreamLandscape(): Promise<UpstreamLandscape> {
+  const { data } = await api.get<UpstreamLandscape>('/upstream-test/landscape')
+  return data
+}
+
+export interface FeatureReviewStatus {
+  status: string | null
+  category: string | null
+  analysis: string | null
+  snippet: string | null
+}
+
+export interface FeatureReviewIssue {
+  number: number | null
+  title: string | null
+  state: string | null
+  url: string | null
+}
+
+export interface FeatureReviewCase {
+  path: string
+  involvement: string
+  weekly: FeatureReviewStatus | null
+  version: FeatureReviewStatus | null
+  issues: FeatureReviewIssue[]
+  // 该用例在 local CSV（上游测试情况）里的历史执行结果
+  local?: {
+    status?: string | null
+    category?: string | null
+    version?: string | null
+  } | null
+}
+
+export interface FeatureReviewProblem {
+  title: string
+  detail: string
+  severity: string
+}
+
+export interface FeatureReview {
+  available: boolean
+  reason?: string
+  feature?: string
+  version?: string | null
+  commit_sha?: string | null
+  provider?: string
+  model?: string
+  generated_at?: string
+  interpretation?: string
+  confidence?: string
+  summary?: string
+  conclusion?: string
+  matched_total?: number
+  // 模型识别出的相关用例总数（可能超过展示上限）
+  reported_total?: number
+  truncated?: boolean
+  // 相关用例在 local CSV 里的执行情况统计
+  local_summary?: {
+    total: number
+    recorded: number
+    passed: number
+    failed: number
+    skipped: number
+    unknown: number
+    missing: number
+  }
+  cases?: FeatureReviewCase[]
+  problems?: FeatureReviewProblem[]
+  gaps?: string[]
+  report_error?: string
+}
+
+export async function getHotFeatures(): Promise<{ features: string[] }> {
+  const { data } = await api.get<{ features: string[] }>('/upstream-test/feature-review/hot')
+  return data
+}
+
+export async function reviewFeature(feature: string): Promise<FeatureReview> {
+  const { data } = await api.post<FeatureReview>('/upstream-test/feature-review', { feature })
   return data
 }
 
