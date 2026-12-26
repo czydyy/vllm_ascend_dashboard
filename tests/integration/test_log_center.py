@@ -785,28 +785,46 @@ class TestDBLogHandler:
 
 
 @pytest_asyncio.fixture
-async def test_client(db_with_app_logs):
+async def test_client(db_with_app_logs, monkeypatch):
     """Create an async client using the same event loop as the DB session."""
-    from types import SimpleNamespace
-
-    from api.deps import get_current_active_admin_user, get_db
+    from api.deps import get_db
     from api.main import app
+    from iam.models import IAM_TABLES
+    from iam.sessions import begin_session
+    from infrastructure.persistence.models import ActionsModulePermission, TokenBlacklist, User
 
     async def override_get_db():
         yield db_with_app_logs
 
-    async def override_admin():
-        return SimpleNamespace(id=1, username="admin", role="admin", is_active=True)
-
-    app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_current_active_admin_user] = override_admin
+    await reset_tables(db_with_app_logs.bind, [
+        User.__table__, TokenBlacklist.__table__, ActionsModulePermission.__table__, *IAM_TABLES,
+    ])
+    user = User(username="log_reader", password_hash="x", role="super_admin", is_active=True)
+    db_with_app_logs.add(user)
+    await db_with_app_logs.flush()
+    pair = await begin_session(db_with_app_logs, user)
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        client.headers["Authorization"] = f"Bearer {pair['access_token']}"
         yield client
-    app.dependency_overrides.clear()
 
 
 class TestLogSourcesAPI:
+    @pytest.mark.asyncio
+    async def test_rejects_anonymous_and_business_admin(self, test_client, db_with_app_logs):
+        from iam.sessions import begin_session
+        from infrastructure.persistence.models import User
+
+        del test_client.headers["Authorization"]
+        assert (await test_client.get("/api/v1/logs/sources")).status_code == 401
+        user = User(username="ops", password_hash="x", role="admin", is_active=True)
+        db_with_app_logs.add(user)
+        await db_with_app_logs.flush()
+        pair = await begin_session(db_with_app_logs, user)
+        test_client.headers["Authorization"] = f"Bearer {pair['access_token']}"
+        assert (await test_client.get("/api/v1/logs/sources")).status_code == 403
+
     @pytest.mark.asyncio
     async def test_returns_200(self, test_client):
         response = await test_client.get("/api/v1/logs/sources")

@@ -19,7 +19,8 @@ from tests.mysql_test_db import create_test_engine, reset_tables  # noqa: E402
 
 from api.deps import get_db  # noqa: E402
 from api.main import app  # noqa: E402
-from infrastructure.core.security import create_access_token  # noqa: E402
+from iam.models import CustomRole, UserRole  # noqa: E402
+from iam.sessions import begin_session  # noqa: E402
 from infrastructure.persistence.models import (  # noqa: E402
     Base,
     CodeComplexityDetail,
@@ -98,27 +99,38 @@ async def test_db(test_engine):
         ]
         session.add_all(details)
 
-        # 创建测试用户
-        user = User(username="testuser", password_hash="x", role="user", email="test@example.com", is_active=True)
-        session.add(user)
         await session.commit()
         yield session
 
 
 @pytest_asyncio.fixture
-async def client(test_db, test_engine):
-    """Override get_db to use the test database."""
+async def client(test_db, monkeypatch):
+    """Exercise the actual session and a delegated read-only role."""
     async def override_get_db():
         yield test_db
 
-    app.dependency_overrides[get_db] = override_get_db
+    user = User(username="testuser", password_hash="x", role="user", is_active=True)
+    role = CustomRole(code="code_reader", name="Code reader", permissions=["code.read", "code.detail"])
+    test_db.add_all([user, role])
+    await test_db.flush()
+    test_db.add(UserRole(user_id=user.id, role_id=role.id))
+    pair = await begin_session(test_db, user)
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        # 生成 token
-        token = create_access_token({"sub": "testuser", "role": "user"})
-        c.headers.update({"Authorization": f"Bearer {token}"})
+        c.headers.update({"Authorization": f"Bearer {pair['access_token']}"})
         yield c
-    app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_detail_requires_session_and_grant(client, test_db):
+    from sqlalchemy import delete
+
+    await test_db.execute(delete(UserRole))
+    await test_db.commit()
+    assert (await client.get("/api/v1/code-metrics/files")).status_code == 403
+    del client.headers["Authorization"]
+    assert (await client.get("/api/v1/code-metrics/files")).status_code == 401
 
 
 @pytest.mark.asyncio
