@@ -1,9 +1,14 @@
 """SSH tunnel: localhost:3307 -> production MySQL. Run as background process or Docker."""
-import paramiko, socket, threading, time, os, sys
+import os
+import socket
+import threading
+import time
 
-JUMP = os.environ.get("JUMP_HOST", "ingress.example.invalid")
-PROD = os.environ.get("PROD_HOST", "dashboard.example.invalid")
-KEY = os.environ.get("SSH_KEY", os.path.expanduser("~/.ssh/id_rsa"))
+import paramiko
+
+JUMP = os.environ.get("JUMP_HOST", "").strip()
+PROD = os.environ.get("PROD_HOST", "").strip()
+KEY = os.environ.get("SSH_KEY")
 PASS = os.environ.get("PROD_PASS")
 MYSQL_IP = os.environ.get("MYSQL_IP", "172.27.0.4")
 
@@ -16,16 +21,18 @@ for f in forwards_str.split(","):
         FORWARDS.append((int(parts[0]), (parts[1], int(parts[2]))))
 
 def run():
-    if not PASS:
-        raise RuntimeError("PROD_PASS must be set; the tunnel never embeds production credentials")
+    if not all((JUMP, PROD, KEY, PASS)):
+        raise RuntimeError("Set JUMP_HOST, PROD_HOST, SSH_KEY and PROD_PASS in private configuration")
     while True:
         try:
             key = paramiko.RSAKey.from_private_key_file(KEY)
-            jump = paramiko.SSHClient(); jump.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            jump = paramiko.SSHClient()
+            jump.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             jump.connect(JUMP, username="root", pkey=key, timeout=30)
             jump.get_transport().set_keepalive(30)
             c = jump.get_transport().open_channel("direct-tcpip", (PROD, 22), ("", 0))
-            prod = paramiko.SSHClient(); prod.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            prod = paramiko.SSHClient()
+            prod.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             prod.connect(PROD, username="root", password=PASS, sock=c, timeout=30)
             prod.get_transport().set_keepalive(30)
 
@@ -37,7 +44,7 @@ def run():
                 srv.listen(5)
                 srv.settimeout(1)
                 servers.append((srv, remote_host, remote_port))
-                print(f"[tunnel] localhost:{local_port} -> {PROD}:{remote_port}", flush=True)
+                print(f"[tunnel] local port {local_port} -> remote port {remote_port}", flush=True)
 
             while True:
                 for srv, remote_host, remote_port in servers:
@@ -48,22 +55,27 @@ def run():
                             try:
                                 while True:
                                     data = src.recv(4096)
-                                    if not data: break
+                                    if not data:
+                                        break
                                     dst.sendall(data)
-                            except: pass
+                            except Exception:
+                                pass
                         t1 = threading.Thread(target=fwd, args=(client, chan), daemon=True)
                         t2 = threading.Thread(target=fwd, args=(chan, client), daemon=True)
-                        t1.start(); t2.start()
-                    except socket.timeout:
+                        t1.start()
+                        t2.start()
+                    except TimeoutError:
                         continue
                     except Exception as e:
                         if "Errno 9" not in str(e):
-                            print(f"[tunnel] error: {e}", flush=True)
+                            print(f"[tunnel] error: {type(e).__name__}", flush=True)
                 time.sleep(0.1)
             for srv, _, _ in servers:
-                srv.close(); prod.close(); jump.close()
+                srv.close()
+                prod.close()
+                jump.close()
         except Exception as e:
-            print(f"[tunnel] restart in 5s: {e}", flush=True)
+            print(f"[tunnel] restart in 5s: {type(e).__name__}", flush=True)
             time.sleep(5)
 
 if __name__ == "__main__":

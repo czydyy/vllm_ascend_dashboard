@@ -129,8 +129,9 @@ Windows 下最省事的启动方式是：
 它会启动本地前端、本地后端和本地数据库。前端访问 `http://localhost:3000`，后端 API 访问
 `http://localhost:8000`，API 文档访问 `http://localhost:8000/docs`，并自动写入本地演示数据。
 
-默认演示账号为 `admin/REDACTED_DEMO183`、`manager/REDACTED_DEMO184` 和 `user/REDACTED_DEMO185`。需要重跑演示数据时，
-执行：
+开发脚本在本地 `.env.local` 为新建的 `admin`、`manager`、`user` 账号分别生成
+`DEMO_ADMIN_PASSWORD`、`DEMO_MANAGER_PASSWORD`、`DEMO_USER_PASSWORD`。
+请勿提交或分享该文件。已有账号保留原密码。以下命令可以重新写入演示数据。
 
 ```powershell
 docker compose --env-file .env.local -f deploy/compose/dev/compose.yml exec -T backend python database/seed_local_demo.py

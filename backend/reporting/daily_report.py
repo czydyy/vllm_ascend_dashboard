@@ -499,7 +499,7 @@ class DailyReportService:
         env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=True)
         template = env.get_template("daily_report.html")
 
-        dashboard_url = settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else "http://localhost:3000"
+        dashboard_url = settings.report_base_url()
 
         return template.render(
             report_data=report_data,
@@ -521,7 +521,7 @@ class DailyReportService:
         env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=True)
         template = env.get_template("ai_report_email.html")
 
-        dashboard_url = settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else "http://localhost:3000"
+        dashboard_url = settings.report_base_url()
 
         return template.render(
             report_date=report_date,

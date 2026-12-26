@@ -9,7 +9,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: mysql+aiomysql://dashboard:REDACTED_MYSQLAPP@mysql-replica:3306/vllm_dashboard
+      DATABASE_URL: ${DATABASE_URL:-mysql+aiomysql://dashboard@mysql-replica:3306/vllm_dashboard}
       ENVIRONMENT: production
       DEBUG: "false"
       LITELLM_PROXY_URL: http://vllm-litellm-dev:4000

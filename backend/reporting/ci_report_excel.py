@@ -20,6 +20,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
+from infrastructure.core.config import settings
 from reporting.ci_daily_report_builder import format_conclusion_zh
 
 logger = logging.getLogger(__name__)
@@ -252,16 +253,8 @@ class CIDailyReportExcel:
         token = f.get("analysis_share_token")
         if not token:
             return ""
-        # 优先使用 settings.AI_REPORT_BASE_URL 之类的配置；
-        # 否则 fallback 到 settings.CORS_ORIGINS[0]（生产/开发前端 origin）
-        try:
-            from infrastructure.core.config import settings
-            base = getattr(settings, "AI_REPORT_BASE_URL", "") or (settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else "")
-        except Exception:
-            base = ""
-        if not base:
-            base = "http://ingress.example.invalid"
-        return f"{base.rstrip('/')}/share/{token}"
+        base = settings.report_base_url(getattr(settings, "AI_REPORT_BASE_URL", ""))
+        return f"{base}/share/{token}" if base else ""
 
     # ------------------------------------------------------------------
     # Sheet 1: 失败详情（核心）

@@ -349,7 +349,7 @@ class TestSendDailyReportJobSmtpDedup:
         try:
             import scheduler.service as sched_mod
             sched_mod.settings.REPORT_ENABLED = True
-            sched_mod.settings.DATABASE_URL = "mysql+aiomysql://dashboard:REDACTED_MYSQLAPP@localhost:3306/vllm_dashboard_test"
+            sched_mod.settings.DATABASE_URL = "mysql+aiomysql://dashboard@localhost:3306/vllm_dashboard_test"
 
             await scheduler._send_daily_report_job()
         finally:
@@ -380,7 +380,7 @@ class TestSendDailyReportJobSmtpDedup:
         try:
             import scheduler.service as sched_mod
             sched_mod.settings.REPORT_ENABLED = True
-            sched_mod.settings.DATABASE_URL = "mysql+aiomysql://dashboard:REDACTED_MYSQLAPP@localhost:3306/vllm_dashboard_test"
+            sched_mod.settings.DATABASE_URL = "mysql+aiomysql://dashboard@localhost:3306/vllm_dashboard_test"
 
             await scheduler._send_daily_report_job()
         finally:

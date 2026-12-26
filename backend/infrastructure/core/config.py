@@ -2,7 +2,9 @@
 核心配置模块
 """
 
-from pydantic import field_validator
+from ipaddress import ip_address
+
+from pydantic import AnyHttpUrl, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -71,7 +73,7 @@ class Settings(BaseSettings):
     DAILY_PIPELINE_SCHEDULER_URL: str = "http://daily-catalog:9001"
 
     # 数据库配置
-    DATABASE_URL: str = "mysql+aiomysql://dashboard:REDACTED_MYSQLAPP@localhost:3306/vllm_dashboard"
+    DATABASE_URL: str = "mysql+aiomysql://dashboard@localhost:3306/vllm_dashboard"
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 15
     DB_POOL_TIMEOUT: int = 60
@@ -135,7 +137,6 @@ class Settings(BaseSettings):
     # CORS 配置
     # 生产环境应明确指定允许的域名，不要使用 "*"
     CORS_ORIGINS: list[str] = [
-        "http://ingress.example.invalid",
         "http://localhost:3000",
         "http://localhost:3001",
         "http://localhost:5000",
@@ -269,6 +270,31 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         """是否为生产环境"""
         return self.ENVIRONMENT == "production"
+
+    def report_base_url(self, override: str = "") -> str:
+        """报表优先使用公开地址，兼容以前只配置 CORS 来源的部署。"""
+        for candidate in (override, self.DASHBOARD_PUBLIC_URL, *self.CORS_ORIGINS):
+            if not candidate or "*" in candidate:
+                continue
+            try:
+                url = AnyHttpUrl(candidate)
+            except ValidationError:
+                continue
+            if url.username or url.password or url.query or url.fragment:
+                continue
+            if self.is_production:
+                host = (url.host or "").strip("[]").rstrip(".")
+                if host == "localhost" or host.endswith(".localhost"):
+                    continue
+                try:
+                    address = ip_address(host)
+                except ValueError:
+                    pass  # 域名
+                else:
+                    if address.is_loopback or address.is_unspecified:
+                        continue
+            return str(url).rstrip("/")
+        return ""
 
 
 # 全局配置实例

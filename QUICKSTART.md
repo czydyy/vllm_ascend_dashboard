@@ -24,13 +24,10 @@ docker compose -f deploy/compose/dev/compose.yml down
 它会启动本地前端、本地后端和本地数据库，前端访问 `http://localhost:3000`，API 文档访问
 `http://localhost:8000/docs`，并自动写入一套本地演示数据。
 
-演示账号：
-
-```text
-admin / REDACTED_DEMO183
-manager / REDACTED_DEMO184
-user / REDACTED_DEMO185
-```
+首次运行开发脚本会在本地 `.env.local` 中为 `admin`、`manager` 和 `user` 分别生成
+`DEMO_ADMIN_PASSWORD`、`DEMO_MANAGER_PASSWORD` 和 `DEMO_USER_PASSWORD`。
+这些密码仅用于创建缺失的账号。已有账号沿用原密码，修改配置不会重置密码。
+请勿提交或分享该文件。直接运行 Python 初始化脚本时，通过私有环境变量提供密码，或按交互提示输入。
 
 如果需要手动重新写入演示数据：
 

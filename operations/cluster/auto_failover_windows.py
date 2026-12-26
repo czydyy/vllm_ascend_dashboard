@@ -3,14 +3,13 @@
 自动容灾监控 — 运行在 Windows 上。
 通过 SSH 隧道检测生产 MySQL，故障时自动提升本地副本并切换流量。
 """
-import paramiko
-import socket
-import time
 import logging
-import subprocess
-import sys
 import os
-import json
+import socket
+import subprocess
+import time
+
+import paramiko
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [FAILOVER] %(message)s")
 logger = logging.getLogger("failover")
@@ -21,17 +20,20 @@ FAILURE_THRESHOLD = 3  # 30s 连续失败触发
 PROMOTED = False
 
 # Production access (via jump box)
-JUMP = "ingress.example.invalid"
-PROD = "dashboard.example.invalid"
-KEY = os.path.expanduser("~/.ssh/id_rsa")
-PROD_PASS = "REDACTED_SSH"
+JUMP = os.environ.get("JUMP_HOST", "").strip()
+PROD = os.environ.get("PROD_HOST", "").strip()
+KEY = os.environ.get("SSH_KEY")
+PROD_PASS = os.environ.get("PROD_PASS")
+REPLICA_PASS = os.environ.get("FAILOVER_REPLICA_PASS")
+REPLICA_URL = os.environ.get("FAILOVER_DATABASE_URL", "")
 PROJECT_DIR = "/opt/vllm_ascend_dashboard"
 
 
 def check_primary() -> bool:
     """Test production MySQL via SSH tunnel."""
     try:
-        s = socket.socket(); s.settimeout(5)
+        s = socket.socket()
+        s.settimeout(5)
         s.connect(("127.0.0.1", 3307))
         s.close()
         return True
@@ -39,22 +41,29 @@ def check_primary() -> bool:
         return False
 
 
-def run_ssh(cmd: str) -> tuple[str, str]:
+def run_ssh(cmd: str, input_text: str) -> None:
     """Run command on production via jump box."""
     key = paramiko.RSAKey.from_private_key_file(KEY)
-    jump = paramiko.SSHClient(); jump.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    jump = paramiko.SSHClient()
+    jump.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     jump.connect(JUMP, username="root", pkey=key, timeout=30)
     jump.get_transport().set_keepalive(30)
     c = jump.get_transport().open_channel("direct-tcpip", (PROD, 22), ("", 0))
-    prod = paramiko.SSHClient(); prod.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    prod = paramiko.SSHClient()
+    prod.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     prod.connect(PROD, username="root", password=PROD_PASS, sock=c, timeout=30)
-    stdin, stdout, stderr = prod.exec_command(cmd, timeout=60)
-    stdout.channel.settimeout(60)
-    time.sleep(3)
-    out = stdout.read().decode()
-    err = stderr.read().decode()
-    prod.close(); jump.close()
-    return out, err
+    try:
+        stdin, stdout, _ = prod.exec_command(cmd, timeout=60)
+        stdout.channel.set_combine_stderr(True)
+        stdin.write(input_text)
+        stdin.flush()
+        stdin.channel.shutdown_write()
+        stdout.read()
+        if stdout.channel.recv_exit_status() != 0:
+            raise RuntimeError("Remote replica switch failed")
+    finally:
+        prod.close()
+        jump.close()
 
 
 def promote_local():
@@ -64,42 +73,42 @@ def promote_local():
         "STOP REPLICA; RESET REPLICA ALL",
         "SET GLOBAL read_only=OFF; SET GLOBAL super_read_only=OFF",
     ]
+    # Pass the secret through the environment, never as a CLI argument.
+    mysql = [
+        "docker", "exec", "-e", "MYSQL_PWD", "vllm-mysql-replica-node-a", "mysql", "-uroot",
+    ]
+    env = {**os.environ, "MYSQL_PWD": REPLICA_PASS}
     for cmd in cmds:
-        subprocess.run(["docker", "exec", "vllm-mysql-replica-node-a", "mysql", "-uroot", "-pREDACTED_REPLICA", "-e", cmd],
-                       capture_output=True, timeout=10)
+        subprocess.run([*mysql, "-e", cmd], env=env, capture_output=True, timeout=10, check=True)
 
-    # Verify writable
-    r = subprocess.run(["docker", "exec", "vllm-mysql-replica-node-a", "mysql", "-uroot", "-pREDACTED_REPLICA", "-N", "-e", "SELECT 1"],
-                       capture_output=True, text=True, timeout=10)
+    r = subprocess.run(
+        [*mysql, "-N", "-e", "SELECT 1"], env=env, capture_output=True, text=True, timeout=10,
+    )
     return r.stdout.strip() == "1"
 
 
 def switch_apps_to_replica():
     """Update production apps to point to Windows MySQL via SSH tunnel."""
-    # The tunnel maps 127.0.0.1:3307 → production MySQL (normally)
-    # After failover, apps should point to Windows replica directly
-    # For now, since Windows replica is behind NAT, apps continue via tunnel
-    # But the tunnel direction needs to be reversed:
-    # NEW: production apps → Windows replica (via existing tunnel)
-
-    # Actually, the replica IS on Windows. Apps on production need to reach it.
-    # Option 1: Start a reverse tunnel from production → Windows
-    # Option 2: Use the replica's data directly on Windows
-
-    # Simplest: update DATABASE_URL on production to use local replica
-    new_url = "mysql+aiomysql://dashboard:REDACTED_MYSQLAPP@127.0.0.1:3308/vllm_dashboard"
-
-    logger.info("Switching apps to replica: %s", new_url)
-    out, err = run_ssh(f"cd {PROJECT_DIR} && "
-                       f"sed -i 's|DATABASE_URL=.*|DATABASE_URL={new_url}|' .env.production && "
-                       f"docker compose --env-file .env.production "
-                       f"-f deploy/compose/production/compose.yml --profile full "
-                       f"up -d --force-recreate --no-build backend scheduler collector 2>&1")
-    logger.info("Switch result: %s", out[:200] if out else err[:200])
+    # Keep the connection string out of the remote command and captured logs.
+    logger.info("Switching apps to replica")
+    update = f"s|^DATABASE_URL=.*|DATABASE_URL={REPLICA_URL}|\n"
+    run_ssh(
+        f"cd {PROJECT_DIR} && sed -i -f - .env.production && "
+        "docker compose --env-file .env.production "
+        "-f deploy/compose/production/compose.yml --profile full "
+        "up -d --force-recreate --no-build backend scheduler collector 2>&1",
+        update,
+    )
 
 
 def main():
     global PROMOTED
+    if not all((JUMP, PROD, KEY, PROD_PASS, REPLICA_PASS, REPLICA_URL)):
+        raise RuntimeError("Missing private SSH or replica configuration; failover monitor disabled")
+    if not REPLICA_URL.startswith("mysql+aiomysql://") or any(
+        c.isspace() or c in "|&\\$#'\"" for c in REPLICA_URL
+    ):
+        raise ValueError("Use a single-line FAILOVER_DATABASE_URL with URL-encoded credentials")
     failures = 0
 
     logger.info("Failover monitor started (primary=127.0.0.1:3307)")

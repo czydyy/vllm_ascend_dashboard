@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import os
 import sys
+import warnings
 from datetime import datetime
 from pathlib import Path
 
@@ -172,6 +174,29 @@ async def run_upgrades() -> None:
         await mark_version_applied("current", "Current MySQL schema bootstrap")
 
 
+DEMO_ACCOUNTS = (("admin", "super_admin"), ("manager", "admin"), ("user", "user"))
+
+
+def new_demo_user(username: str, role: str, **timestamps: datetime) -> User:
+    """Resolve credentials only for missing local accounts."""
+    variable = f"DEMO_{username.upper()}_PASSWORD"
+    password = os.environ.get(variable)
+    if not password and sys.stdin.isatty():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass(f"Set a local password for {username}: ")
+    if not password or not password.strip():
+        raise RuntimeError(f"Set {variable} privately before creating the local {username} account")
+    return User(
+        username=username,
+        email=f"{username}@vllm-ascend.local",
+        password_hash=hash_password(password),
+        role=role,
+        is_active=True,
+        **timestamps,
+    )
+
+
 async def create_default_users() -> None:
     """Create development-only seed users when explicitly requested."""
     async with SessionLocal() as db:
@@ -179,13 +204,9 @@ async def create_default_users() -> None:
         if existing:
             logger.info("Users already exist; skipping development seed users")
             return
-        db.add_all([
-            User(username="admin", email="admin@vllm-ascend.local", password_hash=hash_password("REDACTED_DEMO183"), role="super_admin", is_active=True),
-            User(username="manager", email="manager@vllm-ascend.local", password_hash=hash_password("REDACTED_DEMO184"), role="admin", is_active=True),
-            User(username="user", email="user@vllm-ascend.local", password_hash=hash_password("REDACTED_DEMO185"), role="user", is_active=True),
-        ])
+        db.add_all([new_demo_user(name, role) for name, role in DEMO_ACCOUNTS])
         await db.commit()
-        logger.warning("Development seed users created; change their passwords immediately")
+        logger.info("Development seed users created")
 
 
 async def main() -> None:

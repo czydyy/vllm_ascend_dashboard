@@ -23,9 +23,8 @@ cat <<'EOF'
 
 Development initialization completed.
 Start the stack with the platform-specific compose helper.
-The local demo accounts are:
-  admin/REDACTED_DEMO183
-  manager/REDACTED_DEMO184
-  user/REDACTED_DEMO185
-Change these passwords before sharing the development environment.
+Local demo accounts use the passwords supplied at creation.
+For unattended initialization, set DEMO_ADMIN_PASSWORD,
+DEMO_MANAGER_PASSWORD and DEMO_USER_PASSWORD in the private environment.
+Existing passwords are unchanged.
 EOF

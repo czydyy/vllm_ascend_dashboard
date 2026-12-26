@@ -32,21 +32,19 @@
 - 轮换主密钥前先保存旧密钥，使用旧密钥解密已有 Token，再用新密钥重新加密保存。丢失主密钥后只能在授权页面重新录入 GitHub Token。
 - 部署后应在“Actions 权限”页面检查专用 Token 的 configured 状态并执行连接测试，同时确认 Scheduler 已注册启用的 Cron 任务。
 
-### SSH 密钥
+### 生产访问
 
-| 位置 | 类型 | 用途 |
-|------|------|------|
-| `~/.ssh/id_rsa` (Windows) | RSA 私钥 | 跳板机免密登录 |
-| `~/.ssh/id_rsa` (跳板机) | RSA 私钥 | 生产服务器免密登录（未配置） |
-| `/root/.ssh/authorized_keys` (生产) | 公钥 | 允许跳板机和 Windows 登录 |
+主机清单、跳板路由、账号和认证信息由仓库外的受管配置提供。通过跳板使用已授权的独立密钥登录生产节点。不要在文档、脚本、示例或日志中保存实际地址、密码或密钥路径。
 
-### 其他
+已提交过的凭据应按泄露处理，及时撤销或轮换，检查访问日志。删除当前版本中的明文无法清除历史副本。
 
-| 项目 | 位置 |
-|------|------|
-| 生产密码 | REDACTED_SSH（SSH 备用） |
-| 跳板机 | ingress.example.invalid，密钥登录 |
-| 看板域名 | http://ingress.example.invalid |
+旧版隧道和容灾工具的参数仅由运行环境提供。这些工具不属于标准部署流程。
+
+| 工具 | 必需的私有配置 |
+|---|---|
+| `operations/development/tunnel-production.py` | `JUMP_HOST`、`PROD_HOST`、`SSH_KEY`、`PROD_PASS` |
+| `operations/cluster/auto_failover.py` | `FAILOVER_REPLICA_PASS` |
+| `operations/cluster/auto_failover_windows.py` | 上述两组配置以及 `FAILOVER_DATABASE_URL`，连接串中的凭据需进行 URL 编码 |
 
 ## 分发规则
 

@@ -31,9 +31,8 @@ application_root = repository_root / "backend"
 sys.path.insert(0, str(application_root))
 sys.path.insert(0, str(repository_root))
 
-from database.bootstrap import create_tables_with_latest_schema
+from database.bootstrap import DEMO_ACCOUNTS, create_tables_with_latest_schema, new_demo_user
 from infrastructure.core.config import settings
-from infrastructure.core.security import hash_password
 from infrastructure.db.base import SessionLocal, engine
 from infrastructure.persistence.models import (
     AlertCondition,
@@ -356,24 +355,11 @@ async def upsert(
 
 async def seed_users(db: Any, now: datetime) -> dict[str, User]:
     users: dict[str, User] = {}
-    specs = [
-        ("admin", "admin@vllm-ascend.local", "super_admin", "REDACTED_DEMO183"),
-        ("manager", "manager@vllm-ascend.local", "admin", "REDACTED_DEMO184"),
-        ("user", "user@vllm-ascend.local", "user", "REDACTED_DEMO185"),
-    ]
-    for username, email, role, password in specs:
+    for username, role in DEMO_ACCOUNTS:
         result = await db.execute(select(User).where(User.username == username))
         user = result.scalar_one_or_none()
         if user is None:
-            user = User(
-                username=username,
-                email=email,
-                password_hash=hash_password(password),
-                role=role,
-                is_active=True,
-                created_at=now,
-                updated_at=now,
-            )
+            user = new_demo_user(username, role, created_at=now, updated_at=now)
             db.add(user)
             await db.flush()
         users[username] = user
@@ -1760,7 +1746,6 @@ async def seed_database(skip_files: bool) -> None:
         await seed_file_artifacts(now)
 
     logger.info("Local demo data is ready.")
-    logger.info("Login accounts: admin/REDACTED_DEMO183, manager/REDACTED_DEMO184, user/REDACTED_DEMO185")
     logger.info("File artifacts: %s", Path(settings.DATA_DIR).resolve())
 
 

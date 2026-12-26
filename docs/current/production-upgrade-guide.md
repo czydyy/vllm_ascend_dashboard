@@ -21,9 +21,14 @@
 
 ## 2. 标准部署流程
 
-### 唯一正确的部署方式
+### 标准部署命令
+
+先按第 7 节核对目标。在生产项目根目录依次执行，任何一步失败都要停止。预演后核对目标版本、迁移计划和服务范围，再执行最后一条命令。
 
 ```bash
+bash operations/production/backup.sh
+bash operations/production/backup.sh --check-latest --core
+bash operations/production/deploy.sh --dry-run
 bash operations/production/deploy.sh
 ```
 
@@ -162,29 +167,22 @@ DASHBOARD_CONFIRM_RECOVER_FAILED_MIGRATION=YES \
 □ 所有部署模式：已验证核心快照或全量快照在有效期内
 □ 备份完整性校验通过
 □ 备份中用户数 > 0
-□ 后端服务状态为 active (running)
+□ Docker Compose 中的后端和相关服务健康
 □ 部署后用户数 >= 部署前用户数
-□ API 健康检查通过（curl /api/v1/health）
+□ 在后端容器内检查 /health 和 /readyz，确认数据库连接正常
 □ admin 账号可正常登录
 □ 所有用户账号完好（打印用户列表确认）
-□ Nginx 正常响应（curl http://ingress.example.invalid/）
+□ 通过配置的看板入口访问登录页并确认静态资源正常加载
 □ 前端页面可正常访问
 ```
 
 ---
 
-## 7. 服务器信息
+## 7. 核对生产目标
 
-| 项目 | 值 |
-|------|-----|
-| 目标服务器 | ingress.example.invalid（阿里云 ECS） |
-| SSH 登录 | `ssh -i ~/.ssh/id_rsa root@ingress.example.invalid`（直连，无需跳板机） |
-| 项目路径 | `/root/vllm_ascend_dashboard/` |
-| 后端服务 | `systemctl status dashboard-backend` |
-| Nginx 配置 | `/etc/nginx/sites-available/dashboard` |
-| 数据库路径 | `MySQL 数据由 Docker `mysql_data` volume 管理，不直接操作宿主机文件` |
-| 环境配置 | `/root/vllm_ascend_dashboard/.env` |
-| 备份目录 | `/root/vllm_ascend_dashboard/backups/` |
+1. 使用仓库外的受管 SSH 配置，经跳板访问生产计算节点。跳板机仅转发流量，不在其上执行部署命令。
+2. 核对目标节点、项目根目录、Compose 项目和外部数据卷。实际地址、账号和密钥由运维人员维护，不写入本仓库。
+3. 按 [运行配置说明](../../operations/README.md) 检查外置配置与镜像引用。使用受控配置中的 `DASHBOARD_PUBLIC_URL` 生成对外链接，按需显式设置 `CORS_ORIGINS`。不要在示例或日志中填入生产值。
 
 ---
 

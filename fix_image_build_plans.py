@@ -2,14 +2,12 @@
 
 对应模型变更 ImageBuildPlan.__table_args__ = (UniqueConstraint("pr_number","repo_name", name="uq_build_plan_pr_repo"),)
 
-用法（dev，连 3308）：
+仅供开发环境使用。先从私有开发配置导入 MYSQL_PASSWORD，再执行：
     python fix_image_build_plans.py
 """
-import pymysql
+import os
 
-CONN = dict(host="127.0.0.1", port=3308, user="dashboard",
-            password="REDACTED_FIXSCRIPT",
-            database="vllm_dashboard", connect_timeout=10)
+import pymysql
 
 CANON = "vllm-project/vllm-ascend"
 
@@ -23,7 +21,20 @@ def uq_exists(cur):
 
 
 def main():
-    conn = pymysql.connect(**CONN, autocommit=False)
+    if os.getenv("ENVIRONMENT", "").lower() == "production":
+        raise SystemExit("仅支持本地开发环境")
+    password = os.getenv("MYSQL_PASSWORD")
+    if not password:
+        raise SystemExit("请先从私有开发配置导入 MYSQL_PASSWORD")
+    conn = pymysql.connect(
+        host="127.0.0.1",
+        port=int(os.getenv("DEV_MYSQL_PORT", "3308")),
+        user=os.getenv("MYSQL_USER", "dashboard"),
+        password=password,
+        database=os.getenv("MYSQL_DATABASE", "vllm_dashboard"),
+        connect_timeout=10,
+        autocommit=False,
+    )
     cur = conn.cursor()
 
     print("== 修复前 ==")

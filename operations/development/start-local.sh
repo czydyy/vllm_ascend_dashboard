@@ -157,7 +157,7 @@ init_backend() {
     log_info "初始化数据库..."
     uv run python ../database/bootstrap.py || {
         log_warning "数据库初始化失败，可能已经初始化过了"
-        log_warning "如果需要重新初始化，请先删除数据库文件"
+        log_warning "请检查数据库连接和初始化日志，不要删除已有数据"
     }
 
     cd "$PROJECT_ROOT"
@@ -333,9 +333,8 @@ show_usage() {
     echo "    后端 API: http://localhost:8000"
     echo "    API 文档：http://localhost:8000/docs"
     echo ""
-    echo "  默认账号:"
-    echo "    用户名：admin"
-    echo "    密码：REDACTED_DEMO183"
+    echo "  新建演示账号使用初始化时输入或通过 DEMO_*_PASSWORD 提供的密码。"
+    echo "  已有账号仍使用原密码。"
     echo ""
     echo "  停止服务:"
     if [ "$USE_DOCKER" = true ]; then

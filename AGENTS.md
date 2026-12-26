@@ -13,55 +13,24 @@
 4. **禁止直接修改数据库表结构**（必须通过迁移脚本）
 5. **禁止在未验证备份的情况下继续部署**
 
+### 生产访问
+
+- 仅在用户授权的范围内操作。通过本机受管的 SSH 配置经跳板访问生产计算节点，先核对目标环境、项目根目录和 Compose 项目。跳板机只负责转发。
+- 连接信息从仓库外的私有配置获取。不要将真实主机地址、登录命令、密钥路径、密码或令牌写入仓库、日志或回复。缺少目标配置时先确认，不从历史文档猜测。
+- 使用 [生产升级指南](docs/current/production-upgrade-guide.md) 和项目脚本。不要自行拉取代码后重启服务。
+
 ### 部署前必须执行的步骤
 
-```
-1. 备份数据库     → bash operations/production/backup.sh
-2. 验证备份       → 检查完整性校验通过 + 用户数 > 0
-3. 记录当前状态   → 用户数、表数、Git commit
-```
+1. 在生产项目根目录运行 `bash operations/production/backup.sh`。部署脚本只检查已有备份。
+2. 运行 `bash operations/production/backup.sh --check-latest --core`，确认隔离恢复成功、SHA-256 校验通过、用户数和表数均大于零。整库恢复需要单独创建并验证全量备份。
+3. 记录当前用户数、表数、Git 提交和运行镜像。运行 `bash operations/production/deploy.sh --dry-run`，核对目标版本、迁移和服务范围。
 
-### 部署后必须执行的步骤
+### 部署与验收
 
-```
-1. 验证服务状态   → systemctl is-active dashboard-backend
-2. 验证用户数     → 部署后用户数 >= 部署前用户数（减少则自动回滚）
-3. 验证 API 健康  → curl http://127.0.0.1:8000/api/v1/health
-4. 验证登录功能   → 测试 admin 账号可正常登录
-5. 确认用户列表   → 打印所有用户，人工确认无丢失
-```
-
-### 正确的部署方式
-
-```bash
-# ✅ 正确：使用部署脚本（自动备份+验证+回滚）
-bash operations/production/deploy.sh
-
-# ❌ 错误：直接拉代码重启（无备份无验证）
-git pull && systemctl restart dashboard-backend
-
-# ❌ 错误：直接运行 database/bootstrap.py（会重置用户）
-python database/bootstrap.py
-```
-
-## 数据库操作规范
-
-- **备份命令**: `bash operations/production/backup.sh`
-- **迁移命令**: `bash operations/production/migrate.sh`（唯一生产迁移入口，不碰用户）
-- **回滚命令**: `bash operations/production/deploy.sh --rollback`
-- **定时备份**: cron 每小时自动执行 `operations/production/backup.sh --silent`
-- **备份保留**: 30 天，超出自动清理
-- **备份位置**: `/root/vllm_ascend_dashboard/backups/`
-
-## 服务器信息
-
-- **目标服务器**: ingress.example.invalid（阿里云 ECS）
-- **SSH 登录**: `ssh -i ~/.ssh/id_rsa root@ingress.example.invalid`（直连，无需跳板机）
-- **项目路径**: `/root/vllm_ascend_dashboard/`
-- **后端服务**: `systemctl status dashboard-backend`
-- **Nginx 配置**: `/etc/nginx/sites-available/dashboard`
-- **数据库路径**: MySQL 数据由 Docker `mysql_data` volume 管理，不直接操作宿主机文件
-- **环境配置**: `/root/vllm_ascend_dashboard/.env`
+- 只通过 `bash operations/production/deploy.sh` 发布。生产迁移的唯一入口是 `bash operations/production/migrate.sh`，由部署脚本按需调用。
+- 检查 Docker Compose 服务状态、前端页面、后端容器内的 `/health` 和 `/readyz`，确认管理员登录成功。
+- 在受控终端核对脚本打印的完整用户列表。与部署前逐项对照，确认用户数、表数均未减少。不要把用户名单复制到公开输出。
+- 用户数减少时立即停止发布并按升级指南处理。仅兼容的快速发布支持应用自动回退或 `bash operations/production/deploy.sh --rollback`。该命令不会恢复数据库。未经明确授权不得覆盖生产数据。
 
 ## 开发环境命令
 

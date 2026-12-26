@@ -2,12 +2,8 @@
 """
 贡献者同步接口 500 错误诊断脚本
 
-使用方法:
-1. 在 production 服务器上运行:
+通过受管访问配置进入目标环境，在项目根目录运行：
    python diagnostics/contributor_sync_diagnostic.py
-
-2. 或远程执行:
-   ssh root@ingress.example.invalid "cd /root/vllm_ascend_dashboard && python diagnostics/contributor_sync_diagnostic.py"
 """
 import asyncio
 import json

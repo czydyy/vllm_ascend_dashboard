@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
@@ -33,6 +34,14 @@ fi
 if [[ "${1:-}" == "--down" ]]; then
   docker "${args[@]}" down
 else
+  for account in ADMIN MANAGER USER; do
+    variable="DEMO_${account}_PASSWORD"
+    if ! grep -Eq "^[[:space:]]*(export[[:space:]]+)?${variable}[[:space:]]*=" .env.local; then
+      password="$(openssl rand -hex 24)"
+      printf '\n%s=%s\n' "$variable" "$password" >> .env.local
+      unset password
+    fi
+  done
   docker "${args[@]}" up --build -d
   seeded=false
   for attempt in $(seq 1 12); do
@@ -48,5 +57,5 @@ else
   fi
   echo "Dashboard: http://localhost:3000"
   echo "API docs:  http://localhost:8000/docs"
-  echo "Demo login: admin / REDACTED_DEMO183"
+  echo "For newly seeded accounts, see DEMO_*_PASSWORD in .env.local. Existing passwords are unchanged."
 fi

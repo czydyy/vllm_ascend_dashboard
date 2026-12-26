@@ -57,6 +57,20 @@ if ($Down) {
         throw "Local development services failed to stop."
     }
 } else {
+    $random = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        foreach ($account in @("ADMIN", "MANAGER", "USER")) {
+            $variable = "DEMO_" + $account + "_PASSWORD"
+            if (-not (Select-String -Path .env.local -Pattern "^\s*(export\s+)?$variable\s*=" -Quiet)) {
+                $bytes = [byte[]]::new(24)
+                $random.GetBytes($bytes)
+                $value = [Convert]::ToBase64String($bytes)
+                Add-Content -LiteralPath .env.local -Value ("`n" + $variable + "=" + $value) -Encoding utf8
+            }
+        }
+    } finally {
+        $random.Dispose()
+    }
     & docker @composeArgs up --build -d
     if ($LASTEXITCODE -ne 0) {
         throw "Local development services failed to start."
@@ -97,5 +111,5 @@ if ($Down) {
 
     Write-Host "Dashboard: http://localhost:3000" -ForegroundColor Green
     Write-Host "API docs:  http://localhost:$backendPort/docs" -ForegroundColor Green
-    Write-Host "Demo login: admin / REDACTED_DEMO183" -ForegroundColor Yellow
+    Write-Host "For newly seeded accounts, see DEMO_*_PASSWORD in .env.local. Existing passwords are unchanged." -ForegroundColor Yellow
 }

@@ -219,7 +219,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helv
 {% endif %}
 
 <div class="footer">
+  {% if dashboard_url %}
   <p>查看完整看板 → <a href="{{ dashboard_url }}">{{ dashboard_url }}</a></p>
+  {% endif %}
   <p>vLLM Ascend Dashboard · 自动生成报告</p>
 </div>
 </div>

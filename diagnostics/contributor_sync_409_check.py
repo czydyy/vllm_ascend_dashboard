@@ -7,7 +7,7 @@
 - 真在跑：started_at 很近 且 有关联的 running 后台任务
 - 僵尸：started_at 缺失、或运行异常久(>3h)、或无关联后台任务（常见于服务重启/任务被杀）
 
-用法（生产服务器 /root/vllm_ascend_dashboard）：
+用法（目标环境的项目根目录）：
   1. 只诊断（默认，不改库）:
        uv run python diagnostics/contributor_sync_409_check.py
   2. 诊断 + 自动清理僵尸（先备份！）:

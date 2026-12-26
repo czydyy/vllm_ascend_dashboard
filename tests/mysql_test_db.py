@@ -11,7 +11,7 @@ from sqlalchemy.schema import Table, sort_tables
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
-    "mysql+aiomysql://dashboard:REDACTED_MYSQLAPP@127.0.0.1:3308/vllm_dashboard_test",
+    "mysql+aiomysql://dashboard@127.0.0.1:3308/vllm_dashboard_test",
 )
 
 
