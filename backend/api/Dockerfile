@@ -40,6 +40,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 FROM ${BACKEND_BASE} AS production
 WORKDIR /app
 COPY backend/api/ ./api/
+COPY backend/iam/ ./iam/
 COPY backend/daily_pipeline/ ./daily_pipeline/
 COPY backend/scheduler/ ./scheduler/
 COPY backend/collector/ ./collector/

@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useState, useCallback, useEffect } from 'react'
 import {
   Empty,
@@ -64,6 +65,10 @@ function formatSuccessRate(rate: number | null | undefined) {
 }
 
 function IssueDiagnosis() {
+  const can = usePermissions()
+  const canRun = can('diagnosis.run')
+  const canSave = can('diagnosis.save')
+  const canReadJobs = canRun && can('diagnosis.jobs')
   const {
     dataSourceType,
     prNumber,
@@ -101,11 +106,11 @@ function IssueDiagnosis() {
     handleLike,
     clearError,
     clearFailedFollowUp,
-  } = useIssueDiagnosis()
+  } = useIssueDiagnosis({ canRun, canSave, canReadJobs })
 
   const hasDiagnosisOutput = Boolean(streamContent || conversation.some(item => item.content.trim()))
 
-  const [activeTab, setActiveTab] = useState('diagnosis')
+  const [activeTab, setActiveTab] = useState(canRun ? 'diagnosis' : 'history')
   const [historyList, setHistoryList] = useState<DiagnosisHistoryItem[]>([])
   const [historyTotal, setHistoryTotal] = useState(0)
   const [historyPage, setHistoryPage] = useState(1)
@@ -240,13 +245,13 @@ function IssueDiagnosis() {
       width: 100,
       render: (_: unknown, record: DiagnosisHistoryItem) => (
         <Space>
-          <Button
+          {canSave && (<Button
             type="text"
             size="small"
             aria-label={record.is_liked ? '取消点赞' : '点赞'}
             icon={<HeartOutlined style={{ color: record.is_liked ? 'var(--status-danger)' : undefined }} />}
             onClick={() => handleToggleLike(record.id)}
-          />
+          />)}
           <span style={{ fontVariantNumeric: 'tabular-nums' }}>{record.like_count}</span>
         </Space>
       ),
@@ -282,6 +287,7 @@ function IssueDiagnosis() {
         items={[
           {
             key: 'diagnosis',
+            disabled: !canRun,
             label: '问题诊断',
             children: (
               <div className="ws-master-detail ws-master-detail--wide diagnosis-workbench">
@@ -303,7 +309,7 @@ function IssueDiagnosis() {
                             onChange={handleDataSourceTypeChange}
                             options={[
                               { label: 'PR 流水线诊断', value: 'pr_pipeline' },
-                              { label: 'Nightly Job 失败诊断', value: 'ci_job' },
+                              { label: 'Nightly Job 失败诊断', value: 'ci_job', disabled: !canReadJobs },
                               { label: '手动输入', value: 'manual' },
                             ]}
                           />
@@ -479,7 +485,7 @@ function IssueDiagnosis() {
                           >
                             停止生成
                           </Button>
-                        ) : historyId && hasDiagnosisOutput ? (
+                        ) : canSave && historyId && hasDiagnosisOutput ? (
                           <Button
                             type={isLiked ? 'primary' : 'default'}
                             icon={<HeartOutlined />}

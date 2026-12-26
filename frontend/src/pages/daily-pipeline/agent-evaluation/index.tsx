@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useEffect, useState, type Key } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Button, DatePicker, Empty, Input, Modal, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd'
@@ -19,6 +20,14 @@ import EvaluationDrawer from './EvaluationDrawer'
 import { useInlineEvaluation } from './useInlineEvaluation'
 import '../collection/Collection.css'
 
+function ProgressLink({ failureId }: { failureId: EvaluatedCase['failureId'] }) {
+  const can = usePermissions()
+  return can('daily.issue.read') ? (
+    <Link className="daily-collection-history-link" target="_blank" rel="noreferrer"
+      to={`/daily-pipeline/issue-tracking/cases/${failureId}/progress`}>查看流程</Link>
+  ) : <>—</>
+}
+
 function commonColumns<T extends EvaluatedCase>(
   widths: { time: string; name: string; job: string },
 ): ProColumns<T>[] {
@@ -32,8 +41,7 @@ function commonColumns<T extends EvaluatedCase>(
       <div className="daily-evaluation-meta">{[row.hardware, row.vllmVersion].filter(Boolean).join(' · ')}</div>
     </div> },
     { title: 'Job', key: 'job', width: widths.job, render: (_, row) =>
-      <Link className="daily-collection-history-link" target="_blank" rel="noreferrer"
-        to={`/daily-pipeline/issue-tracking/cases/${row.failureId}/progress`}>查看流程</Link> },
+      <ProgressLink failureId={row.failureId} /> },
   ]
 }
 
@@ -70,6 +78,8 @@ const interceptions: ProColumns<InterceptionRow>[] = [
 ]
 
 function Results({ isAnalysis }: { isAnalysis: boolean }) {
+  const can = usePermissions()
+  const canDelete = can('daily.evaluation.delete')
   const [activeId, setActiveId] = useState<string>()
   const evaluation = useInlineEvaluation()
   const section = isAnalysis ? 'analyses' : 'interceptions'
@@ -137,13 +147,13 @@ function Results({ isAnalysis }: { isAnalysis: boolean }) {
   }
   const table = {
     tableAlertRender: false as const,
-    rowSelection: evaluation.editable ? {
+    rowSelection: canDelete ? {
       columnWidth: 48, selectedRowKeys: selected,
       onChange: (keys: Key[]) => setSelected(keys.map(String)),
     } : undefined,
     className: 'daily-cases-pro-table', tableClassName: 'daily-cases-table daily-collection-table',
     size: 'small' as const, rowKey: 'id', tableLayout: 'fixed' as const,
-    headerTitle: evaluation.editable && <Space className="daily-cases-actions" size={8}>
+    headerTitle: canDelete && <Space className="daily-cases-actions" size={8}>
       <Button color="danger" variant="outlined" icon={<DeleteOutlined />} onClick={confirmDelete}
         disabled={!selected.length || busy || Object.keys(evaluation.drafts).length > 0}
         loading={deletion.isPending}>删除</Button>

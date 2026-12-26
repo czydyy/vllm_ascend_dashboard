@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import dayjs from 'dayjs'
 import { useNavigate } from 'react-router-dom'
@@ -335,6 +336,7 @@ function renderAnalysisCell(
   analysis: RunAnalysis | null | undefined,
   onOpenAnalysis: (target: AnalysisTarget) => void,
   onStartAnalysis: (vars: AnalysisTarget & { force?: boolean }) => void,
+  canAnalyze: boolean,
 ) {
   if (!FAILED_RUN_STATUSES.has(status || '')) {
     return <Text type="secondary">-</Text>
@@ -366,6 +368,7 @@ function renderAnalysisCell(
       </Button>
     )
   }
+  if (!canAnalyze) return <Text type="secondary">{analysis?.status === 'failed' ? '分析失败' : '—'}</Text>
   if (analysis?.status === 'failed') {
     return (
       <Tooltip title={analysis.error || '分析失败，可重试'}>
@@ -410,6 +413,8 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
   onStartAnalysis: (vars: AnalysisTarget & { force?: boolean }) => void
   onRefreshParent: () => void
 }) {
+  const can = usePermissions()
+  const canAnalyze = can('image.monitor.analyze')
   const queryClient = useQueryClient()
   const [runBranch, setRunBranch] = useState<string | undefined>()
   const [runPage, setRunPage] = useState(1)
@@ -538,7 +543,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
                 r.status,
                 r.analysis,
                 onOpenAnalysis,
-                onStartAnalysis,
+                onStartAnalysis, canAnalyze,
               )
             : '-',
       },
@@ -625,7 +630,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
         ),
       },
     ],
-    [onOpenAnalysis, onOpenAttempts, onStartAnalysis, targetId],
+    [canAnalyze, onOpenAnalysis, onOpenAttempts, onStartAnalysis, targetId],
   )
 
   const handleRunRow = useCallback(
@@ -654,6 +659,7 @@ const TargetRunsDrawer = memo(function TargetRunsDrawer({
         <Button
           size="small"
           icon={<SyncOutlined />}
+          disabled={!can('image.monitor.refresh')}
           loading={refreshRunsMutation.isPending}
           onClick={() => refreshRunsMutation.mutate()}
         >
@@ -1023,6 +1029,7 @@ const RunAnalysisModal = memo(function RunAnalysisModal({
   isStarting: boolean
   onRetry: (target: AnalysisTarget & { force?: boolean }) => void
 }) {
+  const canAnalyze = usePermissions()('image.monitor.analyze')
   const analysisQuery = useQuery({
     queryKey: [
       'image-build-monitor-run-analysis',
@@ -1089,7 +1096,7 @@ const RunAnalysisModal = memo(function RunAnalysisModal({
             type="primary"
             icon={<ReloadOutlined />}
             style={{ marginTop: 12 }}
-            loading={isStarting}
+            disabled={!canAnalyze} loading={isStarting}
             onClick={() => analysisTarget && onRetry({ ...analysisTarget, force: true })}
           >
             重新分析
@@ -1192,7 +1199,7 @@ const RunAnalysisModal = memo(function RunAnalysisModal({
             </Text>
             <Button
               icon={<ReloadOutlined />}
-              loading={isStarting}
+              disabled={!canAnalyze} loading={isStarting}
               onClick={() => analysisTarget && onRetry({ ...analysisTarget, force: true })}
             >
               重新分析
@@ -1217,6 +1224,7 @@ const RunAttemptsModal = memo(function RunAttemptsModal({
   onOpenAnalysis: (target: AnalysisTarget) => void
   onStartAnalysis: (vars: AnalysisTarget & { force?: boolean }) => void
 }) {
+  const canAnalyze = usePermissions()('image.monitor.analyze')
   const attemptsQuery = useQuery({
     queryKey: ['image-build-monitor-run-attempts', targetId, attemptRun?.github_run_id],
     queryFn: () => getRunAttempts(targetId!, attemptRun!.github_run_id),
@@ -1291,7 +1299,7 @@ const RunAttemptsModal = memo(function RunAttemptsModal({
                 r.conclusion,
                 r.analysis,
                 onOpenAnalysis,
-                onStartAnalysis,
+                onStartAnalysis, canAnalyze,
               )
             : '-',
       },
@@ -1309,7 +1317,7 @@ const RunAttemptsModal = memo(function RunAttemptsModal({
           ),
       },
     ],
-    [githubRunId, onOpenAnalysis, onStartAnalysis, targetId],
+    [canAnalyze, githubRunId, onOpenAnalysis, onStartAnalysis, targetId],
   )
 
   return (
@@ -1335,6 +1343,12 @@ const RunAttemptsModal = memo(function RunAttemptsModal({
 })
 
 export default function ImageBuildMonitor() {
+  const can = usePermissions()
+  const canEdit = can('image.monitor.edit')
+  const canDelete = can('image.monitor.delete')
+  const canHandle = can('image.monitor.handle')
+  const canSend = can('image.monitor.send')
+  const canAnalyze = can('image.monitor.analyze')
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [days, setDays] = useState(7)
@@ -1414,8 +1428,8 @@ export default function ImageBuildMonitor() {
 
   const { mutate: startAnalysisMutate } = startAnalysisMutation
   const handleStartAnalysis = useCallback(
-    (vars: AnalysisTarget & { force?: boolean }) => startAnalysisMutate(vars),
-    [startAnalysisMutate],
+    (vars: AnalysisTarget & { force?: boolean }) => { if (canAnalyze) startAnalysisMutate(vars) },
+    [canAnalyze, startAnalysisMutate],
   )
 
   const refreshAll = useCallback(() => {
@@ -1728,22 +1742,22 @@ export default function ImageBuildMonitor() {
             <Button size="small" type="link" icon={<HistoryOutlined />} onClick={() => openRuns(r)}>
               运行
             </Button>
-            <Button size="small" type="link" icon={<EditOutlined />} onClick={() => openEdit(r)}>
+            {canEdit && <Button size="small" type="link" icon={<EditOutlined />} onClick={() => openEdit(r)}>
               编辑
-            </Button>
-            <Popconfirm
+            </Button>}
+            {canDelete && <Popconfirm
               title="删除后历史告警也会一并删除，确认？"
               onConfirm={() => deleteTargetMutate(r.id)}
             >
               <Button size="small" type="link" danger icon={<DeleteOutlined />}>
                 删除
               </Button>
-            </Popconfirm>
+            </Popconfirm>}
           </Space>
         ),
       },
     ],
-    [deleteTargetMutate, openEdit, openRuns],
+    [canEdit, canDelete, deleteTargetMutate, openEdit, openRuns],
   )
 
   const { mutate: alertActionMutate } = actionMutation
@@ -1873,7 +1887,7 @@ export default function ImageBuildMonitor() {
                 Run
               </Button>
             )}
-            {r.status === 'open' && (
+            {canHandle && r.status === 'open' && (
               <Button
                 size="small"
                 type="link"
@@ -1885,7 +1899,7 @@ export default function ImageBuildMonitor() {
                 已知晓
               </Button>
             )}
-            {r.status !== 'resolved' && (
+            {canHandle && r.status !== 'resolved' && (
               <Button
                 size="small"
                 type="link"
@@ -1897,7 +1911,7 @@ export default function ImageBuildMonitor() {
                 恢复
               </Button>
             )}
-            <Button
+            {canSend && <Button
               size="small"
               type="link"
               className="alert-action-renotify"
@@ -1906,12 +1920,12 @@ export default function ImageBuildMonitor() {
               onClick={() => alertActionMutate({ action: 'renotify', id: r.id })}
             >
               重发
-            </Button>
+            </Button>}
           </Space>
         ),
       },
     ],
-    [alertActionMutate],
+    [canHandle, canSend, alertActionMutate],
   )
 
   const handleCloseRunTarget = useCallback(() => setRunTarget(null), [])
@@ -1947,17 +1961,18 @@ export default function ImageBuildMonitor() {
           <Button icon={<ReloadOutlined />} loading={overviewQuery.isRefetching} onClick={refreshAll}>刷新</Button>
           <Button
             icon={<PlayCircleOutlined />}
+            disabled={!can('image.monitor.refresh')}
             loading={checkMutation.isPending}
             onClick={() => checkMutation.mutate()}
           >
             立即检测
           </Button>
-          <Button icon={<MailOutlined />} onClick={openEmailTest}>
+          {canSend && <Button icon={<MailOutlined />} onClick={openEmailTest}>
             邮件测试
-          </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+          </Button>}
+          {canEdit && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新增监控
-          </Button>
+          </Button>}
         </Space>
       </div>
 
@@ -2227,7 +2242,7 @@ export default function ImageBuildMonitor() {
             </span>
           </Space>
         }
-        open={modalOpen}
+        open={canEdit && modalOpen}
         onCancel={() => {
           setModalOpen(false)
           setEditing(null)
@@ -2417,7 +2432,7 @@ export default function ImageBuildMonitor() {
       />
 
       <CronBuilderModal
-        open={cronOpen}
+        open={canEdit && cronOpen}
         initialCron={cronInitialValue}
         onCancel={handleCloseCron}
         onApply={applyCron}
@@ -2425,7 +2440,7 @@ export default function ImageBuildMonitor() {
 
       <Modal
         title="发送测试告警邮件"
-        open={emailOpen}
+        open={canSend && emailOpen}
         onCancel={() => setEmailOpen(false)}
         onOk={() => emailForm.submit()}
         confirmLoading={testEmailMutation.isPending}
@@ -2440,9 +2455,9 @@ export default function ImageBuildMonitor() {
           description={
             <span>
               若发送失败提示「SMTP 未配置」，请先完成 SMTP 参数配置。
-              <Typography.Link onClick={() => navigate('/admin/notifications')}>
+              {can('notify.read') && <Typography.Link onClick={() => navigate('/admin/notifications')}>
                 前往通知服务配置
-              </Typography.Link>
+              </Typography.Link>}
             </span>
           }
         />
@@ -2468,6 +2483,7 @@ export default function ImageBuildMonitor() {
         </Form>
         <Button
           icon={<InfoCircleOutlined />}
+          disabled={!can('image.monitor.preview')}
           loading={previewMutation.isPending}
           onClick={() => previewMutation.mutate(emailForm.getFieldValue('target_id'))}
         >
@@ -2477,7 +2493,7 @@ export default function ImageBuildMonitor() {
 
       <Modal
         title={preview?.subject || '邮件样式预览'}
-        open={!!preview}
+        open={can('image.monitor.preview') && !!preview}
         onCancel={() => setPreview(null)}
         footer={null}
         width={1000}

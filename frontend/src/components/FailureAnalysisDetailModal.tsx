@@ -1,10 +1,12 @@
+import { CIReportShare } from './CIReportShare'
+import { usePermissions } from '../hooks/usePermissions'
 import { errorText, responseErrorText } from '../utils/requestError'
 import React, { useEffect, useState } from 'react'
 import { Drawer, Modal, Alert, Space, Tag, Descriptions, Button, Typography, message, Tabs } from 'antd'
 import { LoadingState } from './LoadingFeedback'
 import { QueryFailure } from './QueryFailure'
 import MarkdownRenderer from './MarkdownRenderer'
-import { ReloadOutlined, FileSearchOutlined, ShareAltOutlined, DownloadOutlined, CloseCircleOutlined } from '@ant-design/icons'
+import { ReloadOutlined, FileSearchOutlined, CloseCircleOutlined } from '@ant-design/icons'
 import {
   useFailureAnalysis,
   useFailureAnalysisReport,
@@ -38,6 +40,7 @@ export const FailureAnalysisDetailModal: React.FC<FailureAnalysisDetailModalProp
   existingAnalysis,
   displayMode = 'modal',
 }) => {
+  const can = usePermissions()
   const [analysisId, setAnalysisId] = useState<number | null>(existingAnalysis?.id || null)
 
   const analysisQuery = useFailureAnalysis(open ? analysisId : null)
@@ -119,36 +122,10 @@ export const FailureAnalysisDetailModal: React.FC<FailureAnalysisDetailModalProp
   )
 
   const actionButtons = [
-    currentAnalysis?.share_token && currentAnalysis.analysis_status === 'completed' && (
-      <Button
-        key="pdf"
-        size={displayMode === 'drawer' ? 'small' : 'middle'}
-        icon={<DownloadOutlined />}
-        onClick={() => { window.location.href = `/api/v1/ci/public/analysis/${currentAnalysis.share_token}/pdf` }}
-      >
-        下载 PDF
-      </Button>
+    can('ci.failure.share') && currentAnalysis?.analysis_status === 'completed' && (
+      <CIReportShare key="share" id={currentAnalysis.id} />
     ),
-    currentAnalysis?.share_token && currentAnalysis.analysis_status === 'completed' && (
-      <Button
-        key="share"
-        size={displayMode === 'drawer' ? 'small' : 'middle'}
-        icon={<ShareAltOutlined />}
-        onClick={() => {
-          const url = `${window.location.origin}/share/${currentAnalysis.share_token}`
-          if (navigator.clipboard) {
-            navigator.clipboard.writeText(url).then(() => message.success('分享链接已复制')).catch(() => {
-              const input = document.createElement('input'); input.value = url; document.body.appendChild(input); input.select(); document.execCommand('copy'); input.remove(); message.success('分享链接已复制')
-            })
-          } else {
-            const input = document.createElement('input'); input.value = url; document.body.appendChild(input); input.select(); document.execCommand('copy'); input.remove(); message.success('分享链接已复制')
-          }
-        }}
-      >
-        复制分享链接
-      </Button>
-    ),
-    currentAnalysis && currentAnalysis.analysis_status === 'analyzing' && (
+    can('ci.failure.cancel') && currentAnalysis && currentAnalysis.analysis_status === 'analyzing' && (
       <Button
         key="cancel"
         size={displayMode === 'drawer' ? 'small' : 'middle'}
@@ -166,7 +143,7 @@ export const FailureAnalysisDetailModal: React.FC<FailureAnalysisDetailModalProp
         取消分析
       </Button>
     ),
-    currentAnalysis && currentAnalysis.analysis_status !== 'analyzing' && (
+    can('ci.failure.analyze') && currentAnalysis && currentAnalysis.analysis_status !== 'analyzing' && (
       <Button
         key="reanalyze"
         size={displayMode === 'drawer' ? 'small' : 'middle'}

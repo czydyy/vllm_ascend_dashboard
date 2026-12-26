@@ -239,6 +239,11 @@ def _result(
     return result
 
 
+def _dispatch_path(repository: str, workflow_path: str) -> str:
+    workflow_file = quote(workflow_path.rsplit("/", 1)[-1], safe="")
+    return f"/repos/{repository}/actions/workflows/{workflow_file}/dispatches"
+
+
 async def dispatch_workflow(
     credential: GitHubCredential,
     *,
@@ -250,8 +255,7 @@ async def dispatch_workflow(
     retry_delays: tuple[float, ...] = (),
     audit_source: str = "workflow_actions",
 ) -> dict[str, Any]:
-    workflow_file = quote(workflow_path.rsplit("/", 1)[-1], safe="")
-    endpoint = f"/repos/{repository}/actions/workflows/{workflow_file}/dispatches"
+    endpoint = _dispatch_path(repository, workflow_path)
     payload: dict[str, Any] = {"ref": ref, "inputs": inputs}
     if return_run_details:
         payload["return_run_details"] = True
@@ -289,6 +293,13 @@ async def execute_workflow_action(
         if granted is None or granted.workflow_path != request.workflow_path:
             raise PermissionError("无该工作流的操作权限")
 
+    repository = f"{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}"
+    if request.action == "dispatch":
+        policy = await get_github_policy(db)
+        try:
+            check_github_request_allowed("POST", _dispatch_path(repository, request.workflow_path), policy)
+        except ValueError as exc:
+            raise PermissionError(str(exc)) from exc
     inputs = parse_workflow_inputs(request.inputs_yaml) if request.action == "dispatch" else {}
     db.add(
         WorkflowActionLog(
@@ -305,7 +316,6 @@ async def execute_workflow_action(
     except ValueError as exc:
         return _result(None, None, str(exc))
 
-    repository = f"{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}"
     if request.action == "dispatch":
         return await dispatch_workflow(
             token,

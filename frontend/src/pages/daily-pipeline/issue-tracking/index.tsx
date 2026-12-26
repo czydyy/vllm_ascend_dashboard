@@ -7,7 +7,7 @@ import { ProTable } from '@ant-design/pro-components'
 import type { ProColumns } from '@ant-design/pro-components'
 import { useDailyFailedCasesPage, useDailyVersionFlowMutations } from '../../../hooks/useDailyPipeline'
 import type { DailyFailedCasesPageFilterOptions } from '../../../services/dailyPipeline'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import type { DailyFailedCase } from '../../../types/dailyPipeline'
 import DailyCasePage from '../cases/DailyCasePage'
 import IssueTable from './IssueTable'
@@ -138,9 +138,9 @@ function DailyPipelineIssueTracking() {
     issue: [],
     processingProgress: [],
   }
-  const { data: user } = useCurrentUser()
+  const can = usePermissions()
   const { share, unshare } = useDailyVersionFlowMutations()
-  const canShare = user?.role === 'admin' || user?.role === 'super_admin'
+  const canShare = can('daily.issue.link')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [selectedCache, setSelectedCache] = useState<Record<string, DailyFailedCase>>({})
   const [shareOpen, setShareOpen] = useState(false)

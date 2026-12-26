@@ -22,9 +22,11 @@ from infrastructure.clients.github_http import GITHUB_API_URL
 from infrastructure.core.github_audit import github_actor, github_audit_writer
 from infrastructure.core.github_credentials import GITHUB_TOKEN_KEY
 from infrastructure.db.base import SessionLocal
+from infrastructure.persistence.models import WorkflowActionLog
 from workflow_actions.function_cron import enqueue_due_functions
 from workflow_actions.function_github import GitHubDispatch
 from workflow_actions.function_models import FunctionRun
+from workflow_actions.permissions import require_function_user
 
 log = logging.getLogger(__name__)
 ENTRY = Path(__file__).with_name("function_guest.py").read_text(encoding="utf-8")
@@ -105,7 +107,10 @@ async def execute(source, event, dispatch):
                 return message["value"]
             try:
                 reply = await dispatch(message)
-            except (ValueError, PermissionError) as exc:
+            except PermissionError:
+                # Revocation ends the invocation; guest code must not turn it into a success.
+                raise
+            except ValueError as exc:
                 reply = {"error": str(exc)}
             except Exception:
                 log.exception("GitHub dispatch request failed")
@@ -151,10 +156,19 @@ async def process_next():
         if row is None:
             await db.commit()
             return False
+        try:
+            user = await require_function_user(db, row.user_id, row.is_scheduled)
+        except PermissionError as exc:
+            row.status, row.output = "failed", f"执行已阻止：{exc}"
+            row.source, row.event = "", {}
+            db.add(WorkflowActionLog(username=row.username, action="函数执行被阻止", workflow_path="",
+                                     command_text=f"函数 (#{row.id}) {row.output}"))
+            await db.commit()
+            return True
         row.status, row.started_at = "running", now
-        run_id, source, event, username = row.id, row.source, row.event, row.username
+        run_id, source, event, username = row.id, row.source, row.event, user.username
+        dispatch = GitHubDispatch(user.id, scheduled=row.is_scheduled)
         await db.commit()
-    dispatch = GitHubDispatch(username)
     actor = github_actor.set(username)
     try:
         async with github_audit_writer("function_runner"):

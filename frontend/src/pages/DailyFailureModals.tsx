@@ -459,6 +459,7 @@ export function DailyFailureBatchEditModal({
   confirmLoading,
   onOk,
   onCancel,
+  canAssign,
   batchOwner,
   setBatchOwner,
   batchProcessingTime,
@@ -481,6 +482,7 @@ export function DailyFailureBatchEditModal({
   confirmLoading: boolean
   onOk: () => void
   onCancel: () => void
+  canAssign: boolean
   batchOwner: string | undefined
   setBatchOwner: (v: string | undefined) => void
   batchProcessingTime: Dayjs | null | undefined
@@ -511,7 +513,7 @@ export function DailyFailureBatchEditModal({
     >
       <Text type="secondary">只更新填写的字段，未填写的字段保持原值。</Text>
       <Space direction="vertical" size={16} style={{ width: '100%', marginTop: 16 }}>
-        <div>
+        {canAssign && <div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text type="secondary">责任人：</Text>
             <Space size={4}>
@@ -535,7 +537,7 @@ export function DailyFailureBatchEditModal({
               {batchOwner.trim() ? `将责任人更新为 ${batchOwner.trim()}` : '将清空责任人'}
             </Text>
           )}
-        </div>
+        </div>}
         <div>
           <Text type="secondary">处理时间：</Text>
           <DatePicker
@@ -634,6 +636,7 @@ export function DailyFailureSingleEditModal({
   setEditProcessingTime,
   editClosureTime,
   setEditClosureTime,
+  canAssign,
   editOwner,
   setEditOwner,
   editStatus,
@@ -655,6 +658,7 @@ export function DailyFailureSingleEditModal({
   setEditProcessingTime: (v: Dayjs | null) => void
   editClosureTime: Dayjs | null
   setEditClosureTime: (v: Dayjs | null) => void
+  canAssign: boolean
   editOwner: string
   setEditOwner: (v: string) => void
   editStatus: string
@@ -711,7 +715,7 @@ export function DailyFailureSingleEditModal({
               <div><Text style={{ fontSize: 12, color: 'var(--brand-text, var(--brand-700))' }}>{editingJob.display_name}</Text></div>
             )}
           </div>
-          <div>
+          {canAssign && <div>
             <Text type="secondary">责任人：</Text>
             <Input
               value={editOwner}
@@ -720,7 +724,7 @@ export function DailyFailureSingleEditModal({
               placeholder="输入责任人账号；留空表示清除"
               style={{ marginTop: 4 }}
             />
-          </div>
+          </div>}
           <div>
             <Text type="secondary">失败时间：</Text>
             <Text>{editingJob.started_at ? formatTimezone(editingJob.started_at, 'YYYY-MM-DD HH:mm:ss') : '-'}</Text>

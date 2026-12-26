@@ -349,7 +349,9 @@ export function buildJobColumns(
   onDeleteRow: (record: DailyFailureRow) => void,
   onUpdateProgress: (record: DailyFailureRow, progress: string) => void,
   onUpdateField: (record: DailyFailureRow, patch: InlineRowUpdates) => void,
-  isAdmin = false,
+  can: (code: string) => boolean,
+  canUpdate: (job: DailyFailureJob) => boolean,
+  canSelect: boolean,
 ) {
   const isCompactViewport = isCompactTableViewport()
   const groupCellProps = (
@@ -365,7 +367,7 @@ export function buildJobColumns(
         ? `ci-failure-date-cell ${groupClass} ci-failure-date-cell-selected`
         : `ci-failure-date-cell ${groupClass}`,
       onClick: (e: React.MouseEvent<HTMLElement>) => {
-        if ((e.target as HTMLElement).closest('a')) return
+        if (!canSelect || (e.target as HTMLElement).closest('a')) return
         e.stopPropagation()
         onToggleGroupSelect(ids)
       },
@@ -508,7 +510,7 @@ export function buildJobColumns(
       onCell: (record: DailyFailureRow) => ({
         className: isProgressResolved(record) ? 'ci-failure-progress-resolved' : undefined,
       }),
-      render: (_: unknown, record: DailyFailureRow) => (
+      render: (_: unknown, record: DailyFailureRow) => !canUpdate(record) ? <div className="ci-failure-wrap-text">{record.progress ?? record.notes ?? '—'}</div> : (
         <InlineTextCell
           value={record.progress ?? record.notes ?? ''}
           placeholder=""
@@ -521,7 +523,7 @@ export function buildJobColumns(
       dataIndex: 'problem_description',
       key: 'problem_description',
       width: 280,
-      render: (_: unknown, record: DailyFailureRow) => (
+      render: (_: unknown, record: DailyFailureRow) => !canUpdate(record) ? <div className="ci-failure-wrap-text">{record.problem_description ?? '—'}</div> : (
         <InlineTextCell
           value={record.problem_description ?? ''}
           placeholder=""
@@ -534,7 +536,7 @@ export function buildJobColumns(
       dataIndex: 'is_ci_issue',
       key: 'is_ci_issue',
       width: 155,
-      render: (value: boolean | null | undefined, record: DailyFailureRow) => (
+      render: (value: boolean | null | undefined, record: DailyFailureRow) => !canUpdate(record) ? (value == null ? '—' : value ? '是' : '否') : (
         <InlineTagSelect
           value={value === true ? 'yes' : value === false ? 'no' : undefined}
           onChange={(selected) => {
@@ -553,7 +555,7 @@ export function buildJobColumns(
       dataIndex: 'problem_category',
       key: 'problem_category',
       width: 186,
-      render: (value: string | null | undefined, record: DailyFailureRow) => (
+      render: (value: string | null | undefined, record: DailyFailureRow) => !canUpdate(record) ? (parseProblemCategories(value).map(code => PROBLEM_CATEGORY_MAP[code]?.label || code).join('、') || '—') : (
         <InlineMultiTagSelect
           values={parseProblemCategories(value)}
           onChange={(selected) => {
@@ -666,7 +668,7 @@ export function buildJobColumns(
       dataIndex: 'dts_ticket',
       key: 'dts_ticket',
       width: 150,
-      render: (_: unknown, record: DailyFailureRow) => (
+      render: (_: unknown, record: DailyFailureRow) => !canUpdate(record) ? <div className="ci-failure-wrap-text">{record.dts_ticket ?? '—'}</div> : (
         <InlineTextCell
           value={record.dts_ticket ?? ''}
           placeholder=""
@@ -723,7 +725,7 @@ export function buildJobColumns(
         const isCancelling = Boolean(record.job_id && cancellingJobIds.has(record.job_id))
         return (
           <Space size={4}>
-            {isAdmin ? (
+            {can('ci.failure.delete') ? (
               <Popconfirm
                 title="确认删除这条失败记录？"
                 okText="删除"
@@ -746,24 +748,9 @@ export function buildJobColumns(
                   删除
                 </Button>
               </Popconfirm>
-            ) : (
-              <Tooltip title="仅管理员可删除">
-                <span onClick={(e) => e.stopPropagation()}>
-                  <Button
-                    type="link"
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    disabled
-                    style={{ paddingInline: 4 }}
-                  >
-                    删除
-                  </Button>
-                </span>
-              </Tooltip>
-            )}
+            ) : null}
             {isAnalyzing ? (
-              isAdmin ? (
+              can('ci.failure.cancel') ? (
                 <Popconfirm
                   title="确认取消当前分析任务？"
                   okText="取消分析"
@@ -788,23 +775,8 @@ export function buildJobColumns(
                     取消分析
                   </Button>
                 </Popconfirm>
-              ) : (
-                <Tooltip title="仅管理员可取消 AI 分析">
-                  <span onClick={(e) => e.stopPropagation()}>
-                    <Button
-                      type="link"
-                      size="small"
-                      danger
-                      icon={<CloseCircleOutlined />}
-                      disabled
-                      style={{ paddingInline: 4 }}
-                    >
-                      取消分析
-                    </Button>
-                  </span>
-                </Tooltip>
-              )
-            ) : isAdmin ? (
+              ) : null
+            ) : can('ci.failure.analyze') ? (
               <Button
                 type="link"
                 size="small"
@@ -818,21 +790,7 @@ export function buildJobColumns(
               >
                 分析
               </Button>
-            ) : (
-              <Tooltip title="仅管理员可触发 AI 分析">
-                <span onClick={(e) => e.stopPropagation()}>
-                  <Button
-                    type="link"
-                    size="small"
-                    icon={<RobotOutlined />}
-                    disabled
-                    style={{ paddingInline: 4 }}
-                  >
-                    分析
-                  </Button>
-                </span>
-              </Tooltip>
-            )}
+            ) : null}
           </Space>
         )
       },

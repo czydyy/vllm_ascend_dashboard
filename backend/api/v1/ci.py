@@ -68,6 +68,8 @@ from contracts.schemas import (
     WorkflowStatusRun,
     WorkflowStatusSummary,
 )
+from iam.guard import require
+from iam.shares import ShareOptions, issue_share, resolve_share, revoke_shares
 from infrastructure.core.config import settings
 from infrastructure.core.github_credentials import global_github_configured
 from infrastructure.persistence.models import (
@@ -1421,8 +1423,21 @@ async def update_workflow_watch_config(
     payload: WorkflowWatchConfigSchema,
     db: DbSession,
     current_user: CurrentUser,
+    request: Request,
+    confirm_history_from: int | None = Query(None, ge=0, le=90),
 ):
     """保存 CI Workflow Status 关注规则配置。"""
+    from services.ci_agent_config import get_ci_auto_analysis_state
+
+    previous = await get_watch_config(db)
+    if payload.syncDaysBack > previous.syncDaysBack and (await get_ci_auto_analysis_state(db))[0]:
+        require(request, "ci.config.auto_analysis")
+        if confirm_history_from != previous.syncDaysBack:
+            raise HTTPException(409, {
+                "code": "confirm_history_analysis",
+                "before": previous.syncDaysBack,
+                "after": payload.syncDaysBack,
+            })
     return await save_watch_config(db, payload, updated_by=current_user.username)
 
 
@@ -4263,14 +4278,27 @@ async def export_comprehensive_report_excel(
 
 # ============ Failure Analysis API ============
 
-@router.post("/failure-analysis/analyze/{job_id}")
+def _analysis_view(request: Request, analysis) -> FailureAnalysisResponse:
+    result = FailureAnalysisResponse.model_validate(analysis)
+    if "ci.failure.trace" not in getattr(request.state, "grants", ()):
+        result = result.model_copy(update={"agent_trace": None, "error_detail": None})
+    return result
+
+
+@router.post("/failure-analysis/analyze/{job_id}", response_model=FailureAnalysisResponse)
 async def analyze_failed_job(
     job_id: int,
+    request: Request,
     current_user: CurrentAdminUser,
     db: DbSession,
     force: bool = Query(default=False, description="强制重新分析"),
 ):
     """触发失败分析（异步后台执行，立即返回，前端轮询 GET 接口获取结果）"""
+    analysis = await _queue_failed_job(job_id, current_user, db, force, batch=False)
+    return _analysis_view(request, analysis)
+
+
+async def _queue_failed_job(job_id: int, current_user, db: DbSession, force: bool, *, batch: bool):
     from failure_analysis.failure_analysis import FailureAnalysisService
     from infrastructure.persistence.models import CIJob, JobFailureAnalysis
 
@@ -4331,9 +4359,12 @@ async def analyze_failed_job(
         ) from exc
 
     # 3. 创建或复用 "analyzing" 占位记录，立即返回。强制重跑时
-    # 保留同一行和 share URL，避免 DELETE 锁冲突及前端轮询旧 ID。
+    # 保留行 ID 供轮询，撤销旧报告的分享。
     fingerprint = service.compute_failure_fingerprint(job)
     if existing:
+        # Reusing the row must not expose a new report via a previous capability.
+        from iam.models import ReportShare
+        await db.execute(delete(ReportShare).where(ReportShare.target == f"ci:{existing.id}"))
         placeholder = existing
         placeholder.analysis_status = "analyzing"
         placeholder.analysis_phase = "queued"
@@ -4386,7 +4417,8 @@ async def analyze_failed_job(
     await TaskManager.requeue_or_create(
         db,
         "failure_analysis",
-        {"job_id": job_id, "force": force, "triggered_by": "manual"},
+        {"job_id": job_id, "force": force, "triggered_by": "manual",
+         "actor_id": current_user.id, "analysis_id": placeholder.id, "batch": batch},
         f"failure_analysis:{job_id}",
         required_capability="python",
         priority=20,
@@ -4438,11 +4470,12 @@ async def batch_analyze_daily_failures(
             continue
         seen_job_ids.add(record.job_id)
         try:
-            analysis = await analyze_failed_job(
+            analysis = await _queue_failed_job(
                 record.job_id,
                 current_user,
                 db,
                 False,
+                batch=True,
             )
             if analysis.analysis_status in ("completed", "reused"):
                 completed += 1
@@ -4487,6 +4520,17 @@ async def cancel_analysis(
             detail="没有正在进行的分析任务",
         )
 
+    if current_user.role not in {"admin", "super_admin"}:
+        import json
+
+        params = (await db.execute(text(
+            "SELECT task_params FROM collection_tasks WHERE task_type = 'failure_analysis' "
+            "AND dedupe_key = :key AND status IN ('pending', 'running') ORDER BY id DESC LIMIT 1"
+        ), {"key": f"failure_analysis:{job_id}"})).scalar_one_or_none()
+        if isinstance(params, str):
+            params = json.loads(params)
+        if not params or params.get("actor_id") != current_user.id or params.get("analysis_id") != analysis.id:
+            raise HTTPException(403, "只能取消自己发起的分析")
     analysis.analysis_status = "cancelled"
     analysis.analysis_phase = "cancelled"
     analysis.error_message = "用户手动取消"
@@ -4514,7 +4558,7 @@ async def analyze_batch(
     from failure_analysis.failure_analysis import FailureAnalysisService
     service = FailureAnalysisService()
     try:
-        batch = await service.analyze_batch(days_back=days_back, db=db)
+        batch = await service.analyze_batch(days_back=days_back, db=db, actor_id=current_user.id)
         queued = int(batch.get("queued", 0))
         skipped = int(batch.get("skipped_analysed", 0)) + int(batch.get("skipped_active", 0))
         failed = batch.get("failed") or []
@@ -4537,6 +4581,7 @@ async def analyze_batch(
 
 @router.get("/failure-analysis/list", response_model=FailureAnalysisListResponse)
 async def list_failure_analyses(
+    request: Request,
     problem_category: str | None = Query(default=None),
     analysis_status_filter: str | None = Query(default=None, alias="analysis_status"),
     workflow_name: str | None = Query(default=None),
@@ -4562,12 +4607,14 @@ async def list_failure_analyses(
     if page is not None and page_size is not None:
         filters["page"] = page
         filters["page_size"] = page_size
-    return await service.list_analyses(filters=filters, db=db)
+    result = await service.list_analyses(filters=filters, db=db)
+    return {**result, "items": [_analysis_view(request, item) for item in result["items"]]}
 
 
 @router.get("/failure-analysis/{analysis_id}", response_model=FailureAnalysisResponse)
 async def get_failure_analysis(
     analysis_id: int,
+    request: Request,
     db: DbSession,
 ):
     from failure_analysis.failure_analysis import FailureAnalysisService
@@ -4575,7 +4622,7 @@ async def get_failure_analysis(
     analysis = await service.get_analysis(analysis_id=analysis_id, db=db)
     if not analysis:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="分析记录不存在")
-    return analysis
+    return _analysis_view(request, analysis)
 
 
 @router.get("/failure-analysis/{analysis_id}/diagnostics")
@@ -4673,6 +4720,7 @@ async def get_failure_analysis_report(
 @router.get("/jobs/{job_id}/failure-analysis", response_model=FailureAnalysisResponse | None)
 async def get_job_failure_analysis(
     job_id: int,
+    request: Request,
     db: DbSession,
 ):
     from failure_analysis.failure_analysis import FailureAnalysisService
@@ -4680,7 +4728,7 @@ async def get_job_failure_analysis(
     analysis = await service.get_analysis_by_job_id(job_id=job_id, db=db)
     if not analysis:
         return None
-    return analysis
+    return _analysis_view(request, analysis)
 
 
 # ============ Claude Code CLI 日志 ============
@@ -4790,6 +4838,16 @@ async def test_failure_analysis_agent_config(
 
 # ============ Public Share API (no auth) ============
 
+@router.post("/failure-analysis/{analysis_id}/share")
+async def share_ci_report(analysis_id: int, options: ShareOptions, db: DbSession, actor: CurrentSuperAdminUser):
+    return await issue_share(db, actor, "ci", analysis_id, options)
+
+
+@router.delete("/failure-analysis/{analysis_id}/share")
+async def revoke_ci_report(analysis_id: int, db: DbSession, actor: CurrentSuperAdminUser):
+    return await revoke_shares(db, actor, "ci", analysis_id)
+
+
 @router.get("/public/analysis/{share_token}")
 async def get_public_analysis(
     share_token: str,
@@ -4798,12 +4856,17 @@ async def get_public_analysis(
     """通过分享链接查看分析报告（无需登录）"""
     from infrastructure.persistence.models import JobFailureAnalysis
 
-    stmt = select(JobFailureAnalysis).where(JobFailureAnalysis.share_token == share_token)
-    result = await db.execute(stmt)
-    analysis = result.scalar_one_or_none()
+    analysis_id, allow_download = await resolve_share(db, "ci", share_token)
+    analysis = await db.get(JobFailureAnalysis, analysis_id)
     if not analysis:
         raise HTTPException(status_code=404, detail="分享链接不存在或已过期")
-    return analysis
+    return {
+        "job_id": analysis.job_id, "workflow_name": analysis.workflow_name,
+        "analysis_status": analysis.analysis_status, "problem_category": analysis.problem_category,
+        "root_cause_summary": analysis.root_cause_summary,
+        "improvement_measures_summary": analysis.improvement_measures_summary,
+        "has_report": bool(analysis.report_file_path), "allow_download": allow_download,
+    }
 
 
 @router.get("/public/analysis/{share_token}/report")
@@ -4815,9 +4878,8 @@ async def get_public_analysis_report(
     """通过分享链接查看/下载分析报告全文（无需登录）"""
     from infrastructure.persistence.models import JobFailureAnalysis
 
-    stmt = select(JobFailureAnalysis).where(JobFailureAnalysis.share_token == share_token)
-    result = await db.execute(stmt)
-    analysis = result.scalar_one_or_none()
+    analysis_id, _ = await resolve_share(db, "ci", share_token, download=download)
+    analysis = await db.get(JobFailureAnalysis, analysis_id)
     if not analysis or not analysis.report_file_path:
         raise HTTPException(status_code=404, detail="报告不存在")
     from infrastructure.storage.failure_analysis_file_store import FailureAnalysisFileStore
@@ -4828,7 +4890,7 @@ async def get_public_analysis_report(
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse(content, media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": f"attachment; filename=report_{analysis.job_id}.md"})
-    return {"content": content, "analysis": analysis}
+    return {"content": content}
 
 
 @router.get("/public/analysis/{share_token}/pdf")
@@ -4841,9 +4903,8 @@ async def download_public_analysis_pdf(
 
     from infrastructure.persistence.models import JobFailureAnalysis
 
-    stmt = select(JobFailureAnalysis).where(JobFailureAnalysis.share_token == share_token)
-    result = await db.execute(stmt)
-    analysis = result.scalar_one_or_none()
+    analysis_id, _ = await resolve_share(db, "ci", share_token, download=True)
+    analysis = await db.get(JobFailureAnalysis, analysis_id)
     if not analysis:
         raise HTTPException(status_code=404, detail="报告不存在")
 
@@ -5653,7 +5714,7 @@ async def update_failure_status(
     db: DbSession,
 ):
     """更新失败记录的责任人、处理状态和处理信息（责任人 + 管理员可操作）"""
-    stmt = select(DailyFailureRecord).where(DailyFailureRecord.id == record_id)
+    stmt = select(DailyFailureRecord).where(DailyFailureRecord.id == record_id).with_for_update()
     result = await db.execute(stmt)
     rec = result.scalar_one_or_none()
 
@@ -5669,6 +5730,8 @@ async def update_failure_status(
             )
 
     update_fields = update.model_fields_set
+    if "owner" in update_fields and current_user.role not in ("admin", "super_admin"):
+        raise HTTPException(403, "只有运维管理员可以转派责任人")
     if not update_fields:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -5717,21 +5780,21 @@ async def batch_update_failure_status(
     if not update_fields:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="至少选择一个更新字段")
 
-    stmt = select(DailyFailureRecord).where(DailyFailureRecord.id.in_(ids))
+    if "owner" in update_fields and current_user.role not in ("admin", "super_admin"):
+        raise HTTPException(403, "只有运维管理员可以转派责任人")
+    stmt = select(DailyFailureRecord).where(DailyFailureRecord.id.in_(ids)).with_for_update()
     result = await db.execute(stmt)
     records = result.scalars().all()
 
     if len(records) != len(ids):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="部分记录不存在")
 
+    if current_user.role not in ("admin", "super_admin") and any(
+        not rec.owner or rec.owner != current_user.username for rec in records
+    ):
+        raise HTTPException(403, "包含无权处理的记录，未执行批量更新")
     now = datetime.now(UTC)
     for rec in records:
-        if current_user.role not in ("admin", "super_admin"):
-            if not rec.owner or rec.owner != current_user.username:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"没有权限更新 {rec.workflow_name}/{rec.job_name}（责任人：{rec.owner or '未配置'}）",
-                )
         if "processing_status" in update_fields:
             rec.processing_status = update.processing_status
         if "owner" in update_fields:
@@ -6111,9 +6174,9 @@ async def export_nightly_test_case_runs(
         public_base_url = str(request.base_url).rstrip("/")
 
         def ai_log_url(analysis: JobFailureAnalysis | None) -> str:
-            if analysis is None or not analysis.share_token:
+            if analysis is None:
                 return ""
-            return f"{public_base_url}/api/v1/ci/public/analysis/{analysis.share_token}/report"
+            return f"{public_base_url}/ci/daily-failure?analysisId={analysis.id}"
 
         def coverage_label(job: CIJob, snapshot: NightlyTestCase) -> str:
             deployment = snapshot.deployment_type or ""

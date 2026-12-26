@@ -45,6 +45,9 @@ import {
   unbindGitHubAccount,
 } from '../services/auth'
 import { responseErrorText } from '../utils/requestError'
+import { clearSession } from '../services/api'
+import { usePermissions } from '../hooks/usePermissions'
+import { canVisit, firstAllowedPage } from '../utils/routeAccess'
 import { useCurrentUser } from '../hooks/useCurrentUser'
 import { preloadRoute } from '../utils/routePreload'
 import { appUrl } from '../utils/basePath'
@@ -336,8 +339,9 @@ function Workspace({
     localStorage.setItem('navigation_collapsed', String(collapsed))
   }, [collapsed])
 
-  const role = currentUser?.role
-  const navigation = useMemo(() => getNavigation(role), [role])
+  const can = usePermissions()
+  const landing = firstAllowedPage(can)
+  const navigation = useMemo(() => getNavigation(can), [can])
   const navigableCommandPaths = useMemo(
     () => new Set(flattenNavigationCommands(navigation).map(entry => entry.path)),
     [navigation],
@@ -357,9 +361,9 @@ function Workspace({
   // Remember the last visited route inside each top-level domain during the session.
   const lastPathBySection = useRef<Record<string, string>>({})
   useEffect(() => {
-    if (page.sectionKey === '/' && location.pathname !== '/') return
+    if (!canVisit(location.pathname, can) || (page.sectionKey === '/' && location.pathname !== '/')) return
     lastPathBySection.current[page.sectionKey] = `${location.pathname}${location.search}`
-  }, [page.sectionKey, location.pathname, location.search])
+  }, [can, page.sectionKey, location.pathname, location.search])
 
   // Sync document title with the current page breadcrumb.
   useEffect(() => {
@@ -370,10 +374,10 @@ function Workspace({
   // Record recently visited leaf pages for quick switching on `/` and Ctrl+K.
   useEffect(() => {
     const normalizedKey = normalizeCommandPath(page.key)
-    if (normalizedKey !== '/' && navigableCommandPaths.has(normalizedKey)) {
+    if (canVisit(location.pathname, can) && normalizedKey !== '/' && navigableCommandPaths.has(normalizedKey)) {
       recordRecentPath(normalizedKey)
     }
-  }, [navigableCommandPaths, page.key])
+  }, [can, location.pathname, navigableCommandPaths, page.key])
 
   const shortcutHint = useMemo(() => (isApplePlatform() ? '⌘K' : 'Ctrl K'), [])
 
@@ -383,9 +387,11 @@ function Workspace({
   )
 
   const navigateSmooth = useCallback((target: string) => {
-    preloadRoute(target)
-    navigate(target)
-  }, [navigate])
+    const destination = target === '/' ? landing : target
+    if (!destination || !canVisit(destination, can)) return
+    preloadRoute(destination)
+    navigate(destination)
+  }, [can, landing, navigate])
 
   const handleLogout = useCallback(async () => {
     try {
@@ -393,14 +399,30 @@ function Workspace({
     } catch (error) {
       console.error('Logout error:', error)
     } finally {
-      localStorage.removeItem('access_token')
-      localStorage.removeItem('refresh_token')
-      localStorage.removeItem('user_info')
+      clearSession()
       queryClient.clear()
       appMessage.success('已安全退出')
       navigate('/login')
     }
   }, [appMessage, navigate, queryClient])
+
+  useEffect(() => {
+    let showing = false
+    const reauthenticate = () => {
+      if (showing) return
+      showing = true
+      appModal.confirm({
+        title: '请重新验证身份',
+        content: '敏感操作须在登录后 15 分钟内执行。本次变更未提交，重新登录后请再次核对并提交。',
+        okText: '退出并重新登录',
+        cancelText: '暂不退出',
+        onOk: handleLogout,
+        afterClose: () => { showing = false },
+      })
+    }
+    window.addEventListener('dashboard:reauthenticate', reauthenticate)
+    return () => window.removeEventListener('dashboard:reauthenticate', reauthenticate)
+  }, [appModal, handleLogout])
 
   const handleBindGitHub = useCallback(async () => {
     try {
@@ -524,8 +546,8 @@ function Workspace({
   }, [navigateSmooth, queryClient])
 
   const resolveSectionTarget = useCallback((section: NavItem) => {
-    return getSectionTarget(section, lastPathBySection.current[section.key!])
-  }, [])
+    return getSectionTarget(section, can, lastPathBySection.current[section.key!])
+  }, [can])
 
   const proLocation = useMemo(() => ({ pathname: location.pathname }), [location.pathname])
   const menuDataRender = useCallback(() => sectionMenu, [sectionMenu])
@@ -612,22 +634,25 @@ function Workspace({
       headerRender={() => (
         <div className="app-header">
           <div className="app-header-left">
-            <Button
-              type="text"
-              icon={<MenuOutlined />}
-              onClick={handleOpenMobileMenu}
-              className="mobile-menu-toggle"
-              aria-label="打开导航菜单"
-              aria-haspopup="dialog"
-              aria-expanded={mobileMenuOpen}
-            />
+            {landing && (
+              <Button
+                type="text"
+                icon={<MenuOutlined />}
+                onClick={handleOpenMobileMenu}
+                className="mobile-menu-toggle"
+                aria-label="打开导航菜单"
+                aria-haspopup="dialog"
+                aria-expanded={mobileMenuOpen}
+              />
+            )}
             <button
               type="button"
               className="app-header-brand"
-              onMouseEnter={() => preloadRoute('/')}
-              onFocus={() => preloadRoute('/')}
+              disabled={!landing}
+              onMouseEnter={() => preloadRoute(landing)}
+              onFocus={() => preloadRoute(landing)}
               onClick={() => navigateSmooth('/')}
-              aria-label="返回运营总览"
+              aria-label="返回工作台"
             >
               <BrandMark title="vLLM Ascend" />
             </button>
@@ -641,37 +666,41 @@ function Workspace({
           </div>
 
           <Space className="app-header-actions" size={8}>
-            <Tooltip
-              title={`全局搜索与快捷跳转 (${shortcutHint})`}
-              placement="bottom"
-              styles={HEADER_TOOLTIP_STYLES}
-            >
-              <Button
-                icon={<SearchOutlined />}
-                onClick={() => openCommandPalette()}
-                className="header-search-button"
-                aria-label={`打开全局快捷搜索 (${shortcutHint})`}
+            {landing && (
+              <Tooltip
+                title={`全局搜索与快捷跳转 (${shortcutHint})`}
+                placement="bottom"
+                styles={HEADER_TOOLTIP_STYLES}
               >
-                <span className="header-search-label">搜索</span>
-                <kbd className="header-search-kbd">{shortcutHint}</kbd>
-              </Button>
-            </Tooltip>
-            <Tooltip
-              title="进入 AI 问题定位"
-              placement="bottom"
-              styles={HEADER_TOOLTIP_STYLES}
-            >
-              <Button
-                icon={<AlertOutlined />}
-                onMouseEnter={() => preloadRoute('/issue-diagnosis')}
-                onFocus={() => preloadRoute('/issue-diagnosis')}
-                onClick={() => navigateSmooth('/issue-diagnosis')}
-                className="header-action-button"
-                aria-label="进入 AI 问题定位"
+                <Button
+                  icon={<SearchOutlined />}
+                  onClick={() => openCommandPalette()}
+                  className="header-search-button"
+                  aria-label={`打开全局快捷搜索 (${shortcutHint})`}
+                >
+                  <span className="header-search-label">搜索</span>
+                  <kbd className="header-search-kbd">{shortcutHint}</kbd>
+                </Button>
+              </Tooltip>
+            )}
+            {can('diagnosis.read') && (
+              <Tooltip
+                title="进入 AI 问题定位"
+                placement="bottom"
+                styles={HEADER_TOOLTIP_STYLES}
               >
-                <span className="diagnosis-label">快速诊断</span>
-              </Button>
-            </Tooltip>
+                <Button
+                  icon={<AlertOutlined />}
+                  onMouseEnter={() => preloadRoute('/issue-diagnosis')}
+                  onFocus={() => preloadRoute('/issue-diagnosis')}
+                  onClick={() => navigateSmooth('/issue-diagnosis')}
+                  className="header-action-button"
+                  aria-label="进入 AI 问题定位"
+                >
+                  <span className="diagnosis-label">快速诊断</span>
+                </Button>
+              </Tooltip>
+            )}
             <AppearanceSettings settings={settings} onChange={onChange} />
             <Dropdown menu={userDropdownMenu} placement="bottomRight" arrow trigger={['click']} autoFocus>
               <Button type="text" className="user-menu-trigger" aria-label="打开用户菜单" aria-haspopup="menu">
@@ -720,15 +749,17 @@ function Workspace({
         )}
       </Drawer>
 
-      <CommandPalette
-        navigation={navigation}
-        currentPath={page.key}
-        navTheme={settings.navTheme}
-        isShortcutsHome={isShortcutsHome}
-        onNavigate={navigateSmooth}
-        onToggleTheme={onToggleTheme}
-        onOpenAppearance={openAppearanceSettings}
-      />
+      {landing && (
+        <CommandPalette
+          navigation={navigation}
+          currentPath={page.key}
+          navTheme={settings.navTheme}
+          isShortcutsHome={isShortcutsHome}
+          onNavigate={navigateSmooth}
+          onToggleTheme={onToggleTheme}
+          onOpenAppearance={openAppearanceSettings}
+        />
+      )}
 
       {changePasswordModalOpen && (
         <ChangePasswordModal

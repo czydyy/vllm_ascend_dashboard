@@ -53,7 +53,7 @@ import {
   type VersionQualityReportMeta,
 } from '../services/projectDashboard'
 import PROperations from '../components/PROperations'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import './ProjectBoard.css'
 
 const { Text, Title } = Typography
@@ -64,8 +64,8 @@ interface ModelSupportEntryWithKey extends ModelSupportEntry {
 }
 
 function ProjectBoard() {
-  const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
+  const can = usePermissions()
+  const showPrActions = can('project.rerun') || can('project.force_merge')
 
   const [activeTab, setActiveTab] = useState('releases')
   const releasesQuery = useQuery({
@@ -142,6 +142,7 @@ function ProjectBoard() {
 
   // 生成版本质量评估报告
   const handleGenerateReport = async (forceRegenerate: boolean = false) => {
+    if (!can('project.generate')) return
     if (!compareResult) {
       message.warning('请先进行 Tag 对比')
       return
@@ -194,6 +195,7 @@ function ProjectBoard() {
 
   // 删除报告
   const handleDeleteReport = async (reportId: string) => {
+    if (!can('project.delete')) return
     setReportDeleting(reportId)
     try {
       await deleteVersionQualityReport(reportId)
@@ -208,6 +210,7 @@ function ProjectBoard() {
 
   // 下载报告（触发浏览器下载）
   const handleDownloadReport = (reportId: string, baseTag?: string, headTag?: string) => {
+    if (!can('project.export')) return
     const url = getVersionQualityReportDownloadUrl(reportId)
     const token = localStorage.getItem('access_token')
     // 使用 fetch 下载（带 token）
@@ -598,7 +601,7 @@ function ProjectBoard() {
                         <div className="ws-empty-state">
                           <Empty
                             image={Empty.PRESENTED_IMAGE_SIMPLE}
-                            description={isAdmin ? '暂无推荐版本，请在项目看板配置中检查 Git 仓库缓存' : '暂无推荐版本'}
+                            description={can('config.project.read') ? '暂无推荐版本，请在项目看板配置中检查 Git 仓库缓存' : '暂无推荐版本'}
                           />
                         </div>
                       ) : (
@@ -933,7 +936,7 @@ function ProjectBoard() {
                           </Title>
                         </div>
                         <div className="ws-section-actions">
-                          {isAdmin && (
+                          {can('project.generate') && (
                             <Tooltip title="基于对比数据调用大模型生成报告，预计耗时 30-60 秒">
                               <Button
                                 type="primary"
@@ -1280,7 +1283,7 @@ function ProjectBoard() {
               </div>
             ),
           },
-          ...(isAdmin ? [{
+          ...(showPrActions ? [{
             key: 'pr-actions',
             label: (
               <Space>
@@ -1289,7 +1292,7 @@ function ProjectBoard() {
               </Space>
             ),
             children: (
-              <PROperations isAdmin={isAdmin} />
+              <PROperations />
             ),
           }] : []),
         ]}
@@ -1309,7 +1312,7 @@ function ProjectBoard() {
             <Button onClick={() => { setReportPreviewVisible(false); setReportPreviewHtml(''); setReportPreviewMeta(null) }}>
               关闭
             </Button>
-            {reportPreviewMeta && (
+            {can('project.export') && reportPreviewMeta && (
               <Button
                 type="primary"
                 icon={<DownloadOutlined />}
@@ -1410,15 +1413,15 @@ function ProjectBoard() {
                   >
                     预览
                   </Button>
-                  <Button
+                  {can('project.export') && <Button
                     type="link"
                     size="small"
                     icon={<DownloadOutlined />}
                     onClick={() => handleDownloadReport(record.report_id, record.base_tag, record.head_tag)}
                   >
                     下载
-                  </Button>
-                  {isAdmin && (
+                  </Button>}
+                  {can('project.delete') && (
                     <Popconfirm
                       title="确定删除此报告？"
                       onConfirm={() => handleDeleteReport(record.report_id)}

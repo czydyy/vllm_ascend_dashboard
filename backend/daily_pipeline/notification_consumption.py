@@ -127,7 +127,7 @@ class DailyNotificationConsumptionService:
                 node.updated_at = point
             await self.db.commit()
             logger.info("Notification claimed execution_id=%s", execution.id)
-            # This credential-bearing response is only exposed to authenticated admins.
+            # This credential-bearing response is only exposed to authenticated consumers.
             # The consumer owns account mapping; no employee account is returned here.
             return {
                 "id": str(execution.id),

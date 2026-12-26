@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useEffect, useState } from 'react'
 import {
   Button,
@@ -41,6 +42,7 @@ const HARDWARE_CLUSTER_NAME_HINT = 'A2 资源池、A3 资源池、A5 资源池�
 const MutedDash = () => <Text type="secondary">—</Text>
 
 function ResourceDashboardConfig() {
+  const canEdit = usePermissions()('config.resource.edit')
   const queryClient = useQueryClient()
   const [form] = Form.useForm()
   const [modalOpen, setModalOpen] = useState(false)
@@ -209,6 +211,7 @@ function ResourceDashboardConfig() {
       render: configured => <Tag color={configured ? 'green' : 'red'}>{configured ? '已配置' : '未配置'}</Tag>,
     },
     {
+      hidden: !canEdit,
       title: '操作',
       width: 240,
       fixed: 'right',
@@ -231,7 +234,7 @@ function ResourceDashboardConfig() {
           <h1 className="ws-page-title">资源看板配置</h1>
           <div className="ws-page-meta">配置 Kubernetes 集群、命名空间、Label 过滤和 NPU 资源名</div>
         </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新增集群</Button>
+        {canEdit && (<Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新增集群</Button>)}
       </header>
 
       <section
@@ -269,7 +272,7 @@ function ResourceDashboardConfig() {
                 label: '数据采集配置',
                 children: (
                   <Form
-                    form={metricsForm}
+                    form={metricsForm} disabled={!canEdit}
                     layout="vertical"
                     className="rc-metrics-form"
                     initialValues={{
@@ -289,10 +292,10 @@ function ResourceDashboardConfig() {
                         </Form.Item>
                       </Col>
                     </Row>
-                    <Divider className="rc-divider" />
+                    {canEdit && (<><Divider className="rc-divider" />
                     <Form.Item className="rc-form-submit">
                       <Button type="primary" onClick={saveMetricsConfig} loading={updateMetricsMutation.isPending}>保存配置</Button>
-                    </Form.Item>
+                    </Form.Item></>)}
                   </Form>
                 ),
               },

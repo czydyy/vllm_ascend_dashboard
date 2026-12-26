@@ -1,9 +1,10 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import * as smtpApi from '../services/smtpConfig'
 
-export const useSmtpConfig = () => {
+export const useSmtpConfig = (enabled = true) => {
   return useQuery({
     queryKey: ['smtp-config'],
+    enabled,
     queryFn: smtpApi.getSmtpConfig,
   })
 }

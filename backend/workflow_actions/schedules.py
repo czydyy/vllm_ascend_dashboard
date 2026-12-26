@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from infrastructure.db.base import SessionLocal
 from infrastructure.persistence.models import (
     User,
+    WorkflowActionLog,
     WorkflowActionSchedule,
 )
 from infrastructure.tasks.scheduler_config import emit_scheduler_reload
-from workflow_actions.permissions import require_actions_permission
+from workflow_actions.permissions import require_actions_permission, require_execution_user
 from workflow_actions.schedule_schemas import (
     SCHEDULE_TIMEZONE,
     WorkflowScheduleCreate,
@@ -168,6 +169,7 @@ async def trigger_schedule(
     if not await _acquire_schedule(db, schedule_id):
         raise ScheduleRunningError("该函数正在执行，请勿重复触发")
     try:
+        user = await require_execution_user(db, user.id, "actions.command.trigger", "actions.command.dispatch")
         result = await execute_workflow_action(
             db,
             user,
@@ -180,6 +182,9 @@ async def trigger_schedule(
             require_workflow_permission=False,
             log_source="（立即）",
         )
+    except PermissionError as exc:
+        await _record_result(db, schedule, {"output": f"立即触发被阻止：{exc}"})
+        raise
     except Exception:
         logger.exception("Immediate Workflow schedule execution failed: %s", schedule_id)
         await db.rollback()
@@ -194,20 +199,22 @@ async def trigger_schedule(
 
 
 async def run_scheduled_task(schedule_id: int) -> None:
-    """Execute an enabled task without rechecking the setter's current permission."""
+    """Revalidate the actual setter after claiming the schedule, before any outgoing call."""
     async with SessionLocal() as db:
         schedule = await db.get(WorkflowActionSchedule, schedule_id)
         if schedule is None or not schedule.enabled:
             return
         if not await _acquire_schedule(db, schedule_id):
             return
-        user = User(
-            id=schedule.setter_user_id,
-            username=schedule.setter_username,
-            role="user",
-            is_active=True,
-        )
         try:
+            await db.refresh(schedule)
+            if not schedule.enabled:
+                schedule.running_at = None
+                await db.commit()
+                return
+            user = await require_execution_user(
+                db, schedule.setter_user_id, "actions.command.schedule", "actions.command.dispatch"
+            )
             result = await execute_workflow_action(
                 db,
                 user,
@@ -221,6 +228,13 @@ async def run_scheduled_task(schedule_id: int) -> None:
                 log_source="（定时）",
                 retry_delays=(2, 5, 10),
             )
+        except PermissionError as exc:
+            reason = f"定时计划已暂停：{exc}"
+            schedule.enabled = False
+            db.add(WorkflowActionLog(username=schedule.setter_username, action="定时计划暂停",
+                                     workflow_path=schedule.workflow_path, command_text=reason))
+            await emit_scheduler_reload(db)
+            result = {"success": False, "output": reason}
         except Exception:
             logger.exception("Scheduled Workflow execution failed: %s", schedule_id)
             await db.rollback()

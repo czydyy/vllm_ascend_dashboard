@@ -14,7 +14,7 @@ def broker(monkeypatch):
     session = MagicMock()
     session.__aenter__.return_value = db
     monkeypatch.setattr(function_github, "SessionLocal", lambda: session)
-    monkeypatch.setattr(function_github, "require_actions_permission", AsyncMock())
+    monkeypatch.setattr(function_github, "require_function_user", AsyncMock())
     credential = GitHubCredential("actions", "test-credential")
     monkeypatch.setattr(function_github, "get_github_credential", AsyncMock(return_value=credential))
     policy = {"blocked_methods": ["DELETE"], "blocked_paths": []}
@@ -23,8 +23,19 @@ def broker(monkeypatch):
     request = AsyncMock(return_value=httpx.Response(204))
     client.__aenter__.return_value.request = request
     monkeypatch.setattr(function_github, "GitHubAsyncClient", lambda **kwargs: client)
-    dispatch = function_github.GitHubDispatch("operator")
+    dispatch = function_github.GitHubDispatch(7)
     return dispatch, request, policy
+
+
+@pytest.mark.asyncio
+async def test_permission_revoked_after_handle_blocks_dispatch(broker):
+    dispatch, request, _ = broker
+    handle = (await dispatch({"op": "credential"}))["handle"]
+    function_github.require_function_user.side_effect = PermissionError("已撤权")
+    with pytest.raises(PermissionError, match="撤权"):
+        await dispatch({"op": "request", "method": "GET", "url": "https://api.github.com/user",
+                        "authorization": "Bearer " + handle})
+    request.assert_not_awaited()
 
 
 @pytest.mark.asyncio

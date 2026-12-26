@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { responseErrorText } from '../utils/requestError'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -1464,11 +1465,13 @@ const ContributorsTab = memo(function ContributorsTab({ period, onDrillDown }: P
 })
 
 const SyncButton = memo(function SyncButton({ daysBack }: { daysBack: number }) {
+  const canSync = usePermissions()('pr.sync')
   const syncMutation = hooks.usePRPipelineSync()
   const { data: syncStatus } = hooks.usePRPipelineSyncStatus()
   const isSyncing = syncStatus?.running || syncMutation.isPending
 
   const handleSync = () => {
+    if (!canSync) return
     if (isSyncing) {
       message.warning('同步正在进行中，请稍候')
       return
@@ -1487,6 +1490,7 @@ const SyncButton = memo(function SyncButton({ daysBack }: { daysBack: number }) 
     })
   }
 
+  if (!canSync) return null
   return (
     <Button
       type="primary"

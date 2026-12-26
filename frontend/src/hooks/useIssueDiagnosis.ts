@@ -169,10 +169,11 @@ function formatConversation(messages: DiagnosisMessage[]): string {
     .join('\n\n')
 }
 
-export function useIssueDiagnosis() {
+export function useIssueDiagnosis({ canRun, canSave, canReadJobs }: { canRun: boolean; canSave: boolean; canReadJobs: boolean }) {
   const initialSessionRef = useRef<Partial<PersistedDiagnosisSession> | null | undefined>(undefined)
   if (initialSessionRef.current === undefined) {
-    initialSessionRef.current = loadPersistedSession()
+    const persisted = canRun ? loadPersistedSession() : null
+    initialSessionRef.current = persisted?.dataSourceType === 'ci_job' && !canReadJobs ? null : persisted
   }
   const initialSession = initialSessionRef.current
 
@@ -213,8 +214,8 @@ export function useIssueDiagnosis() {
   }, [])
 
   useEffect(() => {
-    if (dataSourceType === 'ci_job' && ciJobOptions.length === 0) loadCIJobs()
-  }, [dataSourceType, ciJobOptions.length, loadCIJobs])
+    if (canReadJobs && dataSourceType === 'ci_job' && ciJobOptions.length === 0) loadCIJobs()
+  }, [canReadJobs, dataSourceType, ciJobOptions.length, loadCIJobs])
 
   useEffect(() => () => activeController.current?.abort(), [])
 
@@ -382,7 +383,7 @@ export function useIssueDiagnosis() {
         value => {
           if (controller.signal.aborted) return
           setSummary(value)
-          if (accumulated.trim()) {
+          if (canSave && accumulated.trim()) {
             saveDiagnosisRecord({
               diagnosis_type: effectiveType,
               target_id: targetId,
@@ -414,7 +415,7 @@ export function useIssueDiagnosis() {
         setIsStreaming(false)
       }
     }
-  }, [dataSourceType, prNumber, selectedJobId, userPrompt, logContent, ciJobOptions])
+  }, [canSave, dataSourceType, prNumber, selectedJobId, userPrompt, logContent, ciJobOptions])
 
   const submitFollowUp = useCallback(async (rawQuestion: string) => {
     const question = rawQuestion.trim()

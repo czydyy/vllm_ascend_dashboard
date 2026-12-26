@@ -1,13 +1,16 @@
-import { Suspense, lazy, useEffect } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { authorizationScope, clearPrivateSession, enterAuthorizationScope } from './utils/authorizationScope'
+import { Fragment, Suspense, lazy, useEffect, useState } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Button, ConfigProvider, Result } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 
+import { usePermissions } from './hooks/usePermissions'
+import { canVisit, firstAllowedPage } from './utils/routeAccess'
 import { useCurrentUser } from './hooks/useCurrentUser'
 import { loadingTheme } from './components/appearance'
 import { LoadingRing, LoadingState } from './components/LoadingFeedback'
-import { credentialsRejected, serviceUnavailable } from './services/api'
+import { clearSession, credentialsRejected, serviceUnavailable } from './services/api'
 import { appBasePath } from './utils/basePath'
 
 // Route-level code splitting: keeps the initial JS payload lean while preserving every route.
@@ -106,8 +109,8 @@ function UserCheckFailure({ error, retry }: { error: unknown; retry: () => void 
 
   useEffect(() => {
     if (!rejected) return
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('refresh_token')
+    clearSession()
+    queryClient.clear()
     navigate('/login', { replace: true, state: { from } })
   }, [rejected, navigate, from])
 
@@ -123,25 +126,45 @@ function UserCheckFailure({ error, retry }: { error: unknown; retry: () => void 
   )
 }
 
-function ForbiddenPage({ requiredRole }: { requiredRole: 'admin' | 'super_admin' }) {
+// 对所有已登录路由统一检查。未登记的新增页面也不能直接挂载。
+function PermissionBoundary() {
+  const can = usePermissions()
   const navigate = useNavigate()
-  return (
-    <div style={{ padding: '48px 24px' }}>
+  const { pathname, search, hash } = useLocation()
+  const path = pathname.replace(/\/+$/, '') || '/'
+  const landing = firstAllowedPage(can)
+  if (!landing) {
+    return (
       <Result
         status="403"
-        title="无访问权限"
-        subTitle={
-          requiredRole === 'super_admin'
-            ? '当前页面仅限超级管理员访问，如需开通权限请联系平台管理员。'
-            : '当前页面仅限管理员访问，如需开通权限请联系平台管理员。'
-        }
-        extra={
-          <Button type="primary" onClick={() => navigate('/')}>
-            返回首页
-          </Button>
-        }
+        title="暂无可访问模块"
+        subTitle="请联系超级管理员开通权限，授权后可刷新查看。"
+        extra={<Button onClick={() => queryClient.invalidateQueries({ queryKey: ['current-user'] })}>刷新权限</Button>}
       />
-    </div>
+    )
+  }
+
+  if (path === '/' && !can('home.read')) return <Navigate to={landing} replace />
+  if (canVisit(path, can)) return <Outlet />
+
+  if (['/ci', '/workflow-actions', '/daily-pipeline', '/admin'].includes(path)) {
+    const first = firstAllowedPage(can, path)
+    if (first) {
+      // 历史 tab 参数交给原组件解析，再由目标页执行精确权限检查。
+      if (path === '/admin' || (path === '/ci' && new URLSearchParams(search).has('tab'))) {
+        return <Outlet />
+      }
+      return <Navigate to={first + search + hash} replace />
+    }
+  }
+
+  return (
+    <Result
+      status="403"
+      title="无访问权限"
+      subTitle="当前账号无权访问此页面，请联系超级管理员。"
+      extra={<Button type="primary" onClick={() => navigate(landing, { replace: true })}>返回工作台</Button>}
+    />
   )
 }
 
@@ -167,7 +190,37 @@ function NotFoundPage() {
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = localStorage.getItem('access_token')
   const location = useLocation()
-  const { data: currentUser, isLoading, error, refetch } = useCurrentUser()
+  const { data: currentUser, isLoading, error, refetch } = useCurrentUser(true)
+  const identity = currentUser && authorizationScope(currentUser)
+  const [renderedIdentity, setRenderedIdentity] = useState<string>()
+
+  useEffect(() => {
+    if (!identity || identity === renderedIdentity) return
+    // 先卸载旧页面，再清理缓存，防止弹窗与在途数据跨权限复用。
+    enterAuthorizationScope(queryClient, identity)
+    setRenderedIdentity(identity)
+  }, [identity, renderedIdentity])
+
+  useEffect(() => {
+    const recheck = () => { void refetch({ cancelRefetch: false }) }
+    const onSessionChange = (event: StorageEvent) => {
+      if (event.key !== 'access_token' && event.key !== null) return
+      if (localStorage.getItem('access_token')) {
+        // 另一标签页可能已更换账号，先切断原授权，再以当前令牌获取新用户。
+        void queryClient.resetQueries({ queryKey: ['current-user'] })
+      } else {
+        clearPrivateSession()
+        queryClient.clear()
+        window.location.reload()
+      }
+    }
+    window.addEventListener('dashboard:permission-denied', recheck)
+    window.addEventListener('storage', onSessionChange)
+    return () => {
+      window.removeEventListener('dashboard:permission-denied', recheck)
+      window.removeEventListener('storage', onSessionChange)
+    }
+  }, [refetch])
 
   // 首先检查 token 是否存在
   if (!token) {
@@ -185,63 +238,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <UserCheckFailure error={error} retry={() => void refetch()} />
   }
 
-  return <>{children}</>
-}
-
-// 仅管理员路由需要登录和权限
-function AdminRoute({ children }: { children: React.ReactNode }) {
-  const token = localStorage.getItem('access_token')
-  const location = useLocation()
-  const { data: currentUser, isLoading, error, refetch } = useCurrentUser()
-
-  // 首先检查 token 是否存在
-  if (!token) {
-    const target = `${location.pathname}${location.search}${location.hash}`
-    return <Navigate to="/login" replace state={{ from: target }} />
-  }
-
-  // 使用 React Query 获取最新用户信息
-  // 加载中，显示加载状态
-  if (isLoading) {
-    return <LoadingState layout="page" label="正在验证权限…" />
-  }
-
-  if (error || !currentUser) {
-    return <UserCheckFailure error={error} retry={() => void refetch()} />
-  }
-
-  // 检查用户是否为管理员
-  if (currentUser.role !== 'admin' && currentUser.role !== 'super_admin') {
-    return <ForbiddenPage requiredRole="admin" />
-  }
-
-  return <>{children}</>
-}
-
-// 仅超级管理员可访问的路由
-function SuperAdminRoute({ children }: { children: React.ReactNode }) {
-  const token = localStorage.getItem('access_token')
-  const location = useLocation()
-  const { data: currentUser, isLoading, error, refetch } = useCurrentUser()
-
-  if (!token) {
-    const target = `${location.pathname}${location.search}${location.hash}`
-    return <Navigate to="/login" replace state={{ from: target }} />
-  }
-
-  if (isLoading) {
-    return <LoadingState layout="page" label="正在验证权限…" />
-  }
-
-  if (error || !currentUser) {
-    return <UserCheckFailure error={error} retry={() => void refetch()} />
-  }
-
-  if (currentUser.role !== 'super_admin') {
-    return <ForbiddenPage requiredRole="super_admin" />
-  }
-
-  return <>{children}</>
+  if (identity !== renderedIdentity) return <LoadingState layout="page" label="正在更新权限…" />
+  return <Fragment key={identity}>{children}</Fragment>
 }
 
 function App() {
@@ -378,186 +376,104 @@ function App() {
                   </ProtectedRoute>
                 }
               >
-                <Route index element={<Dashboard />} />
-                <Route path="ci" element={<CIRouteLayout />}>
-                  <Route index element={<CIBoard />} />
-                  <Route path="workflow-status" element={<CIBoard section="workflow-status" />} />
-                  <Route path="nightly-cases" element={<CIBoard section="nightly-cases" />} />
-                  <Route path="daily-failure" element={<CIBoard section="daily-failure" />} />
-                  <Route path="agent-evaluation" element={<CIBoard section="agent-evaluation" />} />
-                  <Route path="daily-report" element={<CIBoard section="daily-report" />} />
-                  <Route path="config" element={<CIBoard section="config" />} />
-                  <Route path="config/rules/new" element={<WorkflowRuleEditorPage />} />
-                  <Route path="config/rules/:ruleId/edit" element={<WorkflowRuleEditorPage />} />
-                  <Route path="runs/:runId" element={<WorkflowDetail />} />
-                  <Route path="jobs/:jobId" element={<JobDetail />} />
-                  <Route path="jobs/:workflowName/:jobName" element={<JobRuns />} />
-                </Route>
-                <Route path="runners" element={<RunnerMonitoring />} />
-                <Route path="workflow-actions">
-                  <Route index element={<Navigate to="commands" replace />} />
-                  <Route path="commands" element={<WorkflowCommands />} />
-                  <Route path="commands/new" element={<WorkflowCreatePage />} />
-                  <Route path="commands/:id/edit" element={<WorkflowCreatePage />} />
-                  <Route path="logs" element={<WorkflowActionLogs />} />
-                </Route>
-                <Route path="image-build" element={<ImageBuild />} />
-                <Route path="image-build/collection/runs/:runId" element={<ImageBuildCollectionDetail />} />
-                <Route path="image-build-monitor" element={<ImageBuildMonitor />} />
-                <Route path="daily-pipeline">
-                  <Route index element={<Navigate to="overview" replace />} />
-                  <Route path="overview" element={<DailyPipelineOverview />} />
-                  <Route path="configuration" element={<DailyPipelineConfiguration />} />
-                  <Route path="trigger" element={<Navigate to="/daily-pipeline/configuration" replace />} />
-                  <Route path="collection" element={<DailyPipelineCollection />} />
-                  <Route path="issue-tracking" element={<DailyPipelineIssueTracking />} />
-                  <Route path="agent-evaluation" element={<DailyAgentEvaluation />} />
-                  <Route path="issue-tracking/issues/:issueNumber/progress" element={<IssueProgressPage />} />
-                  <Route path="issue-tracking/cases/:failureId/progress" element={<DailyPipelineProcessingProgress />} />
-                  <Route path="processing-progress" element={<Navigate to="/daily-pipeline/issue-tracking" replace />} />
-                  <Route path="collection/runs/:runId" element={<CollectionDetailPage />} />
-                  <Route path="cases" element={<DailyPipelineCases />} />
-                  <Route path="cases/new" element={<DailyCaseConfig />} />
-                  <Route path="cases/:caseId/edit" element={<DailyCaseEdit />} />
-                </Route>
-                {/* Project Dashboard */}
-                <Route path="project" element={<ProjectBoard />} />
-                {/* Contributor Board - super_admin only */}
-                <Route path="contributor-board" element={<SuperAdminRoute><ContributorBoard /></SuperAdminRoute>} />
-                <Route path="contributor-board/detail/:login" element={<SuperAdminRoute><ContributorDetailPage /></SuperAdminRoute>} />
-                {/* 模型管理页面 */}
-                <Route path="models" element={<Models />} />
-                <Route path="models/:id" element={<ModelDetail />} />
-                {/* 上游测试 */}
-                <Route path="upstream-test" element={<UpstreamTest />} />
-                {/* Issue 看板 */}
-                <Route path="issue-board" element={<IssueBoard />} />
-                <Route path="upstream-test/version" element={<UpstreamVersionDetail />} />
-                <Route path="upstream-test/ci" element={<UpstreamCiDetail />} />
-                <Route path="upstream-test/issues" element={<UpstreamIssueDetail />} />
-                <Route path="upstream-test/landscape" element={<UpstreamLandscape />} />
-                <Route path="upstream-test/feature-review" element={<UpstreamFeatureReview />} />
-                <Route path="resources" element={<ResourceDashboard />} />
-                {/* 告警规则 */}
-                <Route path="alert-rules" element={<AlertRulesManagement />} />
-                {/* 问题定位（所有用户） */}
-                <Route path="issue-diagnosis" element={<IssueDiagnosis />} />
-                {/* 代码度量（所有用户） */}
-                <Route path="code-metrics" element={<CodeMetricsBoard />} />
-                {/* 旧用户统计路由向后兼容重定向 */}
-                <Route path="user-stats" element={<Navigate to="/admin/users/stats" replace />} />
-                {/* GitHub 动态详情页面 */}
-                <Route path="github-activity/:project" element={<GitHubActivityDetail />} />
-                <Route path="github-activity/:project/commits/:sha" element={<CommitAnalysisDetail />} />
-                {/* PR Pipeline Kanban */}
-                <Route path="pr-pipeline" element={<PRPipelineBoard />} />
-                <Route path="pr-pipeline/:prNumber" element={<PRDetail />} />
-                {/* Test Observability Dashboard */}
-                <Route path="test-board" element={<TestObservabilityDashboard />} />
-                {/* 发布件管理 */}
-                <Route path="release-management" element={<ReleaseManagement />} />
-                {/* 构建运行详情 */}
-                <Route path="release-management/runs/:runId" element={<BuildRunDetail />} />
-                {/* 日志中心（仅开发模式） */}
-                {import.meta.env.DEV && <Route path="logs" element={<LogCenter />} />}
+                <Route element={<PermissionBoundary />}>
+                  <Route index element={<Dashboard />} />
+                  <Route path="ci" element={<CIRouteLayout />}>
+                    <Route index element={<CIBoard />} />
+                    <Route path="workflow-status" element={<CIBoard section="workflow-status" />} />
+                    <Route path="nightly-cases" element={<CIBoard section="nightly-cases" />} />
+                    <Route path="daily-failure" element={<CIBoard section="daily-failure" />} />
+                    <Route path="agent-evaluation" element={<CIBoard section="agent-evaluation" />} />
+                    <Route path="daily-report" element={<CIBoard section="daily-report" />} />
+                    <Route path="config" element={<CIBoard section="config" />} />
+                    <Route path="config/rules/new" element={<WorkflowRuleEditorPage />} />
+                    <Route path="config/rules/:ruleId/edit" element={<WorkflowRuleEditorPage />} />
+                    <Route path="runs/:runId" element={<WorkflowDetail />} />
+                    <Route path="jobs/:jobId" element={<JobDetail />} />
+                    <Route path="jobs/:workflowName/:jobName" element={<JobRuns />} />
+                  </Route>
+                  <Route path="runners" element={<RunnerMonitoring />} />
+                  <Route path="workflow-actions">
+                    <Route index element={<Navigate to="commands" replace />} />
+                    <Route path="commands" element={<WorkflowCommands />} />
+                    <Route path="commands/new" element={<WorkflowCreatePage />} />
+                    <Route path="commands/:id/edit" element={<WorkflowCreatePage />} />
+                    <Route path="logs" element={<WorkflowActionLogs />} />
+                  </Route>
+                  <Route path="image-build" element={<ImageBuild />} />
+                  <Route path="image-build/collection/runs/:runId" element={<ImageBuildCollectionDetail />} />
+                  <Route path="image-build-monitor" element={<ImageBuildMonitor />} />
+                  <Route path="daily-pipeline">
+                    <Route index element={<Navigate to="overview" replace />} />
+                    <Route path="overview" element={<DailyPipelineOverview />} />
+                    <Route path="configuration" element={<DailyPipelineConfiguration />} />
+                    <Route path="trigger" element={<Navigate to="/daily-pipeline/configuration" replace />} />
+                    <Route path="collection" element={<DailyPipelineCollection />} />
+                    <Route path="issue-tracking" element={<DailyPipelineIssueTracking />} />
+                    <Route path="agent-evaluation" element={<DailyAgentEvaluation />} />
+                    <Route path="issue-tracking/issues/:issueNumber/progress" element={<IssueProgressPage />} />
+                    <Route path="issue-tracking/cases/:failureId/progress" element={<DailyPipelineProcessingProgress />} />
+                    <Route path="processing-progress" element={<Navigate to="/daily-pipeline/issue-tracking" replace />} />
+                    <Route path="collection/runs/:runId" element={<CollectionDetailPage />} />
+                    <Route path="cases" element={<DailyPipelineCases />} />
+                    <Route path="cases/new" element={<DailyCaseConfig />} />
+                    <Route path="cases/:caseId/edit" element={<DailyCaseEdit />} />
+                  </Route>
+                  {/* Project Dashboard */}
+                  <Route path="project" element={<ProjectBoard />} />
+                  {/* Contributor Board */}
+                  <Route path="contributor-board" element={<ContributorBoard />} />
+                  <Route path="contributor-board/detail/:login" element={<ContributorDetailPage />} />
+                  {/* 模型管理页面 */}
+                  <Route path="models" element={<Models />} />
+                  <Route path="models/:id" element={<ModelDetail />} />
+                  {/* 上游测试 */}
+                  <Route path="upstream-test" element={<UpstreamTest />} />
+                  {/* Issue 看板 */}
+                  <Route path="issue-board" element={<IssueBoard />} />
+                  <Route path="upstream-test/version" element={<UpstreamVersionDetail />} />
+                  <Route path="upstream-test/ci" element={<UpstreamCiDetail />} />
+                  <Route path="upstream-test/issues" element={<UpstreamIssueDetail />} />
+                  <Route path="upstream-test/landscape" element={<UpstreamLandscape />} />
+                  <Route path="upstream-test/feature-review" element={<UpstreamFeatureReview />} />
+                  <Route path="resources" element={<ResourceDashboard />} />
+                  {/* 告警规则 */}
+                  <Route path="alert-rules" element={<AlertRulesManagement />} />
+                  {/* 问题定位 */}
+                  <Route path="issue-diagnosis" element={<IssueDiagnosis />} />
+                  {/* 代码度量 */}
+                  <Route path="code-metrics" element={<CodeMetricsBoard />} />
+                  {/* 旧用户统计路由向后兼容重定向 */}
+                  <Route path="user-stats" element={<Navigate to="/admin/users/stats" replace />} />
+                  {/* GitHub 动态详情页面 */}
+                  <Route path="github-activity/:project" element={<GitHubActivityDetail />} />
+                  <Route path="github-activity/:project/commits/:sha" element={<CommitAnalysisDetail />} />
+                  {/* PR Pipeline Kanban */}
+                  <Route path="pr-pipeline" element={<PRPipelineBoard />} />
+                  <Route path="pr-pipeline/:prNumber" element={<PRDetail />} />
+                  {/* Test Observability Dashboard */}
+                  <Route path="test-board" element={<TestObservabilityDashboard />} />
+                  {/* 发布件管理 */}
+                  <Route path="release-management" element={<ReleaseManagement />} />
+                  {/* 构建运行详情 */}
+                  <Route path="release-management/runs/:runId" element={<BuildRunDetail />} />
+                  {/* 日志中心（仅开发模式） */}
+                  {import.meta.env.DEV && <Route path="logs" element={<LogCenter />} />}
 
-                {/* 仅管理员访问的路由 */}
-                <Route
-                  path="admin"
-                  element={
-                    <AdminRoute>
-                      <Admin />
-                    </AdminRoute>
-                  }
-                />
-                <Route
-                  path="admin/users"
-                  element={
-                    <SuperAdminRoute>
-                      <UserManagement />
-                    </SuperAdminRoute>
-                  }
-                />
-                <Route
-                  path="admin/users/permissions"
-                  element={
-                    <AdminRoute>
-                      <WorkflowActionPermissions />
-                    </AdminRoute>
-                  }
-                />
-                <Route
-                  path="admin/users/stats"
-                  element={
-                    <AdminRoute>
-                      <UserStats />
-                    </AdminRoute>
-                  }
-                />
-                <Route
-                  path="admin/system"
-                  element={
-                    <SuperAdminRoute>
-                      <SystemConfig />
-                    </SuperAdminRoute>
-                  }
-                />
-                <Route path="admin/github-operations" element={<AdminRoute><GitHubOperations /></AdminRoute>} />
-                {/* CI 看板配置（管理员） */}
-                <Route
-                  path="admin/ci-board-config"
-                  element={
-                    <AdminRoute>
-                      <CIBoardConfig />
-                    </AdminRoute>
-                  }
-                />
-                {/* 模型看板配置（管理员） */}
-                <Route
-                  path="admin/model-board-config"
-                  element={
-                    <AdminRoute>
-                      <ModelBoardConfig />
-                    </AdminRoute>
-                  }
-                />
-                {/* 项目看板配置（管理员） */}
-                <Route
-                  path="admin/project-board-config"
-                  element={
-                    <AdminRoute>
-                      <ProjectBoardConfig />
-                    </AdminRoute>
-                  }
-                />
-                {/* 资源看板配置（管理员） */}
-                <Route
-                  path="admin/resource-dashboard-config"
-                  element={
-                    <AdminRoute>
-                      <ResourceDashboardConfig />
-                    </AdminRoute>
-                  }
-                />
-                {/* 通知服务（管理员） */}
-                <Route
-                  path="admin/notifications"
-                  element={
-                    <AdminRoute>
-                      <SmtpConfig />
-                    </AdminRoute>
-                  }
-                />
-                <Route path="admin/smtp-config" element={<Navigate to="/admin/notifications" replace />} />
-                {/* 每日运行报告（管理员） */}
-                <Route
-                  path="admin/daily-report"
-                  element={
-                    <AdminRoute>
-                      <DailyReportConfigPage />
-                    </AdminRoute>
-                  }
-                />
+                  <Route path="admin" element={<Admin />} />
+                  <Route path="admin/users" element={<UserManagement />} />
+                  <Route path="admin/users/permissions" element={<WorkflowActionPermissions />} />
+                  <Route path="admin/users/stats" element={<UserStats />} />
+                  <Route path="admin/system" element={<SystemConfig />} />
+                  <Route path="admin/github-operations" element={<GitHubOperations />} />
+                  <Route path="admin/ci-board-config" element={<CIBoardConfig />} />
+                  <Route path="admin/model-board-config" element={<ModelBoardConfig />} />
+                  <Route path="admin/project-board-config" element={<ProjectBoardConfig />} />
+                  <Route path="admin/resource-dashboard-config" element={<ResourceDashboardConfig />} />
+                  <Route path="admin/notifications" element={<SmtpConfig />} />
+                  <Route path="admin/smtp-config" element={<Navigate to="/admin/notifications" replace />} />
+                  <Route path="admin/daily-report" element={<DailyReportConfigPage />} />
+                </Route>
                 {/* 404 兜底页面（保留工作台导航与深浅色主题） */}
                 <Route path="*" element={<NotFoundPage />} />
               </Route>

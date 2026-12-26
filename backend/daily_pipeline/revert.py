@@ -6,6 +6,8 @@ from sqlalchemy import select
 
 from daily_pipeline.pull_requests import located_pull_request
 from daily_pipeline.tracking import DailyTrackingService, current_node
+from iam.guard import allows
+from iam.store import load_grants
 from infrastructure.clients.daily_pipeline_revert import (
     DailyRevertClient,
     RetryableRevertError,
@@ -95,6 +97,12 @@ async def execute_revert(db, node_id):
         or node.status != "running"
         or execution.status != "running"
     ):
+        return True
+    actor_id = node.execution_user_id
+    grants = (await load_grants(db, actor_id)).get(actor_id) if actor_id else None
+    permissions = grants.access()["permissions"] if grants else []
+    if not all(allows(permissions, code) for code in ("daily.issue.rollback", "daily.issue.external_write")):
+        await tracking.finish_node(identity, False, {}, "执行人缺失、已停用或授权已撤销，请由有权限的成员重试回退")
         return True
     try:
         target = located_pull_request(execution.request_data or {})

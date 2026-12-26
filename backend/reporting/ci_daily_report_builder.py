@@ -1712,7 +1712,6 @@ class CIDailyReportBuilder:
             ) or ledger.get("analysis_status"),
             "analysis_id": analysis.id if analysis else None,
             "analysis_phase": analysis.analysis_phase if analysis else None,
-            "analysis_share_token": analysis.share_token if analysis else None,
             "root_cause_summary": (
                 f"{reportable.root_cause_summary}（降级报告，结论为候选）"
                 if reportable and reportable.quality_status == "degraded" and reportable.root_cause_summary

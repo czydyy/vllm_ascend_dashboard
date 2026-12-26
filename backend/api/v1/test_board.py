@@ -509,14 +509,9 @@ async def _run_derivation_background():
 @router.post("/sync")
 async def trigger_sync(
     request: TestBoardSyncRequest,
+    user: CurrentAdminUser,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
 ):
-    if user.role not in ("admin", "super_admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required",
-        )
     gh = get_github()
     svc = TestBoardService(db, gh)
     count = await svc.parse_ci_results(days_back=request.days_back, force=request.force)
@@ -631,18 +626,16 @@ async def update_case(
 
 @router.post("/derive-issues")
 async def trigger_derive_issues(
+    user: CurrentAdminUser,
     case_id: int | None = None,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
 ):
     """触发"发现问题数"自动推导。
 
     - 不传 case_id：全量推导（后台执行，立即返回 202）
     - 传 case_id：仅推导指定用例（同步返回结果）
-    需 admin/super_admin 权限。
+    需 test.derive 操作权限。
     """
-    if user.role not in ("admin", "super_admin"):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
     from test_board.issues_found_derivator import IssuesFoundDerivator
 
     if case_id:

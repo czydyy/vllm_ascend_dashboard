@@ -21,6 +21,9 @@ async def run():
     await normalize_sources()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=[model.__table__ for model in (DailyPipelineIssue, DailyPipelineVersionFlow, DailyPipelineFailure, DailyPipelineProcessNode, DailyPipelineProcessNodeExecution)], checkfirst=True)
+        node_columns = await conn.run_sync(lambda sync: inspect(sync).get_columns("daily_pipeline_process_nodes"))
+        if not any(column["name"] == "execution_user_id" for column in node_columns):
+            await conn.execute(text("ALTER TABLE daily_pipeline_process_nodes ADD COLUMN execution_user_id INT NULL"))
         case_columns = await conn.run_sync(lambda sync: inspect(sync).get_columns("daily_pipeline_test_cases"))
         if not any(column["name"] == "auto_disabled" for column in case_columns):
             await conn.execute(text("ALTER TABLE daily_pipeline_test_cases ADD COLUMN auto_disabled BOOLEAN NOT NULL DEFAULT 0"))

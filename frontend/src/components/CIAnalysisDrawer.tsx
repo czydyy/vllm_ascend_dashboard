@@ -1,3 +1,5 @@
+import { CIReportShare } from './CIReportShare'
+import { usePermissions } from '../hooks/usePermissions'
 import React, { useEffect, useState, type ReactNode } from 'react'
 import { LoadingState } from './LoadingFeedback'
 import { QueryFailure } from './QueryFailure'
@@ -68,6 +70,7 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
   jobUrl,
   existingAnalysis,
 }) => {
+  const can = usePermissions()
   const [analysisId, setAnalysisId] = useState<number | null>(
     existingAnalysis?.id || initialAnalysisId || null,
   )
@@ -76,8 +79,8 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
     setAnalysisId(existingAnalysis?.id || initialAnalysisId || null)
   }, [jobId, initialAnalysisId, existingAnalysis?.id])
 
-  const analysisQuery = useFailureAnalysis(open ? analysisId : null)
-  const jobQuery = useJobFailureAnalysis(open && !analysisId ? jobId : null)
+  const analysisQuery = useFailureAnalysis(open && can('ci.failure.report') ? analysisId : null)
+  const jobQuery = useJobFailureAnalysis(open && can('ci.failure.report') && !analysisId ? jobId : null)
   const recordQuery = analysisId ? analysisQuery : jobQuery
   const currentAnalysis = recordQuery.data || (analysisId && existingAnalysis?.id !== analysisId ? null : existingAnalysis) || null
   const effectiveJobId = jobId || currentAnalysis?.job_id || null
@@ -232,7 +235,7 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
           description={analyzeMutation.isPending ? '正在提交分析任务…' : '暂无分析记录'}
           style={{ padding: '48px 0' }}
         >
-          <Button
+          {can('ci.failure.analyze') && <Button
             size="small"
             type="primary"
             loading={analyzeMutation.isPending}
@@ -240,7 +243,7 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
             onClick={handleAnalyze}
           >
             开始分析
-          </Button>
+          </Button>}
         </Empty>
       ) : (
         <div>
@@ -456,7 +459,10 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
           )}
 
           <div className="ci-analysis-actions">
-            {currentAnalysis.analysis_status === 'analyzing' ? (
+            {can('ci.failure.share') && currentAnalysis.analysis_status === 'completed' && (
+              <CIReportShare key={currentAnalysis.id} id={currentAnalysis.id} />
+            )}
+            {currentAnalysis.analysis_status === 'analyzing' ? can('ci.failure.cancel') && (
               <Button
                 size="small"
                 danger
@@ -466,7 +472,7 @@ export const CIAnalysisDrawer: React.FC<CIAnalysisDrawerProps> = ({
               >
                 取消分析
               </Button>
-            ) : (
+            ) : can('ci.failure.analyze') && (
               <Button
                 size="small"
                 type="primary"

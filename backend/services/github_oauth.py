@@ -588,15 +588,17 @@ def _sanitize_github_username(gh_login: str, gh_id: str) -> str:
 
 
 async def _allocate_unique_username(db: AsyncSession, gh_login: str, gh_id: str) -> str:
+    from iam.store import name_retired
+
     base = _sanitize_github_username(gh_login, gh_id)
     candidates = [base] + [f"{base}_{idx}"[:50] for idx in range(2, 20)] + [f"gh_{gh_id}"[:50]]
     for candidate in candidates:
         exists = (
             await db.execute(select(User.id).where(User.username == candidate))
         ).scalar_one_or_none()
-        if exists is None:
+        if exists is None and not await name_retired(db, candidate):
             return candidate
-    return f"gh_{gh_id}_{secrets.token_hex(3)}"[:50]
+    raise HTTPException(409, "无法分配唯一的用户名，请联系管理员")
 
 
 async def find_or_create_github_user(

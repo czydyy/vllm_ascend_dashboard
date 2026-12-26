@@ -12,7 +12,7 @@ import {
 import { useSmtpConfig, useUpdateSmtpConfig } from '../hooks/useSmtpConfig'
 import type { SmtpConfigUpdate, SmtpTestResult } from '../services/smtpConfig'
 import { testSmtpConnection } from '../services/smtpConfig'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { useSmsConfig, useVoiceConfig } from '../hooks/useNotifications'
 import ContactsPanel from '../components/notifications/ContactsPanel'
 import DeliveriesPanel from '../components/notifications/DeliveriesPanel'
@@ -48,20 +48,22 @@ interface NavGroup {
 }
 
 function SmtpConfigPage() {
-  const { data: currentUser } = useCurrentUser()
-  const isSuperAdmin = currentUser?.role === 'super_admin'
-  const isAdmin = currentUser?.role === 'admin' || isSuperAdmin
+  const can = usePermissions()
+  const canReadMail = can('system.read')
+  const canEditMail = can('system.smtp')
+  const canChannels = can('notify.channel')
+  const canContacts = can('notify.contacts')
 
-  const { data: config, isLoading } = useSmtpConfig()
-  const { data: smsConfig } = useSmsConfig()
-  const { data: voiceConfig } = useVoiceConfig()
+  const { data: config, isLoading } = useSmtpConfig(canReadMail)
+  const { data: smsConfig } = useSmsConfig(canChannels)
+  const { data: voiceConfig } = useVoiceConfig(canChannels)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<SmtpTestResult | null>(null)
   const updateConfig = useUpdateSmtpConfig()
 
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
-  const [activeTab, setActiveTab] = useState<NotificationTabKey>('email')
+  const [activeTab, setActiveTab] = useState<NotificationTabKey>(canReadMail ? 'email' : canChannels ? 'sms' : 'policy')
   const tabRefs = useRef<Partial<Record<NotificationTabKey, HTMLButtonElement | null>>>({})
 
   const emailReady = Boolean(config?.smtp_host)
@@ -69,7 +71,7 @@ function SmtpConfigPage() {
   const voiceReady = Boolean(voiceConfig?.enabled)
   const readyCount = [emailReady, smsReady, voiceReady].filter(Boolean).length
 
-  const navGroups = useMemo<NavGroup[]>(() => [
+  const allGroups = useMemo<NavGroup[]>(() => [
     {
       id: 'channels',
       title: '通知通道',
@@ -97,6 +99,15 @@ function SmtpConfigPage() {
       ],
     },
   ], [emailReady, smsReady, voiceReady])
+
+  const navGroups = useMemo(() => allGroups.map(group => ({
+    ...group,
+    items: group.items.filter(item => {
+      if (item.key === 'email') return canReadMail
+      if (item.key === 'sms' || item.key === 'voice') return canChannels
+      return item.key !== 'contacts' || canContacts
+    }),
+  })).filter(group => group.items.length), [allGroups, canChannels, canContacts, canReadMail])
 
   const flatNavKeys = useMemo(
     () => navGroups.flatMap((group) => group.items.map((item) => item.key)),
@@ -163,14 +174,6 @@ function SmtpConfigPage() {
     }
   }
 
-  if (!isAdmin) {
-    return (
-      <Card>
-        <Alert type="error" message="权限不足" description="仅管理员可访问通知服务" showIcon />
-      </Card>
-    )
-  }
-
   return (
     <div className="notification-center ws-container-scope ws-stack">
       <div className="nc-page-header">
@@ -184,13 +187,13 @@ function SmtpConfigPage() {
           </div>
         </div>
         <div className="nc-status-strip">
-          <Tag
+          {canReadMail && canChannels && (<Tag
             bordered={false}
             color={readyCount === 3 ? 'success' : readyCount > 0 ? 'processing' : 'warning'}
             style={{ borderRadius: 12, paddingInline: 10 }}
           >
             通道就绪 {readyCount} / 3
-          </Tag>
+          </Tag>)}
         </div>
       </div>
 
@@ -255,7 +258,7 @@ function SmtpConfigPage() {
                 icon={<MailOutlined />}
                 title="邮件通道"
                 description="SMTP 配置供每日运行报告和告警通知共用，修改后立即生效。"
-                actions={isSuperAdmin ? (
+                actions={canEditMail ? (
                   <>
                     <Button
                       icon={<ExperimentOutlined />}
@@ -292,8 +295,8 @@ function SmtpConfigPage() {
                 ) : undefined}
               />
 
-              {!isSuperAdmin && (
-                <Alert type="warning" message="仅超级管理员可修改 SMTP 配置" showIcon className="nc-callout nc-callout-full" />
+              {!canEditMail && (
+                <Alert type="warning" message="当前仅可查看 SMTP 配置" showIcon className="nc-callout nc-callout-full" />
               )}
 
               {isLoading ? (
@@ -303,7 +306,7 @@ function SmtpConfigPage() {
               ) : (
                 <div className="ws-bento-8-4 ws-bento-align-start nc-email-bento">
                   <div className="nc-email-forms">
-                    <Form form={form} layout="vertical" disabled={!isSuperAdmin}>
+                    <Form form={form} layout="vertical" disabled={!canEditMail}>
                       <SectionCard
                         icon={<MailOutlined />}
                         title="连接参数"
@@ -442,6 +445,7 @@ function SmtpConfigPage() {
                           <button
                             type="button"
                             className="nc-chain-node"
+                            disabled={!canChannels}
                             onClick={() => setActiveTab('voice')}
                           >
                             <span className="nc-chain-node-main">
@@ -462,6 +466,7 @@ function SmtpConfigPage() {
                           <button
                             type="button"
                             className="nc-chain-node"
+                            disabled={!canChannels}
                             onClick={() => setActiveTab('sms')}
                           >
                             <span className="nc-chain-node-main">
@@ -497,12 +502,12 @@ function SmtpConfigPage() {
               )}
             </Card>
           )}
-          {activeTab === 'contacts' && <ContactsPanel />}
+          {canContacts && activeTab === 'contacts' && <ContactsPanel />}
           {activeTab === 'deliveries' && <DeliveriesPanel />}
           {activeTab === 'policy' && <PolicyPanel />}
           {activeTab === 'metrics' && <MetricsPanel />}
-          {activeTab === 'sms' && <SmsPanel />}
-          {activeTab === 'voice' && <VoicePanel />}
+          {canChannels && activeTab === 'sms' && <SmsPanel />}
+          {canChannels && activeTab === 'voice' && <VoicePanel />}
           {activeTab === 'mock-inbox' && <InboxPanel />}
         </div>
       </div>

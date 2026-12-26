@@ -37,7 +37,7 @@ import {
   useWorkflowStatusBranchCards,
   useWorkflowStatusRuns,
 } from '../hooks/useCI'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import {
   getWorkflowStatusCategoryLabel,
   refreshActiveWorkflowRuns,
@@ -226,14 +226,16 @@ export default function WorkflowStatusPanel() {
   const [archivesOpen, setArchivesOpen] = useState(false)
   const syncStartedAtRef = useRef<number>(0)
   const [modal, modalHolder] = Modal.useModal()
-  const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
+  const can = usePermissions()
+  const canSync = can('ci.workflow.refresh')
+  const canRerunFailed = can('ci.workflow.rerun_failed')
+  const canDelete = can('ci.workflow.delete')
   const actionsPermissionQuery = useQuery({
-    queryKey: ['workflow-actions', 'permission'],
+    queryKey: ['workflow-actions-permission'],
     queryFn: getMyActionsPermission,
-    staleTime: 5 * 60_000,
+    enabled: canRerunFailed,
   })
-  const canOperateActions = actionsPermissionQuery.data === true
+  const canOperateActions = canRerunFailed && !actionsPermissionQuery.isError && actionsPermissionQuery.data === true
 
   const queryParams = useMemo(() => ({
     start_time: dateRange[0] ? dateRange[0].startOf('day').toISOString() : undefined,
@@ -351,7 +353,7 @@ export default function WorkflowStatusPanel() {
   }, [queryClient, refetchActiveView, syncProgress, syncTaskId, syncing])
 
   const handleSyncNow = async () => {
-    if (syncing) return
+    if (!canSync || syncing) return
     setSyncing(true)
     syncStartedAtRef.current = Date.now()
     try {
@@ -389,7 +391,7 @@ export default function WorkflowStatusPanel() {
       if (document.hidden || autoUpdatingRef.current) return
       autoUpdatingRef.current = true
       try {
-        const res = await refreshActiveWorkflowRuns()
+        const res = canSync ? await refreshActiveWorkflowRuns() : undefined
         if (active && res && res.updated > 0) {
           void queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
           void queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
@@ -410,12 +412,13 @@ export default function WorkflowStatusPanel() {
       active = false
       window.clearInterval(timer)
     }
-  }, [autoRefresh, queryClient, refreshInterval, refetchActiveView])
+  }, [canSync, autoRefresh, queryClient, refreshInterval, refetchActiveView])
 
   const visibleRuns = runsQuery.data?.items || []
   const totalRuns = runsQuery.data?.total ?? 0
 
   const handleRefreshRun = async (run: WorkflowStatusRun) => {
+    if (!canSync) return
     if (run.status === 'completed' && run.conclusion === 'success') {
       return
     }
@@ -438,6 +441,7 @@ export default function WorkflowStatusPanel() {
   }
 
   const handleRerunFailedJobs = async (run: WorkflowStatusRun) => {
+    if (!canOperateActions) return
     setRerunningRunId(run.run_id)
     try {
       const res = await rerunMutation.mutateAsync(run.run_id)
@@ -457,7 +461,7 @@ export default function WorkflowStatusPanel() {
   }
 
   const handleDeleteRuns = async (runIds: number[]) => {
-    if (!isAdmin || runIds.length === 0) return
+    if (!canDelete || runIds.length === 0) return
     try {
       const res = await deleteMutation.mutateAsync(runIds)
       const deletedSet = new Set(runIds)
@@ -470,7 +474,7 @@ export default function WorkflowStatusPanel() {
   }
 
   const confirmBatchDelete = () => {
-    if (!isAdmin || selectedRunIds.length === 0) return
+    if (!canDelete || selectedRunIds.length === 0) return
     modal.confirm({
       title: `确定删除选中的 ${selectedRunIds.length} 条 Workflow 记录？`,
       content: '关联的 Job 与失败追踪记录将同步清理。',
@@ -656,7 +660,7 @@ export default function WorkflowStatusPanel() {
         const rerunDisabledReason = isImageRun
           ? '镜像构建不支持重跑'
           : !canOperateActions
-            ? '需要 Actions 模块操作权限'
+            ? '需要重跑权限和 Actions 专项授权'
             : run.status !== 'completed'
               ? '运行中，暂不可重跑'
               : !hasFailures
@@ -666,7 +670,7 @@ export default function WorkflowStatusPanel() {
           <Space size={4}>
             <Button
               size="small"
-              disabled={isSucceeded}
+              disabled={!canSync || isSucceeded}
               loading={refreshingRunId === run.run_id}
               onClick={() => void handleRefreshRun(run)}
             >
@@ -701,7 +705,7 @@ export default function WorkflowStatusPanel() {
                 </span>
               </Tooltip>
             )}
-            {isAdmin ? (
+            {canDelete ? (
               <Popconfirm
                 title={`确定删除 Run #${run.run_id}？`}
                 okText="删除"
@@ -839,9 +843,9 @@ export default function WorkflowStatusPanel() {
               <span className="ci-filter-label">秒</span>
             </div>
             <span className="ws-command-bar__divider" aria-hidden="true" />
-            <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('/ci/config?tab=rules')}>
+            {can('ci.config.read') && can('ci.workflow.watch_view') && <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('/ci/config?tab=rules')}>
               关注配置
-            </Button>
+            </Button>}
             {viewMode === 'branch' && (
               <>
                 <Button
@@ -864,7 +868,7 @@ export default function WorkflowStatusPanel() {
                 </Tooltip>
               </>
             )}
-            <Tooltip title="立即按配置采集最新 Workflow 数据入库并刷新">
+            {canSync && <Tooltip title="立即按配置采集最新 Workflow 数据入库并刷新">
               <Button
                 type="primary"
                 size="small"
@@ -874,7 +878,7 @@ export default function WorkflowStatusPanel() {
               >
                 {syncButtonLabel}
               </Button>
-            </Tooltip>
+            </Tooltip>}
           </div>
         </div>
 
@@ -939,7 +943,7 @@ export default function WorkflowStatusPanel() {
                 已启用规则过滤（{runsQuery.data.enabled_rule_count} 条）
               </Tag>
             )}
-            {viewMode === 'list' && isAdmin && selectedRunIds.length > 0 && (
+            {viewMode === 'list' && canDelete && selectedRunIds.length > 0 && (
               <Space size={6}>
                 <Button
                   size="small"
@@ -989,7 +993,7 @@ export default function WorkflowStatusPanel() {
                       columns={columns}
                       dataSource={visibleRuns}
                       rowKey="run_id"
-                      rowSelection={isAdmin ? {
+                      rowSelection={canDelete ? {
                         selectedRowKeys: selectedRunIds,
                         preserveSelectedRowKeys: true,
                         onChange: (keys) => setSelectedRunIds(keys.map(Number)),

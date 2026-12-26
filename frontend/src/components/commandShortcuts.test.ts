@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { permissionCheck } from '../utils/routeAccess'
 import { getNavigation } from './navigation'
 import {
   MAX_PINNED_PATHS,
@@ -38,10 +39,14 @@ function createMemoryStorage(): Storage {
 }
 
 describe('commandPalette helpers', () => {
-  it('flattens role-filtered navigation leaves without dynamic detail routes or duplicates', () => {
-    const userEntries = flattenNavigationCommands(getNavigation('user'))
-    const adminEntries = flattenNavigationCommands(getNavigation('admin'))
-    const superEntries = flattenNavigationCommands(getNavigation('super_admin'))
+  const all = () => true
+  const partial = (code: string) => !['iam.user.read', 'system.read', 'contributor.read'].includes(code)
+  const standard = permissionCheck(['runner.read', 'ci.workflow.read'])
+
+  it('flattens permission-filtered navigation leaves without dynamic detail routes or duplicates', () => {
+    const userEntries = flattenNavigationCommands(getNavigation(standard))
+    const adminEntries = flattenNavigationCommands(getNavigation(partial))
+    const superEntries = flattenNavigationCommands(getNavigation(all))
 
     expect(userEntries.some(item => item.path === '/ci/workflow-status')).toBe(true)
     expect(userEntries.some(item => item.path === '/runners')).toBe(true)
@@ -68,7 +73,7 @@ describe('commandPalette helpers', () => {
   })
 
   it('matches Chinese labels, English aliases, IAM shortcuts, and multi-token queries', () => {
-    const entries = flattenNavigationCommands(getNavigation('super_admin'))
+    const entries = flattenNavigationCommands(getNavigation(all))
 
     expect(filterCommandItems(entries, 'runner')[0]?.path).toBe('/runners')
     expect(filterCommandItems(entries, 'smtp').some(item => item.path === '/admin/notifications')).toBe(true)
@@ -87,9 +92,18 @@ describe('commandPalette helpers', () => {
     expect(filterCommandItems(entries, '不存在的神秘功能')).toEqual([])
   })
 
+  it('protects ID jumps, home shortcuts and diagnosis actions independently of search matches', () => {
+    const actions = buildQuickActions({ navTheme: 'light', isShortcutsHome: false }, standard)
+    expect(actions.map(a => a.id)).toEqual(['toggle-theme', 'open-appearance'])
+    expect(parseEntityShortcut('#584', standard)).toBeNull()
+    expect(parseEntityShortcut('model 42', standard)).toBeNull()
+    expect(parseEntityShortcut('job 12345', standard)?.path).toBe('/ci/jobs/12345')
+    expect(parseEntityShortcut('run 12345', permissionCheck([]))).toBeNull()
+  })
+
   it('builds and filters Quick Actions for theme, appearance, AI diagnosis, and home views', () => {
-    const lightOverviewActions = buildQuickActions({ navTheme: 'light', isShortcutsHome: false })
-    const darkShortcutsActions = buildQuickActions({ navTheme: 'realDark', isShortcutsHome: true })
+    const lightOverviewActions = buildQuickActions({ navTheme: 'light', isShortcutsHome: false }, all)
+    const darkShortcutsActions = buildQuickActions({ navTheme: 'realDark', isShortcutsHome: true }, all)
 
     expect(lightOverviewActions.map(a => a.id)).toEqual([
       'toggle-theme',
@@ -121,35 +135,35 @@ describe('commandPalette helpers', () => {
   })
 
   it('parses PR, CI run, job, and model quick-jump shortcuts', () => {
-    expect(parseEntityShortcut('#584')).toMatchObject({
+    expect(parseEntityShortcut('#584', all)).toMatchObject({
       path: '/pr-pipeline/584',
       badge: 'PR',
     })
-    expect(parseEntityShortcut('pr 1024')).toMatchObject({
+    expect(parseEntityShortcut('pr 1024', all)).toMatchObject({
       path: '/pr-pipeline/1024',
       badge: 'PR',
     })
-    expect(parseEntityShortcut('584')).toMatchObject({
+    expect(parseEntityShortcut('584', all)).toMatchObject({
       path: '/pr-pipeline/584',
       badge: 'PR',
     })
-    expect(parseEntityShortcut('run 51689768091')).toMatchObject({
+    expect(parseEntityShortcut('run 51689768091', all)).toMatchObject({
       path: '/ci/runs/51689768091',
       badge: 'Run',
     })
-    expect(parseEntityShortcut('51689768091')).toMatchObject({
+    expect(parseEntityShortcut('51689768091', all)).toMatchObject({
       path: '/ci/runs/51689768091',
       badge: 'Run',
     })
-    expect(parseEntityShortcut('job 98765432')).toMatchObject({
+    expect(parseEntityShortcut('job 98765432', all)).toMatchObject({
       path: '/ci/jobs/98765432',
       badge: 'Job',
     })
-    expect(parseEntityShortcut('model 42')).toMatchObject({
+    expect(parseEntityShortcut('model 42', all)).toMatchObject({
       path: '/models/42',
       badge: 'Model',
     })
-    expect(parseEntityShortcut('models')).toBeNull()
+    expect(parseEntityShortcut('models', all)).toBeNull()
   })
 
   it('persists pinned and recent paths with deduplication and bounds', () => {

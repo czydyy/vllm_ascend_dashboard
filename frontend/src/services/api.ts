@@ -1,3 +1,4 @@
+import { clearPrivateSession } from '../utils/authorizationScope'
 import axios, { AxiosError, AxiosResponse } from 'axios'
 import { appUrl } from '../utils/basePath'
 
@@ -28,7 +29,31 @@ export const longTimeoutApiClient = axios.create({
 
 const isPublicAuth = (url?: string) => url === '/auth/login' || url === '/auth/register'
 
+export function clearSession() {
+  clearPrivateSession()
+  localStorage.removeItem('access_token')
+  localStorage.removeItem('refresh_token')
+  localStorage.removeItem('user_info')
+}
+
+export function notifyPermissionDenied() {
+  if (typeof window !== 'undefined' && localStorage.getItem('access_token')) {
+    window.dispatchEvent(new Event('dashboard:permission-denied'))
+  }
+}
+
 for (const client of [apiClient, longTimeoutApiClient]) {
+  // 业务接口 403 表示授权不足，不是会话失效。只刷新权限，不能重放请求或登出。
+  client.interceptors.response.use(undefined, (error: AxiosError) => {
+    const url = error.config?.url
+    if (error.response?.status === 428 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('dashboard:reauthenticate'))
+    }
+    if (error.response?.status === 403 && url && !url.startsWith('/auth/')) {
+      notifyPermissionDenied()
+    }
+    return Promise.reject(error)
+  })
   client.interceptors.request.use((config) => {
     // Breakpoints can pause the entire API worker during local development.
     if (import.meta.env.DEV) config.timeout = 0
@@ -94,8 +119,7 @@ apiClient.interceptors.response.use(
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       // 如果是重复刷新 token 的请求，或者没有 refresh token，跳转登录
       if (originalRequest.url?.includes('/auth/refresh')) {
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
+        clearSession()
         if (!window.location.pathname.endsWith('/login')) {
           window.location.href = appUrl('/login')
         }
@@ -139,6 +163,12 @@ apiClient.interceptors.response.use(
 
         const { access_token, refresh_token: new_refresh_token } = response.data
 
+        // 退出登录或切换账号后，禁止旧刷新请求写回会话及重放队列。
+        if (localStorage.getItem('refresh_token') !== refreshToken) {
+          onTokenRefreshFailed(error)
+          return Promise.reject(error)
+        }
+
         // 保存新的 token
         localStorage.setItem('access_token', access_token)
         localStorage.setItem('refresh_token', new_refresh_token)
@@ -151,9 +181,8 @@ apiClient.interceptors.response.use(
         return apiClient(originalRequest)
       } catch (refreshError) {
         onTokenRefreshFailed(refreshError)
-        if (credentialsRejected(refreshError)) {
-          localStorage.removeItem('access_token')
-          localStorage.removeItem('refresh_token')
+        if (credentialsRejected(refreshError) && localStorage.getItem('refresh_token') === refreshToken) {
+          clearSession()
           if (!window.location.pathname.endsWith('/login')) {
             window.location.href = appUrl('/login')
           }

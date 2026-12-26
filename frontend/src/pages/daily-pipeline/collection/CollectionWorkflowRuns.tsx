@@ -1,14 +1,14 @@
 import { Button, Popconfirm, Tag, message } from 'antd'
 import { isAxiosError } from 'axios'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useRerunDailyWorkflow } from '../../../hooks/useDailyPipeline'
 import type { CollectedWorkflowRun } from '../../../types/dailyPipeline'
 import { executionResult } from './collectionDisplay'
 
 export default function CollectionWorkflowRuns({ runId, runs }: { runId: string; runs: CollectedWorkflowRun[] }) {
-  const { data: user } = useCurrentUser()
+  const can = usePermissions()
   const rerun = useRerunDailyWorkflow()
-  const canManage = user?.role === 'admin' || user?.role === 'super_admin'
+  const canManage = can('daily.collection.rerun')
 
   const submit = async (sourceRunId: string) => {
     try {

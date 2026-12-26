@@ -25,17 +25,16 @@ import {
   SettingOutlined,
   TeamOutlined,
 } from '@ant-design/icons'
+import { canVisit, type Can } from '../utils/routeAccess'
 import { appUrl } from '../utils/basePath'
 import { normalizeCommandPath } from './commandShortcuts'
 
 export type NavItem = MenuDataItem & {
-  access?: 'admin' | 'super_admin'
   details?: Record<string, string>
   children?: NavItem[]
 }
 
-// Menu order, access, breadcrumbs and detail-page ownership live together.
-// Route guards in App.tsx remain the authority for page access.
+// This tree controls display order and breadcrumbs; routeAccess owns permissions.
 const navigation: NavItem[] = [
   { path: '/', icon: <DashboardOutlined />, name: '运营总览' },
   {
@@ -101,7 +100,7 @@ const navigation: NavItem[] = [
         ],
       },
       { path: '/release-management', icon: <CloudUploadOutlined />, name: '发布件管理' },
-      { path: '/contributor-board', icon: <CodeOutlined />, name: '贡献者分析', access: 'super_admin' },
+      { path: '/contributor-board', icon: <CodeOutlined />, name: '贡献者分析' },
     ],
   },
   {
@@ -133,15 +132,14 @@ const navigation: NavItem[] = [
     key: 'management',
     icon: <SettingOutlined />,
     name: '管理中心',
-    access: 'admin',
     children: [
       {
         key: 'admin-iam',
         icon: <TeamOutlined />,
         name: '用户与权限',
         children: [
-          { path: '/admin/users', name: '用户管理', access: 'super_admin' },
-          { path: '/admin/users/permissions', name: '权限与授权' },
+          { path: '/admin/users', name: '用户管理' },
+          { path: '/admin/users/permissions', name: '权限中心' },
           { path: '/admin/users/stats', name: '使用统计' },
         ],
       },
@@ -156,7 +154,7 @@ const navigation: NavItem[] = [
           { path: '/admin/resource-dashboard-config', name: '资源看板配置' },
         ],
       },
-      { path: '/admin/system', icon: <SettingOutlined />, name: '系统配置', access: 'super_admin' },
+      { path: '/admin/system', icon: <SettingOutlined />, name: '系统配置' },
       { path: '/admin/notifications', icon: <NotificationOutlined />, name: '通知服务' },
       { path: '/admin/daily-report', icon: <SendOutlined />, name: '运行日报推送' },
       { path: '/admin/github-operations', icon: <GithubOutlined />, name: 'GitHub 操作记录' },
@@ -173,14 +171,11 @@ export interface PageContext {
   isDetail: boolean
 }
 
-export function filterNavigationItems(items: NavItem[], role?: string): NavItem[] {
+export function filterNavigationItems(items: NavItem[], can: Can): NavItem[] {
   const result: NavItem[] = []
   for (const item of items) {
-    if (item.access && role !== 'super_admin' && role !== item.access) {
-      continue
-    }
     if (item.children) {
-      const filteredChildren = filterNavigationItems(item.children, role)
+      const filteredChildren = filterNavigationItems(item.children, can)
       if (filteredChildren.length === 0) {
         continue
       }
@@ -189,7 +184,7 @@ export function filterNavigationItems(items: NavItem[], role?: string): NavItem[
         key: item.key ?? item.path,
         children: filteredChildren,
       })
-    } else {
+    } else if (item.path && canVisit(item.path, can)) {
       result.push({
         ...item,
         key: item.key ?? item.path,
@@ -199,8 +194,8 @@ export function filterNavigationItems(items: NavItem[], role?: string): NavItem[
   return result
 }
 
-export function getNavigation(role?: string): NavItem[] {
-  return filterNavigationItems(navigation, role)
+export function getNavigation(can: Can): NavItem[] {
+  return filterNavigationItems(navigation, can)
 }
 
 export function getFirstLeafPath(item: NavItem): string | undefined {
@@ -230,9 +225,9 @@ export function getMenuDestination(
   return key
 }
 
-export function getSectionTarget(section: NavItem, remembered?: string) {
+export function getSectionTarget(section: NavItem, can: Can, remembered?: string) {
   // Session history may predate a permission change.
-  if (remembered && getPageContext([section], remembered.split(/[?#]/)[0]).sectionKey === section.key) {
+  if (remembered && canVisit(remembered, can) && getPageContext([section], remembered.split(/[?#]/)[0]).sectionKey === section.key) {
     return remembered
   }
   return getFirstLeafPath(section)

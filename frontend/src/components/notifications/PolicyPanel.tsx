@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { errorText, responseErrorText } from '../../utils/requestError'
 import { useEffect } from 'react'
 import {
@@ -14,8 +15,9 @@ import { PanelHeader, SectionCard, ToggleRow } from './ui'
 const toTime = (value?: string) => (value ? dayjs(`2000-01-01 ${value}`) : null)
 
 export default function PolicyPanel() {
+  const can = usePermissions()
   const { data, isLoading, refetch } = usePolicy()
-  const groupsQuery = useGroups()
+  const groupsQuery = useGroups(can('notify.contacts'))
   const updatePolicy = useUpdatePolicy()
   const [form] = Form.useForm()
   const groups = groupsQuery.data ?? []
@@ -53,13 +55,13 @@ export default function PolicyPanel() {
         title="通知策略"
         description="控制静默时段、重复提醒冷却、告警风暴抑制和失败升级。"
         actions={
-          <Button type="primary" icon={<SaveOutlined />} loading={updatePolicy.isPending} onClick={save}>
+          can('notify.channel') && <Button type="primary" icon={<SaveOutlined />} loading={updatePolicy.isPending} onClick={save}>
             保存策略
           </Button>
         }
       />
 
-      <Form form={form} layout="vertical">
+      <Form form={form} layout="vertical" disabled={!can('notify.channel')}>
         <SectionCard
           icon={<ClockCircleOutlined />}
           title="静默时段"

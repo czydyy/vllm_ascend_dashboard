@@ -1724,3 +1724,7 @@ class RunnerHealthSnapshot(Base):
     __table_args__ = (
         Index("ix_runner_health_repo_captured", "repository", "captured_at"),
     )
+
+
+# Register session and grant tables for bootstrap, including when imported via iam.models.
+import iam.models as _iam_models  # noqa: E402,F401

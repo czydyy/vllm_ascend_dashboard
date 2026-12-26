@@ -1,11 +1,21 @@
+import logging
+import secrets
+from functools import lru_cache
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi import Path as ApiPath
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 
-from api.deps import CurrentAdminUser, CurrentUser, DbSession
+from api.deps import (
+    CurrentAdminUser,
+    CurrentSuperAdminUser,
+    CurrentUser,
+    DbSession,
+    get_current_user,
+)
 from api.v1.daily_analysis import router as analysis_router
 from daily_pipeline.case_recommendation.service import (
     RecommendationConflict,
@@ -42,7 +52,10 @@ from daily_pipeline.trigger_config import (
 from daily_pipeline.version_resolution import submit_version_action
 from daily_pipeline.workflow_config import WorkflowSyncBusy, sync_daily_workflow
 from daily_pipeline.workflow_rerun import rerun_failed_workflow
+from iam.guard import require
+from iam.store import audit
 from infrastructure.clients.daily_pipeline_scheduler import SchedulerUpdateError
+from infrastructure.core.config import settings
 from infrastructure.core.github_audit import (
     GITHUB_AUDIT_UNAVAILABLE_MESSAGE,
     GitHubAuditUnavailable,
@@ -170,6 +183,7 @@ class ScheduleInput(BaseModel):
 
 
 class TriggerTokenInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     githubToken: SecretStr | None = Field(default=None, max_length=4096)
 
 
@@ -179,7 +193,7 @@ class TriggerConfigInput(TriggerTokenInput):
 
 
 @router.post("/trigger-config/test-connection")
-async def test_connection(body: TriggerTokenInput, user: CurrentAdminUser, db: DbSession):
+async def test_connection(body: TriggerTokenInput, user: CurrentSuperAdminUser, db: DbSession):
     token = body.githubToken.get_secret_value().strip() if body.githubToken else None
     try:
         return await check_trigger_connection(db, token)
@@ -203,8 +217,11 @@ async def get_trigger_config(user: CurrentUser, db: DbSession):
 
 
 @router.put("/trigger-config")
-async def update_trigger_config(body: TriggerConfigInput, user: CurrentAdminUser, db: DbSession):
+async def update_trigger_config(body: TriggerConfigInput, user: CurrentAdminUser, db: DbSession, request: Request):
     token = body.githubToken.get_secret_value().strip() if body.githubToken else None
+    if token:
+        require(request, "daily.config.credential")
+        await audit(db, user.id, "daily.config.credential", "daily:github", {}, {"replaced": True}, "更换 GitHub 凭据")
     try:
         return await save_trigger_config(db, body.cron, token, body.workflowInputs)
     except SchedulerUpdateError as exc:
@@ -536,10 +553,11 @@ class VersionFlowActionInput(BaseModel):
 @router.post("/failed-cases/{failure_id}/version-flow")
 async def update_failed_case_version_flow(
     failure_id: Annotated[int, ApiPath(gt=0)], body: VersionFlowActionInput, user: CurrentAdminUser, db: DbSession,
+    request: Request,
 ):
     try:
         return await submit_version_action(
-            DailyTrackingService(db), failure_id, body.action, user.username, body.model_dump(exclude_none=True),
+            _tracking(db, request, user), failure_id, body.action, user.username, body.model_dump(exclude_none=True),
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
@@ -595,7 +613,8 @@ class IssueNumbers(BaseModel):
 
 
 @router.post("/issues/close")
-async def close_tracking_issues(body: IssueNumbers, user: CurrentAdminUser, db: DbSession):
+async def close_tracking_issues(body: IssueNumbers, user: CurrentAdminUser, db: DbSession, request: Request):
+    require(request, "daily.issue.external_write")
     try:
         return await DailyTrackingService(db).close(body.numbers)
     except LookupError as exc:
@@ -622,10 +641,16 @@ class NodeFinish(BaseModel):
     message: str = Field(default="", max_length=10000)
 
 
+def _tracking(db, request, user):
+    return DailyTrackingService(db, actor_id=user.id, grants=getattr(request.state, "grants", frozenset()))
+
+
 @router.post("/processing/nodes/{node_id}/start")
-async def start_processing_node(node_id: int, body: NodeStart, user: CurrentAdminUser, db: DbSession):
+async def start_processing_node(node_id: int, body: NodeStart, user: CurrentAdminUser, db: DbSession, request: Request):
     try:
-        return await DailyTrackingService(db).start_node(node_id, body.requestData)
+        return await _tracking(db, request, user).start_node(node_id, body.requestData)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
@@ -633,9 +658,11 @@ async def start_processing_node(node_id: int, body: NodeStart, user: CurrentAdmi
 
 
 @router.post("/processing/executions/{execution_id}/finish")
-async def finish_processing_node(execution_id: int, body: NodeFinish, user: CurrentAdminUser, db: DbSession):
+async def finish_processing_node(execution_id: int, body: NodeFinish, user: CurrentAdminUser, db: DbSession, request: Request):
     try:
-        return await DailyTrackingService(db).finish_node(execution_id, body.success, body.result, body.message)
+        return await _tracking(db, request, user).finish_node(execution_id, body.success, body.result, body.message)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
@@ -648,9 +675,11 @@ class NodeWait(BaseModel):
 
 
 @router.post("/processing/executions/{execution_id}/wait")
-async def wait_processing_node(execution_id: int, body: NodeWait, user: CurrentAdminUser, db: DbSession):
+async def wait_processing_node(execution_id: int, body: NodeWait, user: CurrentAdminUser, db: DbSession, request: Request):
     try:
-        return await DailyTrackingService(db).wait_node(execution_id, body.result, body.message)
+        return await _tracking(db, request, user).wait_node(execution_id, body.result, body.message)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
@@ -676,12 +705,14 @@ class ManualNodeFinish(BaseModel):
 
 @router.post("/processing/nodes/{node_id}/manual-complete")
 async def manual_complete_processing_node(
-    node_id: Annotated[int, ApiPath(gt=0)], body: ManualNodeFinish, user: CurrentAdminUser, db: DbSession,
+    node_id: Annotated[int, ApiPath(gt=0)], body: ManualNodeFinish, user: CurrentAdminUser, db: DbSession, request: Request,
 ):
     try:
-        return await DailyTrackingService(db).manual_complete(
+        return await _tracking(db, request, user).manual_complete(
             node_id, body.success, body.result.model_dump(exclude_none=True), body.message, user.username,
         )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ManualInputError as exc:
@@ -701,9 +732,11 @@ async def rollback_daily_node(node_id: Annotated[int, ApiPath(gt=0)], user: Curr
 
 
 @router.post("/processing/nodes/{node_id}/retry")
-async def retry_processing_node(node_id: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, db: DbSession):
+async def retry_processing_node(node_id: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, db: DbSession, request: Request):
     try:
-        result = await DailyTrackingService(db).retry_processing(node_id)
+        result = await _tracking(db, request, user).retry_processing(node_id)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ManualInputError as exc:
@@ -726,8 +759,11 @@ async def get_notification_config(user: CurrentUser, db: DbSession):
 
 
 @router.put("/notification-config")
-async def update_notification_config(body: NotificationConfigInput, user: CurrentAdminUser, db: DbSession):
-    return await save_notification_config(db, body.token.get_secret_value() if body.token else None)
+async def update_notification_config(body: NotificationConfigInput, user: CurrentSuperAdminUser, db: DbSession):
+    token = body.token.get_secret_value().strip() if body.token else None
+    if token:
+        await audit(db, user.id, "daily.config.credential", "daily:notification", {}, {"replaced": True}, "更换通知通道凭据")
+    return await save_notification_config(db, token)
 
 
 NotificationGitHubName = Annotated[
@@ -847,9 +883,43 @@ NotificationConsumptionService = Annotated[
 ]
 
 
+_consumer_bearer = HTTPBearer(
+    scheme_name="DailyNotificationConsumer",
+    description="Daily 专用消费凭据，仅用于领取和回执。未配置时兼容管理员访问令牌。",
+)
+
+
+@lru_cache(maxsize=1)
+def _warn_legacy_consumer() -> None:
+    logging.getLogger(__name__).warning(
+        "Daily 通知消费仍使用管理员兼容模式；确认在途回执后请配置 DAILY_NOTIFICATION_CONSUMER_TOKEN"
+    )
+
+
+async def notification_consumer(
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(_consumer_bearer)], db: DbSession,
+) -> str:
+    configured = settings.DAILY_NOTIFICATION_CONSUMER_TOKEN
+    if configured is not None:
+        token = configured.get_secret_value()
+        if len(token) < 32 or not token.isascii() or any(c.isspace() for c in token):
+            raise HTTPException(503, "Daily 通知消费凭据配置无效")
+        if not secrets.compare_digest(credentials.credentials.encode(), token.encode()):
+            raise HTTPException(401, "无效的通知消费凭据", headers={"WWW-Authenticate": "Bearer"})
+        return "service:daily-notifications"
+    _warn_legacy_consumer()
+    user = await get_current_user(credentials, db)
+    if user.role not in {"admin", "super_admin"}:
+        raise HTTPException(403, "无通知消费权限")
+    return user.username
+
+
+Consumer = Annotated[str, Depends(notification_consumer)]
+
+
 @router.get("/notifications/claim", response_model=NotificationMessage | None)
-async def claim_notification(user: CurrentAdminUser, service: NotificationConsumptionService, response: Response):
-    """领取一条通知，无消息返回 null。需管理员 Bearer Token。
+async def claim_notification(consumer: Consumer, service: NotificationConsumptionService, response: Response):
+    """领取一条通知，无消息返回 null。使用 Daily 专用消费凭据。
 
     返回 GitHub 用户名和通知内容；账号映射和小鲁班 Token 由消费端管理。
     消费端保存 id 和 receiptToken，发送后回传结果。领取后不自动重复投递。
@@ -858,7 +928,7 @@ async def claim_notification(user: CurrentAdminUser, service: NotificationConsum
     response.headers["Pragma"] = "no-cache"
     response.headers["Vary"] = "Authorization"
     try:
-        return await service.claim(user.username)
+        return await service.claim(consumer)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -868,18 +938,18 @@ async def acknowledge_notification(
     identity: Annotated[int, ApiPath(gt=0)],
     result: Annotated[Literal["sent", "failed", "unknown"], Query()],
     receipt_token: Annotated[SecretStr, Header(alias="X-Notification-Receipt", min_length=32, max_length=128)],
-    user: CurrentAdminUser, service: NotificationConsumptionService, response: Response,
+    consumer: Consumer, service: NotificationConsumptionService, response: Response,
 ):
     """通过 result 查询参数回传 sent/failed/unknown。
 
-    使用领取时同一管理员的 Bearer Token，以及 X-Notification-Receipt 请求头。
+    使用领取时同一主体的 Bearer Token，以及 X-Notification-Receipt 请求头。
     重复回传相同终态幂等；仅 sent 完成通知节点。failed 可重试，unknown 等待确认。
     """
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     response.headers["Vary"] = "Authorization"
     try:
-        return await service.acknowledge(identity, receipt_token.get_secret_value(), result, user.username)
+        return await service.acknowledge(identity, receipt_token.get_secret_value(), result, consumer)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:

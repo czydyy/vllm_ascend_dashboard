@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useState } from 'react'
 import { Button, Descriptions, Drawer, Tabs } from 'antd'
 import { LoadingState } from '../../../components/LoadingFeedback'
@@ -52,6 +53,8 @@ const jobColumns: ProColumns<CollectedJob>[] = [
 ]
 
 function CollectionDetail({ id }: { id: string | null }) {
+  const can = usePermissions()
+  const canSeeHistory = can('daily.config.read')
   const [triggerLogOpen, setTriggerLogOpen] = useState(false)
   const detail = useDailyCollectionDetail(id)
   useDailyQueryError(detail, '采集详情加载失败', Boolean(id))
@@ -67,7 +70,7 @@ function CollectionDetail({ id }: { id: string | null }) {
       { key: 'updated', label: '最近采集', children: formatCollectionTime(data?.lastCollectedAt ?? null) },
       { key: 'github', label: '链接', children: collectionGithubLink(data?.githubUrl) },
       { key: 'issue', label: '社区 Issue', children: <CollectionIssueLink issue={data?.issue ?? null} /> },
-      { key: 'trigger-log', children: <Button type="link" className="daily-collection-link daily-collection-history-link" disabled={!data?.triggerHistoryId} onClick={() => setTriggerLogOpen(true)}>触发日志</Button> },
+      ...(canSeeHistory ? [{ key: 'trigger-log', children: <Button type="link" className="daily-collection-link daily-collection-history-link" disabled={!data?.triggerHistoryId} onClick={() => setTriggerLogOpen(true)}>触发日志</Button> }] : []),
     ]} />
     {data && !!data.workflowRuns?.length && <CollectionWorkflowRuns runId={data.id} runs={data.workflowRuns} />}
     <div className="daily-collection-execution-title">执行结果：</div>
@@ -83,7 +86,7 @@ function CollectionDetail({ id }: { id: string | null }) {
         scroll={{ x: 680 }} /> },
     ]} />
     <Drawer rootClassName="daily-trigger-history" title="触发日志" placement="right" open={triggerLogOpen} onClose={() => setTriggerLogOpen(false)} width={760} styles={{ wrapper: { maxWidth: '100vw' } }} destroyOnHidden>
-      {triggerLogOpen && data?.triggerHistoryId && <TriggerHistoryDetail key={data.triggerHistoryId} id={data.triggerHistoryId} />}
+      {canSeeHistory && triggerLogOpen && data?.triggerHistoryId && <TriggerHistoryDetail key={data.triggerHistoryId} id={data.triggerHistoryId} />}
     </Drawer>
   </section>
 }

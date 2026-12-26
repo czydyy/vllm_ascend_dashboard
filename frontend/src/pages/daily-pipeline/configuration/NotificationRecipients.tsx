@@ -7,7 +7,7 @@ import { isAxiosError } from 'axios'
 import { useDailyNotificationRecipientsPage, useDailyNotificationRecipientMutations } from '../../../hooks/useDailyPipeline'
 import type { DailyNotificationRecipient, DailyNotificationRecipientInput } from '../../../types/dailyPipeline'
 import { dailyTableRefresh } from '../shared/dailyTableRefresh'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import './NotificationRecipients.css'
 
 export default function NotificationRecipients() {
@@ -23,8 +23,8 @@ export default function NotificationRecipients() {
   }), [githubNameFilters, nameFilters, page, pageSize])
   const query = useDailyNotificationRecipientsPage(queryParams)
   const mutations = useDailyNotificationRecipientMutations()
-  const { data: user } = useCurrentUser()
-  const editable = user?.role === 'admin' || user?.role === 'super_admin'
+  const can = usePermissions()
+  const editable = can('daily.config.recipients')
   const [open, setOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [form] = Form.useForm<DailyNotificationRecipientInput>()

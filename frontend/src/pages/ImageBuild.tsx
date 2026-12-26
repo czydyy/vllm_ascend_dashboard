@@ -5,7 +5,7 @@ import { isAxiosError } from 'axios'
 import { Alert, Button, Checkbox, ConfigProvider, Descriptions, Drawer, Flex, Form, Input, Modal, Radio, Select, Space, Tabs, Tag, Typography, message } from 'antd'
 import { ProTable, type ProColumns } from '@ant-design/pro-components'
 import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { getDailySourceRecommendation } from '../services/dailyPipeline'
 import { formatTimezone } from '../utils/timezone'
 import type { DailySourceRecommendation } from '../types/dailyPipeline'
@@ -179,6 +179,7 @@ interface BuildTriggerFormProps {
 function BuildTriggerForm({
   task, canManage, saving, scheduleConflict, onScheduleChange, onSyncSuccess, onSave,
 }: BuildTriggerFormProps) {
+  const canSync = usePermissions()('image.build.sync')
   const [selectedBranch, setSelectedBranch] = useState<string>()
   const [cron, setCron] = useState(task?.cron_expression ?? '')
   const [sourceRefMode, setSourceRefMode] = useState<ImageBuildSourceRefMode>(task?.source_ref_mode ?? 'branch')
@@ -294,7 +295,7 @@ function BuildTriggerForm({
           ) : (
             <Typography.Text>Nightly Image Build (with base)</Typography.Text>
           )}
-          {canManage && (
+          {canSync && (
             <Button
               size="small"
               icon={<SyncOutlined />}
@@ -566,8 +567,10 @@ function BuildTriggerTasks() {
   const [modal, modalHolder] = Modal.useModal()
   const [messages, messageHolder] = message.useMessage()
   const queryClient = useQueryClient()
-  const { data: currentUser } = useCurrentUser()
-  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
+  const can = usePermissions()
+  const canManage = can('image.build.schedule')
+  const canDelete = can('image.build.delete')
+  const canRun = can('image.build.run')
   const tasksQuery = useQuery({
     queryKey: triggerTasksQueryKey,
     queryFn: ({ signal }) => getImageBuildTriggerTasks(signal),
@@ -633,6 +636,7 @@ function BuildTriggerTasks() {
   })
 
   function confirmTrigger(task: ImageBuildTriggerTask) {
+    if (!canRun) return
     modal.confirm({
       ...buildActionDialogStyle,
       title: '立即触发镜像构建？',
@@ -649,7 +653,7 @@ function BuildTriggerTasks() {
   }
 
   function confirmDelete(tasksToDelete: ImageBuildTriggerTask[]) {
-    if (!tasksToDelete.length || removeTask.isPending) return
+    if (!canDelete || !tasksToDelete.length || removeTask.isPending) return
     const task = tasksToDelete.length === 1 ? tasksToDelete[0] : undefined
     modal.confirm({
       ...buildActionDialogStyle,
@@ -691,7 +695,7 @@ function BuildTriggerTasks() {
       render: (_, task) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatTimezone(task.update_at)}</span>,
     },
   ]
-  if (canManage) {
+  if (canRun) {
     columns.push({
       title: '触发',
       key: 'trigger',
@@ -764,7 +768,7 @@ function BuildTriggerTasks() {
       {detailRecordId !== undefined && (
         <TriggerRecordDetail id={detailRecordId} onClose={() => setDetailRecordId(undefined)} />
       )}
-      {editor ? (
+      {editor && canManage ? (
         <>
           <Space className="daily-cases-actions" size={8}>
             <Button
@@ -796,10 +800,10 @@ function BuildTriggerTasks() {
       ) : (
         <>
           <Flex className="daily-cases-actions" align="center" justify="space-between" gap={12} wrap>
-            {canManage && (
+            {(canManage || canDelete) && (
               <Space size={8} wrap>
-                <Button color="primary" variant="outlined" icon={<PlusOutlined />} onClick={() => setEditor({})}>新增</Button>
-                <Button
+                {canManage && <Button color="primary" variant="outlined" icon={<PlusOutlined />} onClick={() => setEditor({})}>新增</Button>}
+                {canManage && <Button
                   color="cyan"
                   variant="outlined"
                   icon={<EditOutlined />}
@@ -807,8 +811,8 @@ function BuildTriggerTasks() {
                   onClick={() => selectedTask && setEditor({ task: selectedTask })}
                 >
                   修改
-                </Button>
-                <Button
+                </Button>}
+                {canDelete && <Button
                   color="danger"
                   variant="outlined"
                   icon={<DeleteOutlined />}
@@ -817,7 +821,7 @@ function BuildTriggerTasks() {
                   onClick={() => confirmDelete(selectedTasks)}
                 >
                   删除
-                </Button>
+                </Button>}
               </Space>
             )}
             <Button
@@ -856,7 +860,7 @@ function BuildTriggerTasks() {
               tasksQuery,
             )}
             scroll={{ x: 'max-content' }}
-            rowSelection={canManage ? {
+            rowSelection={(canManage || canDelete) ? {
               type: 'checkbox',
               columnWidth: 48,
               fixed: true,

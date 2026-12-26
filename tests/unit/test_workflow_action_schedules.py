@@ -230,8 +230,12 @@ async def test_immediate_trigger_uses_actions_permission_not_workflow_permission
         return {"success": True, "output": "submitted", "run_url": None}
 
     monkeypatch.setattr("workflow_actions.schedules.execute_workflow_action", execute)
-    result = await trigger_schedule(db, User(id=2, username="manager"), 1)
+    user = User(id=2, username="manager")
+    check = AsyncMock(return_value=user)
+    monkeypatch.setattr("workflow_actions.schedules.require_execution_user", check)
+    result = await trigger_schedule(db, user, 1)
 
+    check.assert_awaited_once_with(db, 2, "actions.command.trigger", "actions.command.dispatch")
     assert result["success"] is True
     assert seen["require_workflow_permission"] is False
     assert seen["log_source"] == "（立即）"
@@ -259,11 +263,11 @@ async def test_running_schedule_rejects_duplicate_immediate_trigger():
 
 
 @pytest.mark.asyncio
-async def test_cron_execution_does_not_recheck_setter_permission(monkeypatch):
+async def test_cron_execution_rechecks_setter_and_uses_current_username(monkeypatch):
     schedule = SimpleNamespace(
         id=1,
         setter_user_id=99,
-        setter_username="revoked-user",
+        setter_username="previous-name",
         workflow_path=".github/workflows/a.yaml",
         ref="main",
         inputs_yaml="",
@@ -281,15 +285,50 @@ async def test_cron_execution_does_not_recheck_setter_permission(monkeypatch):
 
     monkeypatch.setattr("workflow_actions.schedules.SessionLocal", lambda: db)
     monkeypatch.setattr("workflow_actions.schedules.execute_workflow_action", execute)
+    check = AsyncMock(return_value=User(id=99, username="renamed-user"))
+    monkeypatch.setattr("workflow_actions.schedules.require_execution_user", check)
 
     await run_scheduled_task(1)
 
-    assert seen["username"] == "revoked-user"
+    check.assert_awaited_once_with(db, 99, "actions.command.schedule", "actions.command.dispatch")
+    assert seen["username"] == "renamed-user"
     assert seen["require_workflow_permission"] is False
     assert seen["log_source"] == "（定时）"
     assert seen["retry_delays"] == (2, 5, 10)
     assert schedule.last_output == "token missing"
     assert schedule.last_submission_status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_revoked_setter_pauses_schedule_without_dispatch(monkeypatch):
+    schedule = SimpleNamespace(id=1, setter_user_id=99, setter_username="old-name",
+                               workflow_path=".github/workflows/a.yaml", enabled=True)
+    db = FakeDB(schedule=schedule)
+    execute = AsyncMock()
+    monkeypatch.setattr("workflow_actions.schedules.SessionLocal", lambda: db)
+    monkeypatch.setattr("workflow_actions.schedules.execute_workflow_action", execute)
+    monkeypatch.setattr("workflow_actions.schedules.require_execution_user",
+                        AsyncMock(side_effect=PermissionError("任务所属账号不存在或已停用")))
+    await run_scheduled_task(1)
+    execute.assert_not_awaited()
+    assert not schedule.enabled and schedule.running_at is None
+    assert schedule.last_submission_status == "failed"
+    assert "停用" in schedule.last_output and "停用" in db.added[-1].command_text
+
+
+@pytest.mark.asyncio
+async def test_schedule_github_policy_stops_dispatch(monkeypatch):
+    request = AsyncMock()
+    monkeypatch.setattr("workflow_actions.service._github_request", request)
+    monkeypatch.setattr("workflow_actions.service.get_github_policy",
+                        AsyncMock(return_value={"blocked_paths": ["/repos/*/actions/workflows/*/dispatches"]}))
+    with pytest.raises(PermissionError):
+        await execute_workflow_action(
+            FakeDB(), User(id=1, username="user"),
+            WorkflowActionRequest(action="dispatch", workflow_path=".github/workflows/a.yaml"),
+            require_workflow_permission=False,
+        )
+    request.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -398,6 +437,7 @@ async def test_scheduled_server_failure_reports_uncertain_dispatch(monkeypatch):
         return 503, None, ""
 
     monkeypatch.setattr("workflow_actions.service.get_github_credential", token)
+    monkeypatch.setattr("workflow_actions.service.get_github_policy", AsyncMock(return_value={}))
     monkeypatch.setattr("workflow_actions.service._github_request", request)
     result = await execute_workflow_action(
         FakeDB(),

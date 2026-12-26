@@ -3,17 +3,19 @@ import { Button, Switch, message } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { isAxiosError } from 'axios'
 import { useManuallyCompleteDailyNode, useRetryDailyProcessing } from '../../../hooks/useDailyPipeline'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import type { DailyManualNodeInput, DailyProcessingStage } from '../../../types/dailyPipeline'
 import ManualProcessingForm from './ManualProcessingForm'
 import type { ManualProcessingFormValues } from './ManualProcessingForm'
 
 export default function ManualProcessingAction({ stage }: { stage: DailyProcessingStage }) {
-  const { data: user } = useCurrentUser()
+  const can = usePermissions()
   const mutation = useManuallyCompleteDailyNode()
   const retry = useRetryDailyProcessing()
   const [manualEnabled, setManualEnabled] = useState(false)
-  if (!stage.canManuallyComplete || (user?.role !== 'admin' && user?.role !== 'super_admin')) return null
+  if (!stage.canManuallyComplete) return null
+  const allowAutoRevert = can('daily.issue.rollback') && can('daily.issue.external_write')
+  const canComplete = can('daily.issue.complete')
   const code = stage.stageCode
   const reset = stage.status === 'reset'
   const canResumeAutomatically =
@@ -21,8 +23,11 @@ export default function ManualProcessingAction({ stage }: { stage: DailyProcessi
       && (stage.status === 'failed' || stage.status === 'pending' || reset)
     || code === 'failure_notification' && (stage.status === 'failed' || reset)
     || code === 'pr_merge' && reset
+  const canRetry = canResumeAutomatically && can('daily.issue.retry')
+    && (code !== 'revert_pr' || allowAutoRevert)
+  if (!canComplete && !canRetry) return null
   const submit = async (values: ManualProcessingFormValues) => {
-    if (!manualEnabled) return
+    if (!canComplete || !manualEnabled || (values.revert_mode === 'auto' && !allowAutoRevert)) return
     const result: DailyManualNodeInput['result'] = {}
     if (values.category) result.category = values.category
     if (values.revert_mode) result.revert_mode = values.revert_mode
@@ -39,7 +44,7 @@ export default function ManualProcessingAction({ stage }: { stage: DailyProcessi
     }
   }
   return <div className="daily-processing-manual-action">
-    {canResumeAutomatically && <>
+    {canRetry && <>
       <Button type="primary" size="small" icon={<ReloadOutlined />} loading={retry.isPending} disabled={mutation.isPending}
       style={{ marginBottom: 16 }} onClick={async () => {
         try {
@@ -50,12 +55,12 @@ export default function ManualProcessingAction({ stage }: { stage: DailyProcessi
           void message.error(typeof detail === 'string' ? detail : '自动处理任务未送达，请稍后重试')
         }
       }}>{code === 'pr_merge' ? '继续跟踪' : stage.status === 'failed' ? '重试' : '执行'}</Button></>}
-    <div className={'daily-processing-manual-toggle' + (manualEnabled ? ' is-open' : '')}>
+    {canComplete && <div className={'daily-processing-manual-toggle' + (manualEnabled ? ' is-open' : '')}>
       <label htmlFor={`daily-manual-${stage.id}`}>人工处理：</label>
       <Switch id={`daily-manual-${stage.id}`} aria-label="人工处理" size="small" checked={manualEnabled}
         onChange={setManualEnabled} disabled={mutation.isPending || retry.isPending} />
-    </div>
-    {manualEnabled && <ManualProcessingForm stage={stage} pending={mutation.isPending || retry.isPending} onSubmit={submit} />}
+    </div>}
+    {canComplete && manualEnabled && <ManualProcessingForm stage={stage} allowAutoRevert={allowAutoRevert} pending={mutation.isPending || retry.isPending} onSubmit={submit} />}
 
   </div>
 }

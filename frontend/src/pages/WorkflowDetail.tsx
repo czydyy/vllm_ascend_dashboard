@@ -18,7 +18,7 @@ import {
 import { useJobsByRun, useRunDetail } from '../hooks/useCI'
 import { useJobOwners } from '../hooks/useJobOwners'
 import { useFailureAnalysisList, useAnalyzeFailedJob } from '../hooks/useFailureAnalysis'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { PROBLEM_CATEGORY_MAP, ERROR_CATEGORY_MAP } from '../services/failureAnalysis'
 import { FailureAnalysisDetailModal } from '../components/FailureAnalysisDetailModal'
 import dayjs from 'dayjs'
@@ -88,10 +88,9 @@ function WorkflowDetail() {
 
   const { data: jobs, isLoading: jobsLoading } = useJobsByRun(runIdNum)
   const { data: currentRun, isLoading: runLoading } = useRunDetail(runIdNum)
-  const { data: jobOwners } = useJobOwners()
+  const can = usePermissions()
+  const { data: jobOwners } = useJobOwners(undefined, can('config.ci.read'))
   const analyzeMutation = useAnalyzeFailedJob()
-  const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
 
   const resolvedWorkflowName = currentRun?.workflow_name ?? jobs?.[0]?.workflow_name
   const allJobsCompletedSuccess = Boolean(
@@ -101,7 +100,7 @@ function WorkflowDetail() {
         && (job.conclusion === 'success' || job.conclusion === 'skipped'),
     ),
   )
-  const shouldPollAnalysis = isValidRunId && !jobsLoading && !allJobsCompletedSuccess
+  const shouldPollAnalysis = can('ci.failure.report') && isValidRunId && !jobsLoading && !allJobsCompletedSuccess
   const { data: analysisData } = useFailureAnalysisList(
     { days_back: 30, workflow_name: resolvedWorkflowName },
     shouldPollAnalysis,
@@ -332,7 +331,7 @@ function WorkflowDetail() {
                         : '分析报告'}
                   </Button>
                 </Tooltip>
-              ) : isAdmin ? (
+              ) : can('ci.failure.analyze') ? (
                 <Button
                   type="link"
                   icon={<RobotOutlined />}

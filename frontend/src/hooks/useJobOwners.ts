@@ -8,8 +8,9 @@ import { responseErrorText } from '../utils/requestError'
  */
 export const useJobOwners = (params?: {
   workflow_name?: string
-}) => {
+}, enabled = true) => {
   return useQuery({
+    enabled,
     queryKey: ['job-owners', params],
     queryFn: () => jobOwnersApi.getJobOwners(params),
     placeholderData: keepPreviousData,

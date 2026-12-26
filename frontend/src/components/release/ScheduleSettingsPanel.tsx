@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Descriptions, Divider, Empty, Form, Grid, Input, InputNumber, message, Modal, Popconfirm, Radio, Select, Space, Switch, Tabs, Tag, Table, Typography } from 'antd'
 import {
@@ -224,6 +225,7 @@ function CronModal({ open, cron, onChange, onClose, title }: {
 /* ------------------------------------------------------------------ */
 
 export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: number; workflow_name: string }[] }) {
+  const canSchedule = usePermissions()('release.schedule')
   const { md: wide } = Grid.useBreakpoint()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -291,6 +293,7 @@ export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: 
   }, [selectedWfId, schedules, form])
 
   const handleSave = async () => {
+    if (!canSchedule) return
     if (selectedWfId == null) { message.warning('请先选择工作流'); return }
     try {
       setSaving(true)
@@ -313,6 +316,7 @@ export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: 
   }
 
   const handleDeleteSchedule = async (id: number) => {
+    if (!canSchedule) return
     setDeletingId(id)
     try {
       await api.delete(`/release-management/sync/schedules/${id}`)
@@ -374,7 +378,7 @@ export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: 
         </div>
 
         {selectedWfId != null ? (
-          <Form form={form} style={{ marginBottom: 0 }}>
+          <Form disabled={!canSchedule} form={form} style={{ marginBottom: 0 }}>
             <Form.Item name="cron" hidden>
               <Input />
             </Form.Item>
@@ -573,7 +577,7 @@ export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: 
                       >
                         编辑
                       </Button>
-                      <Popconfirm
+                      {canSchedule && <Popconfirm
                         title={`确定删除「${r.workflow_name}」的定时同步任务？`}
                         okText="删除"
                         cancelText="取消"
@@ -589,7 +593,7 @@ export default function ScheduleSettingsPanel({ workflows }: { workflows: { id: 
                         >
                           删除
                         </Button>
-                      </Popconfirm>
+                      </Popconfirm>}
                     </Space>
                   ),
                 },

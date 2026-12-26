@@ -32,7 +32,7 @@ import {
   YAxis,
 } from 'recharts'
 import { getFeatureUsageStats, getLoginStats } from '../services/auth'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import {
   rechartsAxisProps,
@@ -244,8 +244,8 @@ function UserStats() {
   const [trendMode, setTrendMode] = useState<TrendViewMode>('chart')
   const [userSearch, setUserSearch] = useState('')
 
-  const { data: currentUser } = useCurrentUser()
-  const isSuperAdmin = currentUser?.role === 'super_admin'
+  const can = usePermissions()
+  const canViewUsers = can('iam.user.read')
 
   const loginQuery = useQuery({
     queryKey: ['user-stats', 'login', days],
@@ -423,7 +423,7 @@ function UserStats() {
         title: '成员',
         dataIndex: 'username',
         render: (username: string) =>
-          isSuperAdmin ? (
+          canViewUsers ? (
             <Link
               to={`/admin/users?q=${encodeURIComponent(username)}`}
               className="user-stats-member-link"
@@ -466,7 +466,7 @@ function UserStats() {
         ),
       },
     ],
-    [isSuperAdmin],
+    [canViewUsers],
   )
 
   return (

@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, Drawer, Empty, Input, Popover, Progress, Select, Space, Statistic, Tag, Typography, message } from 'antd'
 import dayjs from 'dayjs'
@@ -82,6 +83,7 @@ function OccupancyTooltip({ active, payload }: { active?: boolean; payload?: { p
 }
 
 export default function NpuOccupancyTrend() {
+  const can = usePermissions()
   const ct = useChartTheme()
   const axisProps = useMemo(() => rechartsAxisProps(ct), [ct])
   const gridProps = useMemo(() => rechartsGridProps(ct), [ct])
@@ -258,7 +260,7 @@ export default function NpuOccupancyTrend() {
         </div>
         <div className="ws-command-bar__end">
           <CIBuildTimeRange value={timeRange} onApply={setTimeRange} maxDays={30} showLabel={false} width={164} buttonClassName="npu-occupancy-range-button" />
-          <Button className="npu-occupancy-refresh-button" onClick={() => refreshMutation.mutate()} loading={refreshMutation.isPending}>更新数据</Button>
+          {can('config.resource.refresh') && (<Button className="npu-occupancy-refresh-button" onClick={() => refreshMutation.mutate()} loading={refreshMutation.isPending}>更新数据</Button>)}
         </div>
       </section>
 

@@ -18,7 +18,7 @@ import {
 } from '../hooks/useDailyReport'
 import type { DailyReportConfigUpdate, DailyReportHistoryItem } from '../services/dailyReport'
 import { getReportDraftPreview } from '../services/dailyReport'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import './DailyReportConfig.tsx.css'
@@ -34,8 +34,8 @@ const reportStatusLabel = (status: string) => ({
 }[status] || status)
 
 function DailyReportConfigPage() {
-  const { data: currentUser } = useCurrentUser()
-  const isSuperAdmin = currentUser?.role === 'super_admin'
+  const can = usePermissions()
+  const canGenerate = can('digest.generate')
 
   const configQuery = useReportConfig()
   const { data: config, isLoading: configLoading } = configQuery
@@ -269,7 +269,7 @@ function DailyReportConfigPage() {
           <Title level={3} className="stripe-page-title">每日运行报告</Title>
           <Text>查看 CI、模型测试和项目动态，管理日报发送计划。</Text>
         </div>
-        {isSuperAdmin && (
+        {canGenerate && (
           <Space>
             <Tooltip title="生成草稿，不会立即发送邮件">
               <Button
@@ -317,7 +317,7 @@ function DailyReportConfigPage() {
           <div>
             <small>最新报告</small>
             <strong>{!latestData ? '—' : 'message' in latestData ? '暂无记录' : reportStatusLabel(latestData.status)}</strong>
-            {latestData && !('message' in latestData) && <em>{latestData.report_date}</em>}
+            {(can('digest.preview') || can('digest.send')) && latestData && !('message' in latestData) && <em>{latestData.report_date}</em>}
           </div>
         </div>
       </section>
@@ -334,7 +334,7 @@ function DailyReportConfigPage() {
         />
       )}
 
-      {isSuperAdmin && (configLoading || !!config) && (
+      {can('digest.edit') && (configLoading || !!config) && (
         <Card
           className="stripe-card report-config-section"
           title={<Space><SettingOutlined />邮件推送配置</Space>}
@@ -421,7 +421,7 @@ function DailyReportConfigPage() {
       )}
 
       <Row gutter={[20, 20]} className="report-workspace">
-        <Col xs={24} xl={isSuperAdmin ? 14 : 24}>
+        <Col xs={24} xl={14}>
           <Card
             className="stripe-card report-history-card"
             title={<Space><HistoryOutlined />发送历史</Space>}
@@ -442,10 +442,9 @@ function DailyReportConfigPage() {
             />}
           </Card>
         </Col>
-        {isSuperAdmin && (
           <Col xs={24} xl={10}>
             <Space direction="vertical" style={{ width: '100%' }} size={16}>
-              <Card className="stripe-card report-trigger-card" title={<Space><SendOutlined />手动触发</Space>} size="small">
+              {canGenerate && (<Card className="stripe-card report-trigger-card" title={<Space><SendOutlined />手动触发</Space>} size="small">
                 <Form layout="inline" className="report-trigger-form">
                   <Form.Item label="报告日期" className="report-trigger-date-item">
                     <Input
@@ -468,7 +467,7 @@ function DailyReportConfigPage() {
                 <div className="smtp-password-hint report-trigger-hint">
                   <InfoCircleOutlined /> 先生成草稿并检查内容，确认后才会发送邮件
                 </div>
-              </Card>
+              </Card>)}
               {latestData && !('message' in latestData) && latestData.status === 'draft' && (
                 <Alert
                   type="warning"
@@ -476,15 +475,14 @@ function DailyReportConfigPage() {
                   message="草稿等待确认"
                   description="请检查下方数据和 AI 内容。发送时会使用当前预览，不会重新生成正文。"
                   action={<Space wrap>
-                    <Button loading={emailPreviewLoading} onClick={() => handlePreviewDraft(latestData.id)}>预览最终邮件</Button>
-                    <Button type="primary" icon={<SendOutlined />} loading={sendDraft.isPending} onClick={() => handleSendDraft(latestData.id)}>确认并发送</Button>
+                    {can('digest.preview') && (<Button loading={emailPreviewLoading} onClick={() => handlePreviewDraft(latestData.id)}>预览最终邮件</Button>)}
+                    {can('digest.send') && (<Button type="primary" icon={<SendOutlined />} loading={sendDraft.isPending} onClick={() => handleSendDraft(latestData.id)}>确认并发送</Button>)}
                   </Space>}
                 />
               )}
               {renderLatestReport()}
             </Space>
           </Col>
-        )}
       </Row>
       <Modal
         title="最终邮件预览"

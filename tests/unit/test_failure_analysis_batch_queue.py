@@ -32,11 +32,11 @@ async def test_batch_analysis_only_queues_unanalysed_jobs(monkeypatch):
     service = FailureAnalysisService()
     monkeypatch.setattr(service, "analyze_failed_job", direct_analysis)
 
-    queued = await service.analyze_batch(days_back=7, db=db)
+    queued = await service.analyze_batch(days_back=7, db=db, actor_id=17)
 
     assert queued["queued_job_ids"] == [101]
     assert queued["queued"] == 1
     assert create_task.await_count == 1
-    assert create_task.await_args.args[2] == {"job_id": 101, "triggered_by": "manual"}
+    assert create_task.await_args.args[2] == {"job_id": 101, "triggered_by": "manual", "actor_id": 17, "batch": True}
     direct_analysis.assert_not_awaited()
     db.commit.assert_awaited_once()

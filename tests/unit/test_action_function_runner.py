@@ -2,7 +2,7 @@ import json
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from workflow_actions import function_cron, python_runner
 from workflow_actions.function_models import FunctionRun
@@ -58,7 +58,8 @@ class SandboxTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_due_function_is_enqueued_and_audited_together(self):
         item = SimpleNamespace(
-            id=7, name="no-op", updated_by="tester", source="def handler(event): return 1", cron="* * * * *",
+            id=7, name="no-op", updated_by="tester", setter_user_id=42,
+            source="def handler(event): return 1", cron="* * * * *",
         )
 
         class DB:
@@ -89,13 +90,54 @@ class SandboxTest(unittest.IsolatedAsyncioTestCase):
                 self.committed = True
 
         db = DB()
-        with patch.object(function_cron, "SessionLocal", return_value=db):
+        with (
+            patch.object(function_cron, "SessionLocal", return_value=db),
+            patch.object(function_cron, "require_function_user", return_value=SimpleNamespace(id=42, username="renamed")),
+        ):
             await function_cron.enqueue_due_functions()
 
         run, audit = db.entries
         self.assertIsInstance(run, FunctionRun)
         self.assertEqual(run.status, "queued")
+        self.assertEqual(run.user_id, 42)
+        self.assertTrue(run.is_scheduled)
+        self.assertEqual(run.username, "renamed")
         self.assertEqual(audit.action, "定时运行函数")
         self.assertTrue(audit.command_text.endswith("no-op (#23)"))
         self.assertIsInstance(db.next_run_at, datetime)
         self.assertTrue(db.committed)
+
+    async def test_legacy_cron_is_paused_and_logged_without_username_fallback(self):
+        item = SimpleNamespace(name="no-op", setter_user_id=None, updated_by="old", enabled=True)
+        db = MagicMock()
+        db.scalars = AsyncMock(return_value=[item])
+        db.flush, db.commit = AsyncMock(), AsyncMock()
+        db.__aenter__.return_value = db
+        with patch.object(function_cron, "SessionLocal", return_value=db):
+            await function_cron.enqueue_due_functions()
+        self.assertFalse(item.enabled)
+        self.assertIsNone(item.next_run_at)
+        run, audit = (call.args[0] for call in db.add.call_args_list)
+        self.assertEqual(run.status, "failed")
+        self.assertIn("用户归属", run.output)
+        self.assertIn("用户归属", audit.command_text)
+        db.commit.assert_awaited_once()
+
+    async def test_revoked_queued_invocation_never_starts_guest(self):
+        run = FunctionRun(id=7, user_id=2, username="tester", is_scheduled=True,
+                          status="queued", source="code", event={"param": 1})
+        db = MagicMock()
+        db.scalar, db.execute, db.commit = AsyncMock(return_value=run), AsyncMock(), AsyncMock()
+        db.__aenter__.return_value = db
+        with (
+            patch.object(python_runner, "SessionLocal", return_value=db),
+            patch.object(python_runner, "require_function_user", side_effect=PermissionError("已撤权")) as check,
+            patch.object(python_runner, "execute") as guest,
+        ):
+            self.assertTrue(await python_runner.process_next())
+            check.assert_awaited_once_with(db, 2, True)
+            guest.assert_not_awaited()
+        self.assertEqual(run.status, "failed")
+        self.assertIn("已撤权", run.output)
+        self.assertEqual((run.source, run.event), ("", {}))
+        db.commit.assert_awaited_once()

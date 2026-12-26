@@ -1,3 +1,5 @@
+import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { useMemo, useState } from 'react'
 import {
   BranchesOutlined,
@@ -94,6 +96,11 @@ export default function WorkflowBranchArchivesDrawer({
   open,
   onClose,
 }: WorkflowBranchArchivesDrawerProps) {
+  const { data: actor } = useCurrentUser()
+  const can = usePermissions()
+  const canRemove = (record: WorkflowBranchArchiveRecord) =>
+    can('ci.workflow.remove_archive') && !!actor &&
+    (actor.role === 'admin' || actor.role === 'super_admin' || record.archived_by === actor.username)
   const [branch, setBranch] = useState<string | undefined>(undefined)
   const [keyword, setKeyword] = useState<string>('')
   const [searchInput, setSearchInput] = useState<string>('')
@@ -118,6 +125,7 @@ export default function WorkflowBranchArchivesDrawer({
   )
 
   const handleDelete = async (record: WorkflowBranchArchiveRecord) => {
+    if (!canRemove(record)) return
     try {
       await deleteMutation.mutateAsync(record.id)
       message.success('已删除该历史归档')
@@ -248,7 +256,7 @@ export default function WorkflowBranchArchivesDrawer({
                     {record.running_workflows > 0 && (
                       <Tag color="processing" style={{ marginInlineEnd: 0 }}>↻ {record.running_workflows}</Tag>
                     )}
-                    <Popconfirm
+                    {canRemove(record) && <Popconfirm
                       placement="topRight"
                       title="确定删除这条历史归档？"
                       okText="删除"
@@ -260,10 +268,11 @@ export default function WorkflowBranchArchivesDrawer({
                         size="small"
                         type="text"
                         danger
+                        aria-label="删除历史归档"
                         icon={<DeleteOutlined />}
                         loading={deleteMutation.isPending}
                       />
-                    </Popconfirm>
+                    </Popconfirm>}
                   </Space>
                 </div>
 

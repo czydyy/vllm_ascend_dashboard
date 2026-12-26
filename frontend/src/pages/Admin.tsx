@@ -1,6 +1,6 @@
 import { Navigate, useSearchParams } from 'react-router-dom'
-import { LoadingState } from '../components/LoadingFeedback'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
+import { firstAllowedPage } from '../utils/routeAccess'
 
 const ADMIN_TAB_REDIRECTS: Record<string, string> = {
   users: '/admin/users',
@@ -15,18 +15,12 @@ const ADMIN_TAB_REDIRECTS: Record<string, string> = {
 
 function AdminIndexRedirect() {
   const [searchParams] = useSearchParams()
-  const { data: currentUser, isLoading } = useCurrentUser()
-
-  if (isLoading && !currentUser) {
-    return <LoadingState layout="page" label="正在跳转…" />
-  }
+  const can = usePermissions()
 
   const tab = searchParams.get('tab')
-  const mappedTarget = tab ? ADMIN_TAB_REDIRECTS[tab] : undefined
-  const fallbackTarget = currentUser?.role === 'super_admin'
-    ? '/admin/system'
-    : '/admin/project-board-config'
-  const targetPath = mappedTarget ?? fallbackTarget
+  const mappedTarget = tab && Object.prototype.hasOwnProperty.call(ADMIN_TAB_REDIRECTS, tab)
+    ? ADMIN_TAB_REDIRECTS[tab] : undefined
+  const targetPath = mappedTarget ?? firstAllowedPage(can, '/admin') ?? '/'
 
   const nextParams = new URLSearchParams(searchParams)
   nextParams.delete('tab')

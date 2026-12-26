@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Table, Tag, Button, Space, Select,
@@ -37,6 +38,9 @@ function StatBlock({ label, value, color, icon }: { label: string; value: string
 }
 
 export default function SyncHistoryTab() {
+  const can = usePermissions()
+  const canSync = can('release.sync')
+  const canExport = can('release.export')
   const chartPalette = useChartPalette()
   const [retryingId, setRetryingId] = useState<number | null>(null)
   const [tasks, setTasks] = useState<SyncTask[]>([])
@@ -356,7 +360,7 @@ export default function SyncHistoryTab() {
 
         return (
           <Space size="small">
-            {isActive && (
+            {canSync && isActive && (
               <Tooltip title="终止任务">
                 <Tag color="red" style={{ cursor: 'pointer', margin: 0, lineHeight: '22px' }}
                   onClick={() => handleCancel(r)}>
@@ -372,7 +376,7 @@ export default function SyncHistoryTab() {
                 </Tag>
               </Tooltip>
             )}
-            {isFailed && (
+            {canSync && isFailed && (
               <Tooltip title="重新同步">
                 <Tag color="orange" style={{ cursor: 'pointer', margin: 0, lineHeight: '22px' }}
                   onClick={() => handleRetry(r)}>
@@ -388,7 +392,7 @@ export default function SyncHistoryTab() {
                 </Tag>
               </Tooltip>
             )}
-            {isCompleted && (
+            {canExport && isCompleted && (
               <Tooltip title="导出 Excel">
                 <Tag color="green" style={{ cursor: 'pointer', margin: 0, lineHeight: '22px' }}
                   onClick={() => handleExportExcel(r)}>
@@ -396,7 +400,7 @@ export default function SyncHistoryTab() {
                 </Tag>
               </Tooltip>
             )}
-            {isCompleted && (
+            {canExport && isCompleted && (
               <Tooltip title="导出 PDF">
                 <Tag color="red" style={{ cursor: 'pointer', margin: 0, lineHeight: '22px' }}
                   onClick={() => handleExportPdf(r)}>
@@ -562,7 +566,7 @@ export default function SyncHistoryTab() {
           <Button key="close" onClick={() => setErrorDetailOpen(false)}>
             关闭
           </Button>,
-          <Button key="retry" type="primary" danger icon={<ReloadOutlined />} onClick={() => {
+          <Button disabled={!canSync} key="retry" type="primary" danger icon={<ReloadOutlined />} onClick={() => {
             if (errorTask) {
               setErrorDetailOpen(false)
               handleRetry(errorTask)

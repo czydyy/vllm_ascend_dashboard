@@ -16,6 +16,7 @@ import {
   StarOutlined,
   SyncOutlined,
 } from '@ant-design/icons'
+import { usePermissions } from '../hooks/usePermissions'
 import { useCurrentUser } from '../hooks/useCurrentUser'
 import { preloadRoute } from '../utils/routePreload'
 import { formatTimezone } from '../utils/timezone'
@@ -64,7 +65,9 @@ function WorkspaceShortcuts() {
   const { data: currentUser } = useCurrentUser()
   const { pinnedPaths, recentPaths, togglePin, clearRecent, isPinned } = useWorkspaceShortcuts()
 
-  const navigation = useMemo(() => getNavigation(currentUser?.role), [currentUser?.role])
+  const can = usePermissions()
+  const navigation = useMemo(() => getNavigation(can), [can])
+  const canSeeStatus = can('system.status')
   const domains = useMemo(
     () => navigation.filter(item => item.key !== '/' && item.children?.length),
     [navigation],
@@ -84,7 +87,7 @@ function WorkspaceShortcuts() {
   const { data: systemStatus, isLoading: isStatusLoading } = useQuery({
     queryKey: ['system-status'],
     queryFn: getSystemStatus,
-    enabled: Boolean(currentUser),
+    enabled: canSeeStatus,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -165,43 +168,53 @@ function WorkspaceShortcuts() {
               >
                 <SearchOutlined className="workspace-home-search-icon" aria-hidden />
                 <span className="workspace-home-search-placeholder">
-                  搜索页面、PR 或 Run ID
+                  搜索可访问的页面或快捷操作
                 </span>
                 <kbd className="workspace-home-kbd">{shortcutHint}</kbd>
               </button>
 
-              <div className="workspace-home-quick-hints">
-                <span className="workspace-home-hint-label">快捷指令：</span>
-                <button
-                  type="button"
-                  className="workspace-hint-chip"
-                  onClick={() => openCommandPalette('#')}
-                >
-                  查找 PR
-                </button>
-                <button
-                  type="button"
-                  className="workspace-hint-chip"
-                  onClick={() => openCommandPalette('run ')}
-                >
-                  查找 Run
-                </button>
-                <button
-                  type="button"
-                  className="workspace-hint-chip"
-                  onClick={() => navigate('/ci/daily-failure')}
-                >
-                  每日失败追踪
-                </button>
-                <button
-                  type="button"
-                  className="workspace-hint-chip is-accent"
-                  onClick={() => navigate('/issue-diagnosis')}
-                >
-                  <AlertOutlined />
-                  <span>AI 问题定位</span>
-                </button>
-              </div>
+              {['pr.read', 'ci.workflow.read', 'ci.failure.read', 'diagnosis.read'].some(can) && (
+                <div className="workspace-home-quick-hints">
+                  <span className="workspace-home-hint-label">快捷指令：</span>
+                  {can('pr.read') && (
+                    <button
+                      type="button"
+                      className="workspace-hint-chip"
+                      onClick={() => openCommandPalette('#')}
+                    >
+                      查找 PR
+                    </button>
+                  )}
+                  {can('ci.workflow.read') && (
+                    <button
+                      type="button"
+                      className="workspace-hint-chip"
+                      onClick={() => openCommandPalette('run ')}
+                    >
+                      查找 Run
+                    </button>
+                  )}
+                  {can('ci.failure.read') && (
+                    <button
+                      type="button"
+                      className="workspace-hint-chip"
+                      onClick={() => navigate('/ci/daily-failure')}
+                    >
+                      每日失败追踪
+                    </button>
+                  )}
+                  {can('diagnosis.read') && (
+                    <button
+                      type="button"
+                      className="workspace-hint-chip is-accent"
+                      onClick={() => navigate('/issue-diagnosis')}
+                    >
+                      <AlertOutlined />
+                      <span>AI 问题定位</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -263,132 +276,134 @@ function WorkspaceShortcuts() {
 
         {/* Right 4 Cols: System Status Telemetry Card stacked above Recent Visits Card */}
         <div className="ws-stack ws-stack--sm workspace-home-rail">
-          <section
-            className="ws-section-card ws-section-card--compact workspace-telemetry-card"
-            aria-label="系统运行状态"
-          >
-            <div className="ws-section-header">
-              <div className="ws-section-header__copy">
-                <h2 className="ws-section-title">系统运行状态</h2>
-              </div>
-              {overallTelemetryStatus && (
-                <div className="ws-section-actions">
-                  <span className={`workspace-status-pill ${overallTelemetryStatus.tone}`}>
-                    <span className="workspace-telemetry-dot" aria-hidden />
-                    <span>{overallTelemetryStatus.label}</span>
-                  </span>
+          {canSeeStatus && (
+            <section
+              className="ws-section-card ws-section-card--compact workspace-telemetry-card"
+              aria-label="系统运行状态"
+            >
+              <div className="ws-section-header">
+                <div className="ws-section-header__copy">
+                  <h2 className="ws-section-title">系统运行状态</h2>
                 </div>
-              )}
-            </div>
+                {overallTelemetryStatus && (
+                  <div className="ws-section-actions">
+                    <span className={`workspace-status-pill ${overallTelemetryStatus.tone}`}>
+                      <span className="workspace-telemetry-dot" aria-hidden />
+                      <span>{overallTelemetryStatus.label}</span>
+                    </span>
+                  </div>
+                )}
+              </div>
 
-            <div className="ws-section-body">
-              {systemStatus ? (
-                <div className="workspace-telemetry-list">
-                  <Tooltip
-                    title={
-                      lastSyncLabel
-                        ? `定时调度间隔 ${systemStatus.scheduler.sync_interval_minutes} 分钟 · 上次同步 ${lastSyncLabel}`
-                        : `定时调度间隔 ${systemStatus.scheduler.sync_interval_minutes} 分钟`
-                    }
-                  >
+              <div className="ws-section-body">
+                {systemStatus ? (
+                  <div className="workspace-telemetry-list">
+                    <Tooltip
+                      title={
+                        lastSyncLabel
+                          ? `定时调度间隔 ${systemStatus.scheduler.sync_interval_minutes} 分钟 · 上次同步 ${lastSyncLabel}`
+                          : `定时调度间隔 ${systemStatus.scheduler.sync_interval_minutes} 分钟`
+                      }
+                    >
+                      <div className="workspace-telemetry-row">
+                        <div className="workspace-telemetry-main">
+                          <span
+                            className={
+                              systemStatus.scheduler.running
+                                ? 'workspace-telemetry-icon is-ok'
+                                : 'workspace-telemetry-icon is-warn'
+                            }
+                            aria-hidden
+                          >
+                            <SyncOutlined spin={systemStatus.scheduler.running} />
+                          </span>
+                          <div className="workspace-telemetry-copy">
+                            <span className="workspace-telemetry-label">
+                              {systemStatus.scheduler.running ? '调度运行中' : '调度已暂停'}
+                            </span>
+                            <span className="workspace-telemetry-sub">
+                              {lastSyncLabel
+                                ? `上次同步 ${lastSyncLabel}`
+                                : `间隔 ${systemStatus.scheduler.sync_interval_minutes} 分钟`}
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          className={
+                            systemStatus.scheduler.running
+                              ? 'workspace-status-pill is-ok'
+                              : 'workspace-status-pill is-warn'
+                          }
+                        >
+                          {`${systemStatus.scheduler.sync_interval_minutes}m`}
+                        </span>
+                      </div>
+                    </Tooltip>
+
                     <div className="workspace-telemetry-row">
                       <div className="workspace-telemetry-main">
                         <span
                           className={
-                            systemStatus.scheduler.running
+                            systemStatus.database.connected
                               ? 'workspace-telemetry-icon is-ok'
-                              : 'workspace-telemetry-icon is-warn'
+                              : 'workspace-telemetry-icon is-danger'
                           }
                           aria-hidden
                         >
-                          <SyncOutlined spin={systemStatus.scheduler.running} />
+                          <DatabaseOutlined />
                         </span>
                         <div className="workspace-telemetry-copy">
                           <span className="workspace-telemetry-label">
-                            {systemStatus.scheduler.running ? '调度运行中' : '调度已暂停'}
+                            {systemStatus.database.connected ? '数据库正常' : '数据库异常'}
                           </span>
-                          <span className="workspace-telemetry-sub">
-                            {lastSyncLabel
-                              ? `上次同步 ${lastSyncLabel}`
-                              : `间隔 ${systemStatus.scheduler.sync_interval_minutes} 分钟`}
-                          </span>
+                          {systemStatus.database.type && (
+                            <span className="workspace-telemetry-sub">
+                              {systemStatus.database.type}
+                            </span>
+                          )}
                         </div>
                       </div>
-                      <span
-                        className={
-                          systemStatus.scheduler.running
-                            ? 'workspace-status-pill is-ok'
-                            : 'workspace-status-pill is-warn'
-                        }
-                      >
-                        {`${systemStatus.scheduler.sync_interval_minutes}m`}
-                      </span>
-                    </div>
-                  </Tooltip>
-
-                  <div className="workspace-telemetry-row">
-                    <div className="workspace-telemetry-main">
                       <span
                         className={
                           systemStatus.database.connected
-                            ? 'workspace-telemetry-icon is-ok'
-                            : 'workspace-telemetry-icon is-danger'
+                            ? 'workspace-status-pill is-ok'
+                            : 'workspace-status-pill is-danger'
                         }
-                        aria-hidden
                       >
-                        <DatabaseOutlined />
+                        {systemStatus.database.connected ? '已连接' : '断开'}
                       </span>
-                      <div className="workspace-telemetry-copy">
-                        <span className="workspace-telemetry-label">
-                          {systemStatus.database.connected ? '数据库正常' : '数据库异常'}
-                        </span>
-                        {systemStatus.database.type && (
-                          <span className="workspace-telemetry-sub">
-                            {systemStatus.database.type}
-                          </span>
-                        )}
-                      </div>
                     </div>
-                    <span
-                      className={
-                        systemStatus.database.connected
-                          ? 'workspace-status-pill is-ok'
-                          : 'workspace-status-pill is-danger'
-                      }
-                    >
-                      {systemStatus.database.connected ? '已连接' : '断开'}
-                    </span>
-                  </div>
 
-                  {systemStatus.github.owner && systemStatus.github.repo && (
-                    <div className="workspace-telemetry-row">
-                      <div className="workspace-telemetry-main">
-                        <span className="workspace-telemetry-icon is-neutral" aria-hidden>
-                          <GithubOutlined />
-                        </span>
-                        <div className="workspace-telemetry-copy">
-                          <span
-                            className="workspace-telemetry-label workspace-telemetry-repo"
-                            title={`${systemStatus.github.owner}/${systemStatus.github.repo}`}
-                          >
-                            {`${systemStatus.github.owner}/${systemStatus.github.repo}`}
+                    {systemStatus.github.owner && systemStatus.github.repo && (
+                      <div className="workspace-telemetry-row">
+                        <div className="workspace-telemetry-main">
+                          <span className="workspace-telemetry-icon is-neutral" aria-hidden>
+                            <GithubOutlined />
                           </span>
-                          <span className="workspace-telemetry-sub">GitHub 监听仓库</span>
+                          <div className="workspace-telemetry-copy">
+                            <span
+                              className="workspace-telemetry-label workspace-telemetry-repo"
+                              title={`${systemStatus.github.owner}/${systemStatus.github.repo}`}
+                            >
+                              {`${systemStatus.github.owner}/${systemStatus.github.repo}`}
+                            </span>
+                            <span className="workspace-telemetry-sub">GitHub 监听仓库</span>
+                          </div>
                         </div>
+                        <span className="workspace-status-pill is-neutral">
+                          {systemStatus.github.configured ? '已配置' : '待配置'}
+                        </span>
                       </div>
-                      <span className="workspace-status-pill is-neutral">
-                        {systemStatus.github.configured ? '已配置' : '待配置'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="workspace-telemetry-empty">
-                  {isStatusLoading ? '正在获取系统状态…' : '暂无系统遥测数据'}
-                </div>
-              )}
-            </div>
-          </section>
+                    )}
+                  </div>
+                ) : (
+                  <div className="workspace-telemetry-empty">
+                    {isStatusLoading ? '正在获取系统状态…' : '暂无系统遥测数据'}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           <section
             className="ws-section-card ws-section-card--compact workspace-recent-card"

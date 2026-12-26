@@ -52,6 +52,7 @@ def mock_dedicated_token(monkeypatch):
         return GitHubCredential("actions", "actions-test-token")
 
     monkeypatch.setattr("workflow_actions.service.get_github_credential", get_token)
+    monkeypatch.setattr("workflow_actions.service.get_github_policy", AsyncMock(return_value={}))
 
 
 def dispatch_request(**overrides):

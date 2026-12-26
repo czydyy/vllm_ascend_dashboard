@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { lazy, Suspense, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -66,7 +67,10 @@ export function WorkflowCreatePage() {
   const navigate = useNavigate()
   const cache = useQueryClient()
   const permission = usePermission()
-  const existing = useFunction(id ? Number(id) : undefined)
+  const can = usePermissions()
+  const canEdit = can('actions.command.edit') && permission.data === true && !permission.isError
+  const canSchedule = can('actions.command.run') && can('actions.command.schedule')
+  const existing = useFunction(id && canEdit ? Number(id) : undefined)
   const back = () => navigate(listUrl, { replace: true })
   const save = useMutation({
     mutationFn: (values: EditorFormValues) => {
@@ -88,16 +92,17 @@ export function WorkflowCreatePage() {
       void cache.invalidateQueries({ queryKey: ['workflow-action-logs'] })
     },
   })
-  const ready = permission.data === true && !permission.isError && (!id || !!existing.data) && !existing.isError
+  const ready = canEdit && (!existing.data?.cron || canSchedule) && (!id || !!existing.data) && !existing.isError
   return <section className="function-workspace">
     <header className="function-workspace-header">
       <Button aria-label="返回函数列表" title="返回函数列表" icon={<ArrowLeftOutlined />} onClick={back} disabled={save.isPending} />
       <h1>{id ? '编辑函数' : '新建'}</h1>
     </header>
-    {permission.isPending ? <div className="quick-action-state"><Spin /></div> : permission.isError || !permission.data ?
+    {permission.isPending ? <div className="quick-action-state"><Spin /></div> : !canEdit ?
       <Alert type="warning" showIcon message={permission.isError ? '权限加载失败' : '需要 Actions 模块操作权限'} /> :
       existing.isError ? <Alert type="error" showIcon message={getWorkflowActionError(existing.error)} /> :
       id && !existing.data ? <div className="quick-action-state"><Spin /></div> :
+      existing.data?.cron && !canSchedule ? <Alert type="warning" showIcon message="编辑定时函数还需要执行与调度权限" /> :
       <Form id="action-function-editor" className="function-form-panel" form={form} key={id ?? 'new'}
         layout="vertical"
         initialValues={
@@ -108,7 +113,7 @@ export function WorkflowCreatePage() {
               }
             : { name: '', source: starter, enabled: true, quick: false, description: '', paramRows: [] }
         }
-        onFinish={(values: EditorFormValues) => save.mutate(values, { onSuccess: back })}>
+        onFinish={(values: EditorFormValues) => { if (ready) save.mutate(values, { onSuccess: back }) }}>
         {save.isError && <Alert type="error" showIcon message={getWorkflowActionError(save.error)} />}
         <div className="function-identity">
           <Form.Item name="name" label={<><span>名称</span>：</>} colon={false} rules={[{ required: true, whitespace: true, message: '请输入名称' }]}>
@@ -116,8 +121,8 @@ export function WorkflowCreatePage() {
           </Form.Item>
           <Form.Item name="cron" label={<><span>Cron</span>：</>} colon={false}
             normalize={(value: string) => value || null}
-            extra="按北京时间执行，留空时仅手动运行。">
-            <Input maxLength={100} placeholder="选填，例如 0 2 * * *" />
+            extra={canSchedule ? '按北京时间执行，留空时仅手动运行。' : '当前仅可创建手动执行的函数。'}>
+            <Input disabled={!canSchedule} maxLength={100} placeholder="选填，例如 0 2 * * *" />
           </Form.Item>
           <Form.Item name="enabled" label={<><span>状态</span>：</>} colon={false} valuePropName="checked">
             <Switch className="function-status-switch" size="small" aria-label="函数启用状态" />
@@ -292,6 +297,12 @@ export default function ActionFunctions() {
   const navigate = useNavigate()
   const cache = useQueryClient()
   const permission = usePermission()
+  const can = usePermissions()
+  const allowed = permission.data === true && !permission.isError
+  const canRun = allowed && can('actions.command.run')
+  const canEdit = allowed && can('actions.command.edit')
+  const canDelete = allowed && can('actions.command.delete')
+  const mayEdit = (row: FunctionRow) => canEdit && (!row.cron || (canRun && can('actions.command.schedule')))
   const [activeTab, setActiveTab] = useState<'quick' | 'manage'>('quick')
   const [ids, setIds] = useState<number[]>([])
   const [showRun, setShowRun] = useState(false)
@@ -302,6 +313,7 @@ export default function ActionFunctions() {
     onSuccess: () => { void cache.invalidateQueries({ queryKey: ['workflow-action-logs'] }) },
   })
   const triggerRun = (target: { id: number; name: string }, event: Record<string, unknown>) => {
+    if (!canRun) return
     run.mutate({ id: target.id, name: target.name, event })
     setShowRun(true)
   }
@@ -318,24 +330,23 @@ export default function ActionFunctions() {
       void cache.invalidateQueries({ queryKey: ['workflow-action-logs'] })
     },
   })
-  const allowed = permission.data === true
   const manageTab = (
     <div className="daily-collection-page">
       <Space wrap className="daily-cases-actions" style={{ marginBottom: 12 }}>
-        <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!allowed} onClick={() => navigate(listUrl + '/new')}>新建</Button>
-        <Button size="small" icon={<EditOutlined />} disabled={!allowed || selected.length !== 1}
-          onClick={() => navigate(listUrl + '/' + selected[0].id + '/edit')}>编辑</Button>
-        <Button size="small" danger icon={<DeleteOutlined />} disabled={!allowed || !selected.length || remove.isPending}
+        {canEdit && <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => navigate(listUrl + '/new')}>新建</Button>}
+        {canEdit && <Button size="small" icon={<EditOutlined />} disabled={selected.length !== 1 || !mayEdit(selected[0])}
+          onClick={() => navigate(listUrl + '/' + selected[0].id + '/edit')}>编辑</Button>}
+        {canDelete && <Button size="small" danger icon={<DeleteOutlined />} disabled={!selected.length || remove.isPending}
           onClick={() => modal.confirm({ title: `删除选中的 ${selected.length} 个函数？`, okText: '删除',
-            cancelText: '取消', okButtonProps: { danger: true }, onOk: () => remove.mutateAsync(selected.map(row => row.id)) })}>删除</Button>
-        {permission.data === false && <Typography.Text type="secondary">只读。请联系管理员授予 Actions 模块操作权限。</Typography.Text>}
+            cancelText: '取消', okButtonProps: { danger: true }, onOk: () => remove.mutateAsync(selected.map(row => row.id)) })}>删除</Button>}
+        {!permission.isPending && !canEdit && !canDelete && !canRun && <Typography.Text type="secondary">只读。请联系超级管理员检查角色权限和 Actions 专项授权。</Typography.Text>}
       </Space>
       {(functions.isError || permission.isError || remove.isError) && <Alert type="error" showIcon
         message={getWorkflowActionError(functions.error ?? permission.error ?? remove.error)} />}
       <ProTable<FunctionRow> className="daily-collection-table" size="small" rowKey="id" search={false}
         cardProps={false} toolBarRender={false} tableAlertRender={false} dataSource={functions.data ?? []}
         scroll={{ x: 760, y: 'var(--daily-collection-body-height)' }}
-        rowSelection={allowed ? { selectedRowKeys: selected.map(row => row.id), preserveSelectedRowKeys: true,
+        rowSelection={canEdit || canDelete ? { selectedRowKeys: selected.map(row => row.id), preserveSelectedRowKeys: true,
           onChange: keys => setIds(keys.map(Number)) } : undefined}
         {...dailyTableRefresh(functions.refetch, functions.isFetching, { defaultPageSize: 10, showSizeChanger: true }, functions)}
         columns={[
@@ -345,12 +356,12 @@ export default function ActionFunctions() {
           ) },
           { title: 'Cron（北京时间）', dataIndex: 'cron', render: (_, row) => row.cron || '—' },
           { title: '状态', dataIndex: 'enabled', render: (_, row) => (
-            <FunctionRowSwitch row={row} allowed={allowed} />
+            <FunctionRowSwitch row={row} allowed={mayEdit(row)} />
           ) },
           { title: '更新人', dataIndex: 'updated_by' },
           { title: '更新时间', dataIndex: 'updated_at', render: (_, row) => formatTimezone(row.updated_at) },
           { title: '操作', key: 'actions', render: (_, row) => <Button type="link" size="small"
-            disabled={!allowed || run.isPending} onClick={() => {
+            disabled={!canRun || run.isPending} onClick={() => {
               if (row.params.length > 0) {
                 setParamRunTarget(row)
               } else {
@@ -372,7 +383,7 @@ export default function ActionFunctions() {
           label: '快捷执行',
           children: (
             <ActionFunctionQuickRun
-              allowed={allowed}
+              allowed={canRun}
               runningId={run.isPending ? (run.variables?.id ?? null) : null}
               onRun={triggerRun}
               onSwitchToManage={() => setActiveTab('manage')}
@@ -386,7 +397,7 @@ export default function ActionFunctions() {
         },
       ]}
     />
-    {paramRunTarget && (
+    {canRun && paramRunTarget && (
       <FunctionParamRunModal
         row={paramRunTarget}
         submitting={run.isPending}

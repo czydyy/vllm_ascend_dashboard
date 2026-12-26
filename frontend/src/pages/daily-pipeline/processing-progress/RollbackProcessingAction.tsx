@@ -1,7 +1,7 @@
 import { Button, Popconfirm, message } from 'antd'
 import { RollbackOutlined } from '@ant-design/icons'
 import { isAxiosError } from 'axios'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useRollbackDailyProcessing } from '../../../hooks/useDailyPipeline'
 import type { DailyProcessingStage } from '../../../types/dailyPipeline'
 
@@ -11,9 +11,9 @@ export default function RollbackProcessingAction({ stage, failureId, sharedMembe
   sharedMemberCount: number
   onRolledBack: () => void
 }) {
-  const { data: user } = useCurrentUser()
+  const can = usePermissions()
   const rollback = useRollbackDailyProcessing()
-  if (user?.role !== 'admin' && user?.role !== 'super_admin') return null
+  if (!can('daily.issue.rollback')) return null
   const code = stage.stageCode
   const confirm = async () => {
     try {

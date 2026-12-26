@@ -6,9 +6,8 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
 
-from api.deps import CurrentAdminUser, CurrentUser, DbSession
+from api.deps import CurrentSuperAdminUser, CurrentUser, DbSession
 from infrastructure.persistence.models import (
     ActionsModulePermission,
     User,
@@ -43,8 +42,6 @@ from workflow_actions.schedules import (
 from workflow_actions.schemas import (
     WorkflowActionCredentialUpdate,
     WorkflowActionGitHubPolicyUpdate,
-    WorkflowActionPermissionCreate,
-    WorkflowActionPermissionUpdate,
 )
 from workflow_actions.service import test_github_credential
 
@@ -275,7 +272,7 @@ async def get_my_actions_permission(db: DbSession, current_user: CurrentUser):
 
 
 @router.get("/admin/credential")
-async def get_actions_credential(db: DbSession, current_user: CurrentAdminUser):
+async def get_actions_credential(db: DbSession, current_user: CurrentSuperAdminUser):
     return await get_credential_status(db)
 
 
@@ -283,7 +280,7 @@ async def get_actions_credential(db: DbSession, current_user: CurrentAdminUser):
 async def save_actions_credential(
     request: WorkflowActionCredentialUpdate,
     db: DbSession,
-    current_user: CurrentAdminUser,
+    current_user: CurrentSuperAdminUser,
 ):
     try:
         await save_github_token(db, request.token, str(current_user.username))
@@ -293,18 +290,18 @@ async def save_actions_credential(
 
 
 @router.delete("/admin/credential")
-async def delete_actions_credential(db: DbSession, current_user: CurrentAdminUser):
+async def delete_actions_credential(db: DbSession, current_user: CurrentSuperAdminUser):
     await clear_github_token(db, str(current_user.username))
     return await get_credential_status(db)
 
 
 @router.post("/admin/credential/test")
-async def test_actions_credential(db: DbSession, current_user: CurrentAdminUser):
+async def test_actions_credential(db: DbSession, current_user: CurrentSuperAdminUser):
     return await test_github_credential(db)
 
 
 @router.get("/admin/github-policy")
-async def get_actions_github_policy(db: DbSession, current_user: CurrentAdminUser):
+async def get_actions_github_policy(db: DbSession, current_user: CurrentSuperAdminUser):
     return await get_github_policy(db)
 
 
@@ -312,7 +309,7 @@ async def get_actions_github_policy(db: DbSession, current_user: CurrentAdminUse
 async def update_actions_github_policy(
     request: WorkflowActionGitHubPolicyUpdate,
     db: DbSession,
-    current_user: CurrentAdminUser,
+    current_user: CurrentSuperAdminUser,
 ):
     try:
         return await save_github_policy(
@@ -326,7 +323,7 @@ async def update_actions_github_policy(
 
 
 @router.get("/admin/permissions")
-async def list_permissions(db: DbSession, current_user: CurrentAdminUser):
+async def list_permissions(db: DbSession, current_user: CurrentSuperAdminUser):
     result = await db.execute(
         select(User.username, ActionsModulePermission.granted_by, ActionsModulePermission.created_at)
         .join(ActionsModulePermission, ActionsModulePermission.user_id == User.id)
@@ -337,67 +334,3 @@ async def list_permissions(db: DbSession, current_user: CurrentAdminUser):
             dict(row, actions_permission=True) for row in result.mappings()
         ]
     }
-
-
-@router.post("/admin/permissions")
-async def create_permission(
-    request: WorkflowActionPermissionCreate,
-    db: DbSession,
-    current_user: CurrentAdminUser,
-):
-    result = await db.execute(
-        select(User).where(User.username.in_(request.usernames)).order_by(User.id).with_for_update()
-    )
-    users = result.scalars().all()
-    if len(users) != len(request.usernames):
-        found_usernames = {user.username for user in users}
-        missing = sorted(set(request.usernames) - found_usernames)
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"用户不存在：{', '.join(missing)}",
-        )
-
-    existing = set(await db.scalars(
-        select(ActionsModulePermission.user_id).where(
-            ActionsModulePermission.user_id.in_([user.id for user in users])
-        )
-    ))
-    for user in users:
-        if user.id not in existing:
-            db.add(ActionsModulePermission(user_id=user.id, granted_by=current_user.username))
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="部分授权已存在，请刷新后重试"
-        ) from exc
-    return {
-        "user_count": len(users),
-        "created_count": len(users) - len(existing),
-        "skipped_count": len(existing),
-        "message": f"已为 {len(users)} 个用户添加授权",
-    }
-
-
-@router.put("/admin/permissions/users/{username}")
-async def update_user_permissions(
-    username: str,
-    request: WorkflowActionPermissionUpdate,
-    db: DbSession,
-    current_user: CurrentAdminUser,
-):
-    user = await db.scalar(select(User).where(User.username == username).with_for_update())
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
-
-    permission = await db.scalar(
-        select(ActionsModulePermission).where(ActionsModulePermission.user_id == user.id)
-    )
-    if request.actions_permission and permission is None:
-        db.add(ActionsModulePermission(user_id=user.id, granted_by=current_user.username))
-    elif not request.actions_permission and permission is not None:
-        await db.delete(permission)
-
-    await db.commit()
-    return {"message": "用户授权已更新"}

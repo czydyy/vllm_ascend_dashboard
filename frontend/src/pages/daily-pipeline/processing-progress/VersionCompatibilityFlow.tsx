@@ -2,7 +2,7 @@ import { Button, Descriptions, Form, Input, Radio, Select, Switch, Typography, m
 import { CheckOutlined } from '@ant-design/icons'
 import { isAxiosError } from 'axios'
 import { useState } from 'react'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useDailyVersionFlowMutations } from '../../../hooks/useDailyPipeline'
 import type { DailyVersionFlow, DailyVersionFlowInput } from '../../../types/dailyPipeline'
 
@@ -10,7 +10,7 @@ export default function VersionCompatibilityFlow({ flow, allowManual }: {
   flow: DailyVersionFlow
   allowManual: boolean
 }) {
-  const { data: user } = useCurrentUser()
+  const can = usePermissions()
   const { update } = useDailyVersionFlowMutations()
   const [enabled, setEnabled] = useState(false)
   const [mode, setMode] = useState<'external_recovered' | 'track_pr'>('track_pr')
@@ -19,7 +19,7 @@ export default function VersionCompatibilityFlow({ flow, allowManual }: {
   const buildStage = registeringBuild || flow.status === 'building'
   const buildAction = flow.status === 'building' ? 'complete_build' : buildMode
   const registeringResolution = flow.status === 'waiting_resolution' || flow.status === 'waiting_pr'
-  const canEdit = allowManual && flow.canEdit && (user?.role === 'admin' || user?.role === 'super_admin')
+  const canEdit = allowManual && flow.canEdit && can('daily.issue.link')
   const references = flow.resolution.references
   const submit = async (values: Omit<DailyVersionFlowInput, 'action'>) => {
     const action = buildStage ? buildAction : flow.status === 'waiting_pr' ? 'track_pr' : mode

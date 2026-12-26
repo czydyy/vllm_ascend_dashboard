@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useEffect, useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -77,6 +78,8 @@ function validateOptionalRegex(label: string) {
 }
 
 export default function WorkflowRuleEditorPage() {
+  const can = usePermissions()
+  const canEdit = can('ci.config.watch') && can('ci.config.edit') && can('ci.workflow.watch_view')
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { ruleId } = useParams<{ ruleId?: string }>()
@@ -84,6 +87,7 @@ export default function WorkflowRuleEditorPage() {
 
   const configQuery = useQuery({
     queryKey: WORKFLOW_WATCH_CONFIG_QUERY_KEY,
+    enabled: canEdit,
     queryFn: fetchWorkflowWatchConfig,
   })
 
@@ -246,6 +250,7 @@ export default function WorkflowRuleEditorPage() {
   const editorBusy = configQuery.isFetching || refreshFeedback.pending || saveMutation.isPending
   const saveDisabled = configQuery.isError || !config || (Boolean(ruleId) && !editingRule)
 
+  if (!canEdit) return <Result status="403" title="无权编辑 Workflow 规则" />
   return (
     <div className="ci-board-page">
       <DailyCasePage

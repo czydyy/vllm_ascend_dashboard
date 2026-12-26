@@ -12,16 +12,16 @@ export type CacheAction = CacheRepo | 'fix' | 'rebuild'
 
 interface Props {
   pending: CacheAction | null
-  onSync: (repo: CacheRepo) => void
-  onFix: () => void
-  onRebuild: () => void
+  onSync?: (repo: CacheRepo) => void
+  onFix?: () => void
+  onRebuild?: () => void
 }
 
 export default function GitCacheActions({ pending, onSync, onFix, onRebuild }: Props) {
   return (
     <div className="sysconf-action-bar" aria-busy={pending !== null}>
       <Space wrap>
-        {repositories.map(([repo, label]) => (
+        {onSync && repositories.map(([repo, label]) => (
           <Button
             key={repo}
             icon={<SyncOutlined />}
@@ -33,9 +33,9 @@ export default function GitCacheActions({ pending, onSync, onFix, onRebuild }: P
           </Button>
         ))}
         {/* The confirmation dialog owns progress for these two actions. */}
-        <Button icon={<ExperimentOutlined />} onClick={onFix} disabled={pending !== null}>修复缓存</Button>
+        {onFix && <Button icon={<ExperimentOutlined />} onClick={onFix} disabled={pending !== null}>修复缓存</Button>}
       </Space>
-      <Button danger icon={<SyncOutlined />} onClick={onRebuild} disabled={pending !== null}>重建缓存</Button>
+      {onRebuild && <Button danger icon={<SyncOutlined />} onClick={onRebuild} disabled={pending !== null}>重建缓存</Button>}
     </div>
   )
 }

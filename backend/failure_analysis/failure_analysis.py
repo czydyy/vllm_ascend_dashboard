@@ -1272,7 +1272,7 @@ class FailureAnalysisService:
             trace=trace,
         )
 
-    async def analyze_batch(self, days_back: int, db: AsyncSession):
+    async def analyze_batch(self, days_back: int, db: AsyncSession, *, actor_id: int):
         """Queue eligible jobs instead of running analyses inside the API request."""
         from infrastructure.tasks.task_manager import TaskManager
 
@@ -1304,7 +1304,7 @@ class FailureAnalysisService:
                 task_id = await TaskManager.create_task(
                     db,
                     "failure_analysis",
-                    {"job_id": job.job_id, "triggered_by": "manual"},
+                    {"job_id": job.job_id, "triggered_by": "manual", "actor_id": actor_id, "batch": True},
                     f"failure_analysis:{job.job_id}",
                     required_capability="python",
                     priority=20,

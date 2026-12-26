@@ -4,8 +4,8 @@ import * as api from '../services/notifications'
 export const useContacts = () =>
   useQuery({ queryKey: ['notification-contacts'], queryFn: api.listContacts })
 
-export const useGroups = () =>
-  useQuery({ queryKey: ['notification-groups'], queryFn: api.listGroups })
+export const useGroups = (enabled = true) =>
+  useQuery({ enabled, queryKey: ['notification-groups'], queryFn: api.listGroups })
 
 export const useDeliveries = (params: {
   status?: string
@@ -62,8 +62,8 @@ export const useRetryDelivery = () => {
   return useMutation({ mutationFn: api.retryDelivery, onSuccess: invalidate })
 }
 
-export const useSmsConfig = () =>
-  useQuery({ queryKey: ['notification-sms-config'], queryFn: api.getSmsConfig })
+export const useSmsConfig = (enabled = true) =>
+  useQuery({ enabled, queryKey: ['notification-sms-config'], queryFn: api.getSmsConfig })
 
 export const useUpdateSmsConfig = () => {
   const qc = useQueryClient()
@@ -81,12 +81,13 @@ export const useTestSms = () => {
   })
 }
 
-export const useVoiceConfig = () =>
-  useQuery({ queryKey: ['notification-voice-config'], queryFn: api.getVoiceConfig })
+export const useVoiceConfig = (enabled = true) =>
+  useQuery({ enabled, queryKey: ['notification-voice-config'], queryFn: api.getVoiceConfig })
 
 export const useUpdateVoiceConfig = () => {
   const qc = useQueryClient()
   return useMutation({
+    gcTime: 0,
     mutationFn: api.updateVoiceConfig,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['notification-voice-config'] }),
   })

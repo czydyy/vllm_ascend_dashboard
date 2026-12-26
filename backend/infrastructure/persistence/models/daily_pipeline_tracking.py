@@ -123,6 +123,8 @@ class DailyPipelineProcessNode(Base):
     failure_id = Column(BigInteger, ForeignKey("daily_pipeline_failures.id"), nullable=False)
     previous_node_id = Column(BigInteger, ForeignKey("daily_pipeline_process_nodes.id"))
     stage_code = Column(String(32), nullable=False)
+    # Only server-side approval of an automatic revert may set this identity.
+    execution_user_id = Column(Integer, nullable=True)
     status = Column(String(16), nullable=False, default="pending")
     started_at = Column(DATETIME(fsp=6))
     finished_at = Column(DATETIME(fsp=6))

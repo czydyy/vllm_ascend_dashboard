@@ -44,6 +44,7 @@ from database.migrations.daily_pipeline_retryable_nodes import run as migrate_da
 from database.migrations.daily_pipeline_scheduled_tasks import run as migrate_daily_schedules
 from database.migrations.daily_pipeline_tracking import run as migrate_daily_tracking
 from database.migrations.daily_pipeline_trigger_history import run as migrate_daily_trigger_history
+from database.migrations.iam import ensure_iam_user_view_tables
 from database.migrations.image_build_collection import run as migrate_image_build_collection
 from database.migrations.image_build_config import run as migrate_image_build_config
 from database.migrations.image_build_repository import run as migrate_image_build_repository
@@ -113,6 +114,7 @@ async def create_tables_with_latest_schema() -> None:
         # The ORM target is local users; pre-create the split-DB table against the base table.
         await ensure_notification_contacts(connection, view_only=True)
         await ensure_user_oauth_accounts(connection, view_only=True)
+        await ensure_iam_user_view_tables(connection)
         await connection.run_sync(Base.metadata.create_all)
     await _ensure_github_cache()
 

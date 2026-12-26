@@ -4,7 +4,7 @@
 
 from ipaddress import ip_address
 
-from pydantic import AnyHttpUrl, ValidationError, field_validator
+from pydantic import AnyHttpUrl, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -90,6 +90,8 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     KUBECONFIG_ENCRYPTION_KEY: str | None = None
     WORKFLOW_ACTIONS_ENCRYPTION_KEY: str | None = None
+    # A dedicated, non-login credential restricted to Daily pull delivery.
+    DAILY_NOTIFICATION_CONSUMER_TOKEN: SecretStr | None = None
 
     # Resource metrics can be collected through the production API when the
     # local Docker host cannot reach the Kubernetes API networks directly.

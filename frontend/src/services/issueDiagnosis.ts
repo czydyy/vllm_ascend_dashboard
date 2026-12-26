@@ -1,4 +1,4 @@
-import api from './api'
+import api, { clearSession, notifyPermissionDenied } from './api'
 import { appUrl } from '../utils/basePath'
 import { SSEParser, type SSEEvent } from './sseParser'
 
@@ -35,9 +35,9 @@ async function tryRefreshStreamToken(
     signal,
   })
 
+  if (localStorage.getItem('refresh_token') !== refreshToken) return { token: null, expired: true }
   if (refreshResponse.status === 401 || refreshResponse.status === 403) {
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('refresh_token')
+    clearSession()
     if (typeof window !== 'undefined' && !window.location.pathname.endsWith('/login')) {
       window.location.href = appUrl('/login')
     }
@@ -57,6 +57,7 @@ async function tryRefreshStreamToken(
     return { token: null, expired: false }
   }
 
+  if (localStorage.getItem('refresh_token') !== refreshToken) return { token: null, expired: true }
   localStorage.setItem('access_token', data.access_token)
   if (data.refresh_token) {
     localStorage.setItem('refresh_token', data.refresh_token)
@@ -160,6 +161,7 @@ export const streamDiagnosis = async (
     return
   }
 
+  if (response.status === 403) notifyPermissionDenied()
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({ detail: response.statusText }))
     onError(formatApiError(errorData.detail, response.statusText || '诊断请求失败'))

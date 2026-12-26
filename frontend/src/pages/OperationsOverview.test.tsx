@@ -6,8 +6,14 @@ import { expect, it } from 'vitest'
 import type { ModelLatestResult, WorkflowLatestResult } from '../services/dashboard'
 import Dashboard from './Dashboard'
 
-function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestResult[] = []) {
+const allPermissions = [
+  'home.read', 'project.read', 'model.read', 'ci.workflow.read', 'ci.report.read',
+  'diagnosis.read', 'pr.read', 'system.status',
+]
+
+function renderOverview(workflows: WorkflowLatestResult[], models: ModelLatestResult[] = [], permissions = allPermissions) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+  client.setQueryData(['current-user'], { is_active: true, permissions })
   client.setQueryData(['workflow-latest-results'], workflows)
   client.setQueryData(['models-latest-results'], models)
   client.setQueryData(['system-status'], {
@@ -84,4 +90,15 @@ it('restores the summary, individual runs, model reports and both community proj
   expect(html).toContain('ws-kpi-band')
   expect(html).not.toContain('快速搜索')
   expect(html).not.toContain('Ctrl K')
+})
+
+it('does not render cached module data or shortcuts after permissions are revoked', () => {
+  const html = renderOverview([{ workflow_name: 'Restricted-CI', hardware: 'A3', latest_run: null }], [{
+    model_id: 7, model_name: 'Restricted-Model', series: null, report_id: null, status: null,
+    accuracy: null, throughput: null, first_token_latency: null, created_at: null, github_html_url: null,
+  }], [])
+  expect(html).toContain('当前账号暂无可展示的看板数据')
+  for (const fragment of ['Restricted-CI', 'Restricted-Model', '调度已暂停', '/github-activity/', '/ci/', '/models/']) {
+    expect(html).not.toContain(fragment)
+  }
 })

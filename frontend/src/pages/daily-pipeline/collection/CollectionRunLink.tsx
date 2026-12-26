@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useState } from 'react'
 import { Button, Drawer } from 'antd'
 import CollectionDetail from './CollectionDetail'
@@ -5,6 +6,8 @@ import './Collection.css'
 
 function CollectionRunLink({ runId }: { runId: number }) {
   const [open, setOpen] = useState(false)
+  const can = usePermissions()
+  if (!can('daily.collection.read')) return <>{runId}</>
   return <>
     <Button type="link" className="daily-collection-link daily-collection-history-link" onClick={() => setOpen(true)}>{runId}</Button>
     <Drawer rootClassName="daily-collection-run-drawer" title="采集详情" placement="right" width={960}

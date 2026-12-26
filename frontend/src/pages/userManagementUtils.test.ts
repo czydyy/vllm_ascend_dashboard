@@ -12,13 +12,10 @@ import {
   evaluatePasswordStrength,
   filterUsers,
   generateStrongPassword,
-  getEscalationNotice,
-  getRoleCapabilities,
   getRoleMeta,
   getUserActionGuards,
   getUserInitials,
   isLastActiveSuperAdmin,
-  isRoleEscalation,
   normalizeOptionalField,
   parseUserFilterParams,
   USERNAME_REGEX,
@@ -34,32 +31,21 @@ const makeUser = (overrides: Partial<User> & { id: number; username: string }): 
   ...overrides,
 })
 
-describe('userManagementUtils - role metadata & escalation', () => {
-  it('maps roles to unified labels and capability tiers', () => {
+describe('userManagementUtils - role metadata', () => {
+  it('maps roles to unified labels and sort order', () => {
     expect(getRoleMeta('super_admin').label).toBe('超级管理员')
     expect(getRoleMeta('admin').label).toBe('管理员')
     expect(getRoleMeta('user').label).toBe('社区成员')
     expect(getRoleMeta('super_admin').rank).toBeGreaterThan(getRoleMeta('admin').rank)
     expect(getRoleMeta('admin').rank).toBeGreaterThan(getRoleMeta('user').rank)
-
-    const userCaps = getRoleCapabilities('user').filter((c) => c.granted)
-    const adminCaps = getRoleCapabilities('admin').filter((c) => c.granted)
-    const superCaps = getRoleCapabilities('super_admin').filter((c) => c.granted)
-    expect(userCaps.length).toBe(1)
-    expect(adminCaps.length).toBe(4)
-    expect(superCaps.length).toBe(6)
   })
 
-  it('detects privilege escalation accurately', () => {
-    expect(isRoleEscalation('user', 'admin')).toBe(true)
-    expect(isRoleEscalation('user', 'super_admin')).toBe(true)
-    expect(isRoleEscalation('admin', 'super_admin')).toBe(true)
-    expect(isRoleEscalation('super_admin', 'admin')).toBe(false)
-    expect(isRoleEscalation('admin', 'admin')).toBe(false)
-
-    expect(getEscalationNotice('user', 'admin')?.level).toBe('warning')
-    expect(getEscalationNotice('admin', 'super_admin')?.level).toBe('error')
-    expect(getEscalationNotice('admin', 'user')).toBeNull()
+  it('does not treat ordinary administrators as account owners', () => {
+    const actor = makeUser({ id: 5, username: 'manager', role: 'admin' })
+    const target = makeUser({ id: 6, username: 'member', role: 'user' })
+    expect(getUserActionGuards(target, actor, [actor, target])).toMatchObject({
+      canEdit: false, canResetPassword: false, canToggleActive: false, canChangeRole: false, canDelete: false,
+    })
   })
 })
 
@@ -136,8 +122,8 @@ describe('userManagementUtils - self-lockout & last-super-admin guards', () => {
     expect(validateBulkAction([secondSuper], users, soloSuper, 'disable').allowed).toBe(true)
     // Bulk action including self is always blocked
     expect(validateBulkAction([soloSuper, member], users, soloSuper, 'enable').allowed).toBe(false)
-    // Bulk grant Actions is allowed for any non-empty selection
-    expect(validateBulkAction([member], users, soloSuper, 'grant_actions').allowed).toBe(true)
+    expect(validateBulkAction([member], users, manager, 'disable').allowed).toBe(false)
+    expect(validateBulkAction([member], users, undefined, 'enable').allowed).toBe(false)
   })
 })
 

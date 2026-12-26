@@ -4,17 +4,14 @@ import { Card, Input, Button, Space, message, Descriptions, Tag, Modal, Alert, T
 import { LoadingState } from './LoadingFeedback'
 import { ReloadOutlined, MergeOutlined } from '@ant-design/icons'
 import { getPRCIStatus, rerunPRCI, forceMergePR, type WorkflowRun } from '../services/projectDashboard'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 
 const { Title, Text } = Typography
 
-interface PROperationsProps {
-  isAdmin: boolean
-}
-
-export default function PROperations({ isAdmin }: PROperationsProps) {
-  useCurrentUser()
-  const isLoggedIn = !!localStorage.getItem('access_token')
+export default function PROperations() {
+  const can = usePermissions()
+  const canMerge = can('project.force_merge')
+  const rerunAllowed = can('project.rerun')
 
   const [ciStatusPrNumber, setCiStatusPrNumber] = useState<number | null>(null)
   const [ciStatus, setCiStatus] = useState<{
@@ -59,6 +56,7 @@ export default function PROperations({ isAdmin }: PROperationsProps) {
 
   // 重新触发 CI（直接执行，不弹窗）
   const handleRerunCI = async () => {
+    if (!rerunAllowed) return
     if (!ciStatusPrNumber) {
       message.error('请先查询 PR 状态')
       return
@@ -89,6 +87,7 @@ export default function PROperations({ isAdmin }: PROperationsProps) {
 
   // 强行合入 PR（需要二次确认）
   const handleForceMerge = async () => {
+    if (!canMerge) return
     if (!ciStatusPrNumber) {
       message.error('请先查询 PR 状态')
       return
@@ -126,12 +125,7 @@ export default function PROperations({ isAdmin }: PROperationsProps) {
 
   return (
     <>
-      {!isLoggedIn ? (
-        <div style={{ padding: 20, textAlign: 'center' }}>
-          <p>需要登录才能执行 PR 操作</p>
-          <Button type="primary" onClick={() => window.location.href = '/login'}>去登录</Button>
-        </div>
-      ) : (
+      {can('project.read') && (
         <>
           {/* PR 查询 */}
           <Card
@@ -195,7 +189,7 @@ export default function PROperations({ isAdmin }: PROperationsProps) {
               {/* 操作按钮 */}
               <div style={{ marginTop: 16 }}>
                 <Space>
-                  <Button
+                  {rerunAllowed && <Button
                     type="primary"
                     icon={<ReloadOutlined />}
                     onClick={handleRerunCI}
@@ -203,8 +197,8 @@ export default function PROperations({ isAdmin }: PROperationsProps) {
                     loading={prActionLoading}
                   >
                     重新触发 CI
-                  </Button>
-                  {isAdmin && (
+                  </Button>}
+                  {canMerge && (
                     <Button
                       danger
                       icon={<MergeOutlined />}
@@ -270,7 +264,7 @@ export default function PROperations({ isAdmin }: PROperationsProps) {
       )}
 
       {/* 强行合入 PR 确认弹窗 */}
-      {prActionModalVisible && (
+      {canMerge && prActionModalVisible && (
         <Modal
           title="确认强行合入 PR"
           open={prActionModalVisible}

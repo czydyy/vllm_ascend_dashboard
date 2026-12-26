@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { errorText, responseErrorText } from '../../utils/requestError'
 import { useCallback, useEffect, useState } from 'react'
 import {
@@ -31,6 +32,7 @@ function splitPhones(text: string): string[] {
 }
 
 export default function VoicePanel() {
+  const can = usePermissions()
   const { data, isLoading, refetch } = useVoiceConfig()
   const updateConfig = useUpdateVoiceConfig()
   const testVoice = useTestVoice()
@@ -39,6 +41,7 @@ export default function VoicePanel() {
   const [providers, setProviders] = useState<VoiceProvider[]>([])
   const [activeId, setActiveId] = useState('')
   const [selectedId, setSelectedId] = useState('')
+  const [callbackUrl, setCallbackUrl] = useState('')
   const [testOpen, setTestOpen] = useState(false)
   const [testPhones, setTestPhones] = useState('')
   const [testResult, setTestResult] = useState<string | null>(null)
@@ -71,7 +74,7 @@ export default function VoicePanel() {
       play_times: data.play_times,
       test_phones_text: (data.test_phones || []).join(', '),
       ivr_enabled: data.ivr_enabled,
-      callback_token: data.callback_token,
+      callback_token: '',
       ivr_allowed_sources: data.ivr_allowed_sources,
       ivr_allowed_phones: data.ivr_allowed_phones,
     })
@@ -145,7 +148,7 @@ export default function VoicePanel() {
       play_times: values.play_times,
       test_phones: splitPhones(String(values.test_phones_text || '')),
       ivr_enabled: values.ivr_enabled,
-      callback_token: values.callback_token,
+      callback_token: values.callback_token?.trim() || undefined,
       ivr_actions: data?.ivr_actions,
       ivr_allowed_sources: values.ivr_allowed_sources,
       ivr_allowed_phones: values.ivr_allowed_phones,
@@ -154,6 +157,11 @@ export default function VoicePanel() {
     }
     try {
       await updateConfig.mutateAsync(payload)
+      form.setFieldValue('callback_token', '')
+      if (payload.callback_token) {
+        setCallbackUrl(`${window.location.origin}/api/v1/notifications/voice/callback?token=${encodeURIComponent(payload.callback_token)}`)
+      }
+      updateConfig.reset()
       message.success('语音配置已保存')
       await refetch()
     } catch (e) {
@@ -193,9 +201,9 @@ export default function VoicePanel() {
         description="critical 告警优先拨打电话播报，未接通时自动降级短信或邮件。"
         actions={
           <>
-            <Button icon={<ExperimentOutlined />} onClick={() => { setTestOpen(true); setTestResult(null) }}>
+            {can('notify.test') && (<Button icon={<ExperimentOutlined />} onClick={() => { setTestOpen(true); setTestResult(null) }}>
               测试语音
-            </Button>
+            </Button>)}
             <Button type="primary" icon={<SaveOutlined />} loading={updateConfig.isPending} onClick={save}>
               保存配置
             </Button>
@@ -390,7 +398,7 @@ export default function VoicePanel() {
             </div>
             <div className="nc-col-8">
               <Form.Item name="callback_token" label="回调 Token" style={{ marginBottom: 14 }}>
-                <Input.Password placeholder="自定义回调校验 token" visibilityToggle />
+                <Input.Password autoComplete="new-password" placeholder={data?.callback_token_set ? '已配置，留空保留' : '自定义回调校验 Token'} />
               </Form.Item>
             </div>
             <div className="nc-col-6">
@@ -408,10 +416,10 @@ export default function VoicePanel() {
               </Form.Item>
             </div>
           </div>
-          {data?.callback_token && (
-            <Form.Item label="服务商回调地址" style={{ marginBottom: 0 }}>
+          {data?.callback_token_set && (
+            <Form.Item label="服务商回调地址示例" style={{ marginBottom: 0 }}>
               <Paragraph copyable className="nc-code-box" style={{ marginBottom: 0, wordBreak: 'break-all', fontSize: 12 }}>
-                {`/api/v1/notifications/voice/callback?token=${data.callback_token}`}
+                /api/v1/notifications/voice/callback?token=YOUR_CALLBACK_TOKEN
               </Paragraph>
             </Form.Item>
           )}
@@ -447,6 +455,14 @@ export default function VoicePanel() {
           />
         </SectionCard>
       </Form>
+
+      {callbackUrl && (
+        <Modal open title="请保存回调地址" onCancel={() => setCallbackUrl('')}
+          footer={<Button type="primary" onClick={() => setCallbackUrl('')}>我已保存</Button>}>
+          <Paragraph>此地址包含回调凭据，仅显示一次。请妥善保存，不要公开分享。</Paragraph>
+          <Paragraph copyable style={{ overflowWrap: 'anywhere' }}>{callbackUrl}</Paragraph>
+        </Modal>
+      )}
 
       <Modal
         title="测试语音通道"

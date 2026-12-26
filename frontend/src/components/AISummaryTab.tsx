@@ -21,10 +21,10 @@ const BEIJING_TIMEZONE = 'Asia/Shanghai'
 interface AISummaryTabProps {
   project: string | undefined
   date: string
-  isSuperAdmin?: boolean  // 是否为超级管理员
+  canGenerate?: boolean  // 是否可生成总结
 }
 
-export const AISummaryTab: React.FC<AISummaryTabProps> = ({ project, date, isSuperAdmin = false }) => {
+export const AISummaryTab: React.FC<AISummaryTabProps> = ({ project, date, canGenerate = false }) => {
   const { data, isLoading, error, refetch } = useDailySummary(project || '', date)
   const regenerateMutation = useRegenerateDailySummary()
 
@@ -109,10 +109,10 @@ ${data.summary_markdown}
     if (errorMsg?.includes('未找到') || errorMsg?.includes('404')) {
       return (
         <Empty
-          description={isSuperAdmin ? "暂未生成 AI 总结，请点击'生成'按钮生成" : "暂未生成 AI 总结"}
+          description={canGenerate ? "暂未生成 AI 总结，请点击'生成'按钮生成" : "暂未生成 AI 总结"}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
         >
-          {isSuperAdmin && (
+          {canGenerate && (
             <Button type="primary" icon={<RobotOutlined />} onClick={handleRegenerate}>
               生成总结
             </Button>
@@ -139,10 +139,10 @@ ${data.summary_markdown}
   if (!data || data.status === 'not_generated' || !data.summary_markdown) {
     return (
       <Empty
-        description={isSuperAdmin ? "暂未生成 AI 总结，请点击'生成'按钮生成" : "暂未生成 AI 总结"}
+        description={canGenerate ? "暂未生成 AI 总结，请点击'生成'按钮生成" : "暂未生成 AI 总结"}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
       >
-        {isSuperAdmin && (
+        {canGenerate && (
           <Button
             type="primary"
             icon={<RobotOutlined />}
@@ -173,7 +173,7 @@ ${data.summary_markdown}
           >
             导出
           </Button>
-          {isSuperAdmin && (
+          {canGenerate && (
             <Button
               size="small"
               icon={<ReloadOutlined />}

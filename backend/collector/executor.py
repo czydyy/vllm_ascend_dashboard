@@ -557,6 +557,30 @@ class CollectorRunner:
                         job_id,
                     )
                     return
+            else:
+                from iam.guard import can_execute
+                from infrastructure.persistence.models import JobFailureAnalysis, User
+
+                actor_id = task_params.get("actor_id")
+                actor = await db.get(User, actor_id) if actor_id else None
+                action = "ci.failure.analyze_batch" if task_params.get("batch") else "ci.failure.analyze"
+                if not await can_execute(db, actor, action):
+                    from sqlalchemy import update
+
+                    stmt = update(JobFailureAnalysis).where(
+                        JobFailureAnalysis.job_id == job_id,
+                        JobFailureAnalysis.analysis_status == "analyzing",
+                        JobFailureAnalysis.analysis_phase == "queued",
+                    )
+                    if task_params.get("analysis_id"):
+                        stmt = stmt.where(JobFailureAnalysis.id == task_params["analysis_id"])
+                    await db.execute(stmt.values(
+                        analysis_status="failed", analysis_phase="failed",
+                        error_message="发起人缺失、账号已停用或分析权限已撤销，请重新提交",
+                    ))
+                    await db.commit()
+                    logger.warning("Analysis skipped: job=%s actor=%s permission=%s", job_id, actor_id, action)
+                    return
             await FailureAnalysisService().analyze_failed_job(
                 job_id=job_id,
                 db=db,

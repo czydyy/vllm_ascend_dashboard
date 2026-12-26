@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { Table, type TableColumnsType } from 'antd'
 import { Link } from 'react-router-dom'
 import type { DailyOverviewData } from '../../../types/dailyPipeline'
@@ -6,11 +7,18 @@ import { executionResult, formatCollectionTime } from '../collection/collectionD
 
 type RecentRun = DailyOverviewData['recentRuns'][number]
 
+function RunLink({ id }: { id: RecentRun['id'] }) {
+  const can = usePermissions()
+  return can('daily.collection.read')
+    ? <Link to={`/daily-pipeline/collection/runs/${id}`} state={{ returnTo: '/daily-pipeline/overview' }}>{id}</Link>
+    : <>{id}</>
+}
+
 const columns: TableColumnsType<RecentRun> = [
   {
     title: 'Run ID',
     dataIndex: 'id',
-    render: (id: RecentRun['id']) => <Link to={`/daily-pipeline/collection/runs/${id}`} state={{ returnTo: '/daily-pipeline/overview' }}>{id}</Link>,
+    render: (id: RecentRun['id']) => <RunLink id={id} />,
   },
   { title: '开始时间', dataIndex: 'startedAt', render: formatCollectionTime },
   { title: '结果', dataIndex: 'result', render: executionResult },

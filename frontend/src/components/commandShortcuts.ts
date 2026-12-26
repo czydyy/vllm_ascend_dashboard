@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { canVisit, type Can } from '../utils/routeAccess'
 import type { NavItem } from './navigation'
 
 export interface CommandEntry {
@@ -92,7 +93,7 @@ const ROUTE_KEYWORDS: Record<string, readonly string[]> = {
   '/issue-diagnosis': ['ai', 'diagnosis', 'debug', 'troubleshoot', '快速诊断', '问题定位', '排查'],
   '/logs': ['log', 'logs', 'console', '日志', '中心'],
   '/admin/users': ['admin', 'user', 'users', 'member', 'members', 'role', 'roles', 'iam', 'account', 'accounts', '用户管理', '用户', '成员', '账号', '角色', '权限'],
-  '/admin/users/permissions': ['admin', 'permission', 'permissions', 'actions', 'auth', 'rbac', 'role', 'grant', '权限与授权', '权限', '授权', '角色', '矩阵'],
+  '/admin/users/permissions': ['admin', 'permission', 'permissions', 'actions', 'auth', 'rbac', 'role', 'grant', '权限与授权', '权限中心', '权限', '授权', '角色', '矩阵'],
   '/admin/users/stats': ['admin', 'user', 'stats', 'analytics', 'usage', 'dau', 'active', '使用统计', '用户统计', '活跃', '统计'],
   '/admin/project-board-config': ['admin', 'project', 'board', 'config', '项目看板配置', '看板配置'],
   '/admin/ci-board-config': ['admin', 'ci', 'board', 'config', 'CI 看板配置', '看板配置'],
@@ -157,7 +158,12 @@ export function flattenNavigationCommands(items: NavItem[]): CommandEntry[] {
   return entries
 }
 
-export function parseEntityShortcut(rawQuery: string): EntityShortcut | null {
+export function parseEntityShortcut(rawQuery: string, can: Can): EntityShortcut | null {
+  const entity = parseEntity(rawQuery)
+  return entity && canVisit(entity.path, can) ? entity : null
+}
+
+function parseEntity(rawQuery: string): EntityShortcut | null {
   const query = rawQuery.trim()
   if (!query) return null
 
@@ -289,7 +295,7 @@ export function filterCommandItems(entries: CommandEntry[], rawQuery: string): C
   return scored.map(item => item.entry)
 }
 
-export function buildQuickActions(context: QuickActionContext): QuickActionCommand[] {
+export function buildQuickActions(context: QuickActionContext, can: Can): QuickActionCommand[] {
   const isDark = context.navTheme === 'realDark'
   const homeAction: QuickActionCommand = context.isShortcutsHome
     ? {
@@ -311,7 +317,7 @@ export function buildQuickActions(context: QuickActionContext): QuickActionComma
         keywords: ['快捷工作台', 'shortcuts', '工作台', '常用', '首页', 'home', '切换首页'],
       }
 
-  return [
+  const actions: QuickActionCommand[] = [
     {
       id: 'toggle-theme',
       title: isDark ? '切换到亮色主题' : '切换到暗黑主题',
@@ -346,6 +352,7 @@ export function buildQuickActions(context: QuickActionContext): QuickActionComma
     },
     homeAction,
   ]
+  return actions.filter(action => !action.targetPath || canVisit(action.targetPath, can))
 }
 
 function scoreQuickActionToken(action: QuickActionCommand, token: string): number {

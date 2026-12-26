@@ -4,15 +4,16 @@ import type { DailyProcessingStage } from '../../../types/dailyPipeline'
 import ManualProcessingAction from './ManualProcessingAction'
 import ManualProcessingForm from './ManualProcessingForm'
 
-let role = 'admin'
-vi.mock('../../../hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ data: { role } }) }))
+const grants = ['daily.issue.complete', 'daily.issue.retry', 'daily.issue.rollback', 'daily.issue.external_write']
+let permissions = grants
+vi.mock('../../../hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ data: { is_active: true, permissions } }) }))
 vi.mock('../../../hooks/useDailyPipeline', () => ({ useManuallyCompleteDailyNode: () => ({ isPending: false, mutateAsync: vi.fn() }), useRetryDailyProcessing: () => ({ isPending: false, mutateAsync: vi.fn() }) }))
 const stage: DailyProcessingStage = {
   id: '10', name: '问题分类', stageCode: 'classify', status: 'pending', canManuallyComplete: true,
   updatedAt: null, result: null, records: [],
 }
 const render = (changes: Partial<DailyProcessingStage> = {}) => renderToStaticMarkup(<ManualProcessingAction stage={{ ...stage, ...changes }} />)
-const renderForm = (changes: Partial<DailyProcessingStage> = {}) => renderToStaticMarkup(<ManualProcessingForm stage={{ ...stage, ...changes }} pending={false} onSubmit={async () => {}} />)
+const renderForm = (changes: Partial<DailyProcessingStage> = {}) => renderToStaticMarkup(<ManualProcessingForm stage={{ ...stage, ...changes }} pending={false} allowAutoRevert={permissions.includes('daily.issue.rollback') && permissions.includes('daily.issue.external_write')} onSubmit={async () => {}} />)
 
 it('offers human classification without PR or build fields', () => {
   const html = renderForm()
@@ -26,9 +27,22 @@ it('offers human classification without PR or build fields', () => {
 
 it('does not offer completed nodes or readonly users an action', () => {
   expect(render({ canManuallyComplete: false, status: 'completed' })).toBe('')
-  role = 'user'
+  permissions = []
   expect(render()).toBe('')
-  role = 'admin'
+  permissions = grants
+})
+
+it('requires separate permission for automatic reverts, without hiding manual options', () => {
+  permissions = ['daily.issue.retry', 'daily.issue.complete']
+  try {
+    const form = renderForm({ stageCode: 'locating', problemCategory: 'code' })
+    expect(form).not.toContain('系统创建回退 PR')
+    expect(form).toContain('用户创建回退 PR')
+    expect(render({ stageCode: 'revert_pr', status: 'failed' })).not.toContain('重试')
+    expect(render({ stageCode: 'failure_notification', status: 'failed' })).toContain('重试')
+  } finally {
+    permissions = grants
+  }
 })
 
 it('keeps the saved classification readonly during locating', () => {

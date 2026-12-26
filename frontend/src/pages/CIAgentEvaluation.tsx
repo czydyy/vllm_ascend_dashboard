@@ -25,7 +25,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import dayjs, { type Dayjs } from 'dayjs'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import CIDateRefreshBar from '../components/CIDateRefreshBar'
 import { CIAnalysisDrawer } from '../components/CIAnalysisDrawer'
 import { RefreshButton, RefreshLayout } from './daily-pipeline/shared/DailyTableRefreshLayout'
@@ -219,8 +219,10 @@ function ReasonCell({
 
 export default function CIAgentEvaluation() {
   const queryClient = useQueryClient()
-  const { data: currentUser } = useCurrentUser()
-  const editable = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
+  const can = usePermissions()
+  const editable = can('ci.evaluation.rate')
+  const canDelete = can('ci.evaluation.delete')
+  const canOpen = can('ci.failure.report')
 
   const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null)
   const [keywordInput, setKeywordInput] = useState('')
@@ -424,13 +426,13 @@ export default function CIAgentEvaluation() {
         width: 230,
         render: (_, row) => (
           <div>
-            <button
+            {canOpen ? <button
               type="button"
               className="ci-eval-case-link"
               onClick={() => setDrawerRow(row)}
             >
               {row.case_name}
-            </button>
+            </button> : row.case_name}
             <div className="ci-eval-meta">
               {[row.branch, row.hardware].filter(Boolean).join(' · ') || '—'}
             </div>
@@ -454,11 +456,11 @@ export default function CIAgentEvaluation() {
         width: 150,
         render: (_, row) => (
           <div>
-            <Tooltip title="点击查看完整 AI 分析抽屉">
+            {canOpen ? <Tooltip title="点击查看完整 AI 分析抽屉">
               <Typography.Link onClick={() => setDrawerRow(row)}>
                 {row.analyzed_at ? formatTimezone(row.analyzed_at, 'YYYY-MM-DD HH:mm') : '查看报告'}
               </Typography.Link>
-            </Tooltip>
+            </Tooltip> : (row.analyzed_at ? formatTimezone(row.analyzed_at, 'YYYY-MM-DD HH:mm') : '—')}
             {row.llm_model && <div className="ci-eval-meta">{row.llm_model}</div>}
           </div>
         ),
@@ -585,7 +587,7 @@ export default function CIAgentEvaluation() {
       },
     ]
 
-    if (editable) {
+    if (canDelete) {
       base.push({
         title: '操作',
         key: 'actions',
@@ -614,7 +616,7 @@ export default function CIAgentEvaluation() {
     }
 
     return base
-  }, [drafts, editable, handleDeleteOne, renderRatingCell, update])
+  }, [drafts, editable, canDelete, canOpen, handleDeleteOne, renderRatingCell, update])
 
   return (
     <div className="ci-board-section daily-cases-pro-table ci-viewport-section">
@@ -682,7 +684,7 @@ export default function CIAgentEvaluation() {
       </Card>
 
       <Card bordered={false} className="ci-viewport-table-card">
-        {editable && (
+        {canDelete && (
           <div className="ci-eval-toolbar">
             <Space size={8}>
               <Button
@@ -718,7 +720,7 @@ export default function CIAgentEvaluation() {
               columns={columns}
               dataSource={query.data?.items ?? []}
               loading={query.isLoading}
-              rowSelection={editable ? {
+              rowSelection={canDelete ? {
                 selectedRowKeys,
                 preserveSelectedRowKeys: true,
                 onChange: setSelectedRowKeys,

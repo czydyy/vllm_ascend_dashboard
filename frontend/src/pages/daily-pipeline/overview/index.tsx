@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useMemo, useState } from 'react'
 import { Alert, Badge, Button, Empty, Progress, Radio, Tabs } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
@@ -23,6 +24,7 @@ import './Overview.css'
 const formatCount = (value: number) => value.toLocaleString('zh-CN')
 
 function DailyPipelineOverview() {
+  const can = usePermissions()
   const p = useChartPalette()
   const [days, setDays] = useState<7 | 14>(14)
   const [view, setView] = useState<'count' | 'rate' | 'recent'>('count')
@@ -124,7 +126,7 @@ function DailyPipelineOverview() {
                     <h2 className="ws-section-title">最近执行</h2>
                   </div>
                   <div className="ws-section-actions">
-                    <Link to="/daily-pipeline/collection">采集记录</Link>
+                    {can('daily.collection.read') && <Link to="/daily-pipeline/collection">采集记录</Link>}
                   </div>
                 </div>
               ) : (
@@ -137,7 +139,7 @@ function DailyPipelineOverview() {
                     ...(rateDays > 1 ? [{ key: 'rate', label: '成功率趋势' }] : []),
                     { key: 'recent', label: '最近执行' },
                   ]}
-                  tabBarExtraContent={<Link to="/daily-pipeline/collection">采集记录</Link>}
+                  tabBarExtraContent={can('daily.collection.read') && <Link to="/daily-pipeline/collection">采集记录</Link>}
                 />
               )}
               <div className="ws-section-body daily-overview-main-chart">

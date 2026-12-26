@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { permissionCheck } from '../utils/routeAccess'
 import { appUrl } from '../utils/basePath'
 import {
   filterNavigationItems,
@@ -13,6 +14,9 @@ import {
 } from './navigation'
 
 describe('workspace navigation', () => {
+  const all = () => true
+  const partial = (code: string) => !['iam.user.read', 'system.read', 'contributor.read'].includes(code)
+  const standard = permissionCheck(['project.read', 'ci.workflow.read'])
   const current = { pathname: '/admin/system', search: '?panel=info', hash: '#sync' }
 
   it('keeps the latest click and the original URL when returning during a lazy navigation', () => {
@@ -29,45 +33,44 @@ describe('workspace navigation', () => {
     expect(getMenuDestination('/admin/users', current, appUrl('/admin/notifications'))).toBe('/admin/users')
   })
 
-  it('only restores destinations that still belong to the role-filtered section', () => {
-    const admin = getNavigation('admin').find(item => item.key === 'management')!
-    expect(getSectionTarget(admin, '/admin/system?panel=info')).toBe('/admin/users/permissions')
-    expect(getSectionTarget(admin, '/admin/notifications?tab=email')).toBe('/admin/notifications?tab=email')
-    const delivery = getNavigation('user').find(item => item.key === 'delivery')!
-    expect(getSectionTarget(delivery, '/ci/runs/42?mode=detail')).toBe('/ci/runs/42?mode=detail')
-    expect(getSectionTarget(delivery, '/contributor-board')).toBe('/project')
+  it('only restores destinations that still belong to the permission-filtered section', () => {
+    const admin = getNavigation(partial).find(item => item.key === 'management')!
+    expect(getSectionTarget(admin, partial, '/admin/system?panel=info')).toBe('/admin/users/permissions')
+    expect(getSectionTarget(admin, partial, '/admin/notifications?tab=email')).toBe('/admin/notifications?tab=email')
+    const delivery = getNavigation(standard).find(item => item.key === 'delivery')!
+    expect(getSectionTarget(delivery, standard, '/ci/runs/42?mode=detail')).toBe('/ci/runs/42?mode=detail')
+    expect(getSectionTarget(delivery, standard, '/contributor-board')).toBe('/project')
+    expect(getSectionTarget(delivery, standard, '/ci/config/rules/new')).toBe('/project')
+    expect(getSectionTarget(delivery, standard, '/ci/daily-failure')).toBe('/project')
+    expect(getSectionTarget(delivery, standard, '/ci/not-defined')).toBe('/project')
   })
 
-  it('uses the same role-filtered entries in the sidebar and the drawer', () => {
-    for (const role of ['user', 'admin', 'super_admin']) {
-      const items = getNavigation(role)
+  it('uses the same permission-filtered entries in the sidebar and the drawer', () => {
+    for (const can of [standard, partial, all]) {
+      const items = getNavigation(can)
       const drawer = getDrawerItems(items)
       expect(drawer.map(item => item?.key)).toEqual(items.map(item => item.key))
-      expect(items.some(item => item.key === 'management')).toBe(role !== 'user')
+      expect(items.some(item => item.key === 'management')).toBe(can !== standard)
       expect(items.some(item => item.children?.some(child => child.key === '/contributor-board')))
-        .toBe(role === 'super_admin')
+        .toBe(can === all)
     }
   })
 
-  it('drops empty parent groups when all children are filtered out by role', () => {
+  it('drops empty groups and denies unregistered menu items even to privileged accounts', () => {
     const sample: NavItem[] = [
       {
-        key: 'only-super-group',
-        name: '仅超管分组',
+        key: 'settings',
+        name: '配置',
         children: [
-          { path: '/secret-a', name: 'A', access: 'super_admin' },
-          { path: '/secret-b', name: 'B', access: 'super_admin' },
+          { path: '/admin/system', name: '系统配置' },
+          { path: '/unregistered', name: '未登记' },
         ],
       },
-      { path: '/public', name: '公开页' },
+      { path: '/project', name: '项目动态' },
     ]
-
-    expect(filterNavigationItems(sample, 'user').map(item => item.key)).toEqual(['/public'])
-    expect(filterNavigationItems(sample, 'admin').map(item => item.key)).toEqual(['/public'])
-    expect(filterNavigationItems(sample, 'super_admin').map(item => item.key)).toEqual([
-      'only-super-group',
-      '/public',
-    ])
+    expect(filterNavigationItems(sample, standard).map(item => item.key)).toEqual(['/project'])
+    expect(filterNavigationItems(sample, all)[0].children?.map(item => item.key)).toEqual(['/admin/system'])
+    expect(getNavigation(permissionCheck([]))).toEqual([])
   })
 
   it.each([
@@ -82,7 +85,7 @@ describe('workspace navigation', () => {
     ['/models', '/models', 'quality', [], '模型验证', false],
     ['/resources', '/resources', 'operations', [], '算力资源', false],
     ['/admin/users', '/admin/users', 'management', ['admin-iam'], '用户管理', false],
-    ['/admin/users/permissions', '/admin/users/permissions', 'management', ['admin-iam'], '权限与授权', false],
+    ['/admin/users/permissions', '/admin/users/permissions', 'management', ['admin-iam'], '权限中心', false],
     ['/admin/users/stats', '/admin/users/stats', 'management', ['admin-iam'], '使用统计', false],
     ['/admin/project-board-config', '/admin/project-board-config', 'management', ['admin-boards'], '项目看板配置', false],
     ['/admin/ci-board-config', '/admin/ci-board-config', 'management', ['admin-boards'], 'CI 看板配置', false],
@@ -97,14 +100,14 @@ describe('workspace navigation', () => {
   ] as const)(
     'resolves %s to its owning menu, top section, and detail breadcrumb flag',
     (path, key, sectionKey, parents, title, isDetail) => {
-      const page = getPageContext(getNavigation('super_admin'), path)
+      const page = getPageContext(getNavigation(all), path)
       expect(page).toMatchObject({ key, sectionKey, parents, isDetail })
       expect(page.titles[page.titles.length - 1]).toBe(title)
     },
   )
 
-  it('splits top sections cleanly and resolves super_admin vs admin management landing paths', () => {
-    const superItems = getNavigation('super_admin')
+  it('splits top sections cleanly and resolves management landing paths by permission', () => {
+    const superItems = getNavigation(all)
     expect(getSectionMenu(superItems, '/')).toEqual([])
     expect(getSectionMenu(superItems, 'quality').map(item => item.key)).toEqual([
       '/test-board', '/models', '/upstream-test', '/issue-board', '/code-metrics',
@@ -125,7 +128,7 @@ describe('workspace navigation', () => {
       ['management', '/admin/users'],
     ])
 
-    const adminItems = getNavigation('admin')
+    const adminItems = getNavigation(partial)
     const adminManagementMenu = getSectionMenu(adminItems, 'management')
     expect(adminManagementMenu.map(item => item.key)).toEqual([
       'admin-iam',

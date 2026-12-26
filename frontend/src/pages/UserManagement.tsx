@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Key } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -17,7 +17,6 @@ import type { MenuProps, TableProps } from 'antd'
 import {
   CheckCircleOutlined,
   DeleteOutlined,
-  DownOutlined,
   EditOutlined,
   LockOutlined,
   MoreOutlined,
@@ -27,16 +26,13 @@ import {
   SafetyOutlined,
   ThunderboltOutlined,
   UploadOutlined,
-  UserSwitchOutlined,
 } from '@ant-design/icons'
-import { useUsers, useUpdateUser, useDeleteUser } from '../hooks/useUsers'
+import { useUsers, useDeleteUser } from '../hooks/useUsers'
 import { useCurrentUser } from '../hooks/useCurrentUser'
-import { updateUser as updateUserApi } from '../services/users'
+import { batchUserStatus, terminateSessions } from '../services/users'
 import type { User } from '../services/users'
 import {
-  createAdminPermission,
   getAdminPermissions,
-  getWorkflowActionError,
   type WorkflowActionPermission,
 } from '../services/workflowActions'
 import { responseErrorText } from '../utils/requestError'
@@ -45,7 +41,7 @@ import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import ResetPasswordModal from '../components/ResetPasswordModal'
 import ImportUsersModal from '../components/ImportUsersModal'
 import CreateUserModal from '../components/CreateUserModal'
-import UserInspectorDrawer, { type InspectorTabKey } from '../components/UserInspectorDrawer'
+import UserInspectorDrawer from '../components/UserInspectorDrawer'
 import {
   buildUserFilterSearchParams,
   compareUsersByCreatedAt,
@@ -202,7 +198,6 @@ function UserManagement() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [isImportModalOpen, setIsImportModalOpen] = useState(false)
   const [inspectorUserId, setInspectorUserId] = useState<number | null>(null)
-  const [inspectorInitialTab, setInspectorInitialTab] = useState<InspectorTabKey>('profile')
 
   const [resetTarget, setResetTarget] = useState<{ id: number; username: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null)
@@ -213,6 +208,10 @@ function UserManagement() {
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([])
   const [pendingRowId, setPendingRowId] = useState<number | null>(null)
   const [bulkActionPending, setBulkActionPending] = useState<BulkActionType | null>(null)
+  const [statusChange, setStatusChange] = useState<{ users: User[]; active: boolean } | null>(null)
+  const [statusReason, setStatusReason] = useState('')
+  const { data: currentUser } = useCurrentUser()
+  const isSuperAdmin = currentUser?.role === 'super_admin'
 
   const {
     data: users,
@@ -221,18 +220,14 @@ function UserManagement() {
     isError,
     error,
     refetch: refetchUsers,
-  } = useUsers()
-  const { data: currentUser } = useCurrentUser()
-  const { mutate: mutateUpdateUser, isPending: isUpdatePending } = useUpdateUser()
+  } = useUsers({ enabled: isSuperAdmin })
   const { mutate: mutateDeleteUser, isPending: isDeletePending } = useDeleteUser()
 
-  const isSuperAdmin = currentUser?.role === 'super_admin'
-  const canReadPermissions = isSuperAdmin || currentUser?.role === 'admin'
 
   const permissionsQuery = useQuery({
     queryKey: ['workflow-action-admin-permissions'],
     queryFn: getAdminPermissions,
-    enabled: canReadPermissions,
+    enabled: isSuperAdmin,
   })
 
   const { actionsPermMap, actionsGrantedSet } = useMemo(() => {
@@ -301,11 +296,6 @@ function UserManagement() {
     [allUsers, inspectorUserId],
   )
 
-  const inspectedUserActionsPerm = useMemo(() => {
-    if (!inspectedUser) return null
-    return actionsPermMap.get(inspectedUser.username.toLowerCase()) ?? null
-  }, [inspectedUser, actionsPermMap])
-
   const activeSuperAdminCount = useMemo(
     () => countActiveSuperAdmins(allUsers),
     [allUsers],
@@ -328,8 +318,7 @@ function UserManagement() {
     [deleteTarget, userGuardsMap, currentUser, allUsers, activeSuperAdminCount],
   )
 
-  const openInspector = useCallback((user: User, tab: InspectorTabKey = 'profile') => {
-    setInspectorInitialTab(tab)
+  const openInspector = useCallback((user: User) => {
     setInspectorUserId(user.id)
   }, [])
 
@@ -363,56 +352,16 @@ function UserManagement() {
 
   const handleRefresh = () => {
     void refetchUsers()
-    if (canReadPermissions) {
+    if (isSuperAdmin) {
       void permissionsQuery.refetch()
     }
   }
 
-  const handleToggleRowActive = useCallback(
-    (user: User) => {
-      const guards =
-        userGuardsMap.get(user.id) ??
-        getUserActionGuards(user, currentUser, allUsers, activeSuperAdminCount)
-      if (!guards.canToggleActive) {
-        message.warning(guards.toggleActiveDisabledReason || '当前账号受保护')
-        return
-      }
-      const nextActive = !user.is_active
-      const run = () => {
-        setPendingRowId(user.id)
-        mutateUpdateUser(
-          { userId: user.id, data: { is_active: nextActive } },
-          {
-            onSuccess: () => {
-              message.success(
-                nextActive ? `已启用成员 ${user.username}` : `已禁用成员 ${user.username}`,
-              )
-            },
-            onError: (err) => {
-              message.error(responseErrorText(err) || '切换账号状态失败')
-            },
-            onSettled: () => {
-              setPendingRowId(null)
-            },
-          },
-        )
-      }
-
-      if (!nextActive) {
-        modal.confirm({
-          title: `禁用成员 ${user.username}？`,
-          content: '禁用后该账号将无法登录或刷新令牌，历史记录保留且可随时重新启用。',
-          okText: '确认禁用',
-          okButtonProps: { danger: true },
-          cancelText: '取消',
-          onOk: run,
-        })
-      } else {
-        run()
-      }
-    },
-    [activeSuperAdminCount, allUsers, currentUser, message, modal, mutateUpdateUser, userGuardsMap],
-  )
+  const handleToggleRowActive = useCallback((user: User) => {
+    if (!userGuardsMap.get(user.id)?.canToggleActive) return
+    setStatusReason('')
+    setStatusChange({ users: [user], active: !user.is_active })
+  }, [userGuardsMap])
 
   const openDeleteConfirm = useCallback(
     (user: User) => {
@@ -437,24 +386,8 @@ function UserManagement() {
 
   const handleDisableInsteadOfDelete = () => {
     if (!deleteTarget) return
-    const target = deleteTarget
-    setPendingRowId(target.id)
-    mutateUpdateUser(
-      { userId: target.id, data: { is_active: false } },
-      {
-        onSuccess: () => {
-          message.success(`已禁用成员 ${target.username}（账号数据已保留）`)
-          setDeleteTarget(null)
-          setDeleteConfirmText('')
-        },
-        onError: (err) => {
-          message.error(responseErrorText(err) || '禁用成员失败')
-        },
-        onSettled: () => {
-          setPendingRowId(null)
-        },
-      },
-    )
+    handleToggleRowActive(deleteTarget)
+    closeDeleteConfirm()
   }
 
   const handleConfirmDelete = () => {
@@ -480,118 +413,40 @@ function UserManagement() {
     })
   }
 
-  const runBulkAction = async (action: BulkActionType) => {
+  const runBulkAction = (action: BulkActionType) => {
     const guard = validateBulkAction(selectedUsers, allUsers, currentUser, action)
     if (!guard.allowed) {
-      message.error(guard.reason || '当前批量操作被安全策略拦截')
+      message.error(guard.reason || '当前批量操作受限')
       return
     }
-
-    if (action === 'grant_actions') {
-      setBulkActionPending('grant_actions')
-      try {
-        const result = await createAdminPermission({
-          usernames: selectedUsers.map((u) => u.username),
-          actions_permission: true,
-        })
-        void queryClient.invalidateQueries({ queryKey: ['workflow-action-admin-permissions'] })
-        void queryClient.invalidateQueries({ queryKey: ['workflow-actions-permission'] })
-        message.success(
-          result.created_count > 0
-            ? `已为 ${result.created_count} 位成员授予 Actions 操作权限${
-                result.skipped_count > 0 ? `（${result.skipped_count} 位已有权限）` : ''
-              }`
-            : '所选成员均已拥有 Actions 操作权限',
-        )
-        setSelectedRowKeys([])
-      } catch (err) {
-        message.error(getWorkflowActionError(err) || '批量授予 Actions 权限失败')
-      } finally {
-        setBulkActionPending(null)
-      }
+    const active = action === 'enable'
+    const targets = selectedUsers.filter((user) => user.is_active !== active)
+    if (!targets.length) {
+      message.info('所选成员已处于目标状态')
       return
     }
-
-    const executeBatchUpdate = async () => {
-      setBulkActionPending(action)
-      const succeededIds = new Set<number>()
-      const failedNames: string[] = []
-
-      for (const target of selectedUsers) {
-        try {
-          if (action === 'enable') {
-            await updateUserApi(target.id, { is_active: true })
-          } else if (action === 'disable') {
-            await updateUserApi(target.id, { is_active: false })
-          } else if (action === 'set_role_admin') {
-            await updateUserApi(target.id, { role: 'admin' })
-          } else if (action === 'set_role_user') {
-            await updateUserApi(target.id, { role: 'user' })
-          }
-          succeededIds.add(target.id)
-        } catch {
-          failedNames.push(target.username)
-        }
-      }
-
-      await queryClient.invalidateQueries({ queryKey: ['users'] })
-      setBulkActionPending(null)
-
-      if (failedNames.length === 0) {
-        message.success(`已成功更新 ${succeededIds.size} 位成员`)
-        setSelectedRowKeys([])
-      } else if (succeededIds.size > 0) {
-        message.warning(
-          `成功 ${succeededIds.size} 位，失败 ${failedNames.length} 位（${failedNames.join('、')}）`,
-        )
-        setSelectedRowKeys((prev) => prev.filter((k) => !succeededIds.has(Number(k))))
-      } else {
-        message.error(`批量更新失败（${failedNames.join('、')}）`)
-      }
-    }
-
-    if (action === 'disable') {
-      modal.confirm({
-        title: `确认批量禁用 ${selectedUsers.length} 位成员？`,
-        content: '禁用后这些账号将无法登录或刷新令牌，可随时批量恢复启用。',
-        okText: '确认禁用',
-        okButtonProps: { danger: true },
-        cancelText: '取消',
-        onOk: executeBatchUpdate,
-      })
-      return
-    }
-
-    if (action === 'set_role_admin' || action === 'set_role_user') {
-      const targetRoleLabel = action === 'set_role_admin' ? '管理员' : '社区成员'
-      modal.confirm({
-        title: `确认将 ${selectedUsers.length} 位成员调整为「${targetRoleLabel}」？`,
-        content:
-          action === 'set_role_admin'
-            ? '调整后这些成员将获得看板配置、通知服务、使用统计及 Actions 授权管理权限。'
-            : '调整后这些成员将仅保留常规看板浏览与个人操作权限。',
-        okText: '确认调整',
-        cancelText: '取消',
-        onOk: executeBatchUpdate,
-      })
-      return
-    }
-
-    await executeBatchUpdate()
+    setStatusReason('')
+    setStatusChange({ users: targets, active })
   }
 
-  const bulkRoleMenuItems: MenuProps['items'] = [
-    {
-      key: 'set_role_admin',
-      label: '设为管理员',
-      onClick: () => void runBulkAction('set_role_admin'),
-    },
-    {
-      key: 'set_role_user',
-      label: '设为社区成员',
-      onClick: () => void runBulkAction('set_role_user'),
-    },
-  ]
+  const confirmStatus = async () => {
+    if (!statusChange || !statusReason.trim() || bulkActionPending) return
+    const { users: targets, active } = statusChange
+    setBulkActionPending(active ? 'enable' : 'disable')
+    const ids = targets.map(target => target.id)
+    try {
+      await batchUserStatus(ids, active, statusReason)
+      setSelectedRowKeys(prev => prev.filter(key => !ids.includes(Number(key))))
+      setStatusChange(null)
+      message.success(`已${active ? '启用' : '禁用'} ${ids.length} 位成员`)
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
+      void queryClient.invalidateQueries({ queryKey: ['iam'] })
+    } catch (error) {
+      message.error(responseErrorText(error) || '更新失败，请刷新后重试')
+    } finally {
+      setBulkActionPending(null)
+    }
+  }
 
   const columns = useMemo<TableProps<User>['columns']>(
     () => [
@@ -613,7 +468,7 @@ function UserManagement() {
                   <button
                     type="button"
                     className="um-user-link"
-                    onClick={() => openInspector(record, 'profile')}
+                    onClick={() => openInspector(record)}
                     title={record.username}
                   >
                     {record.username}
@@ -669,15 +524,13 @@ function UserManagement() {
             <Tooltip
               title={`由 ${perm.granted_by} 授权于 ${formatTimezone(perm.created_at)}，点击管理`}
             >
-              <button
-                type="button"
+              <Link to={`/admin/users/permissions?member=${record.id}`}
                 className="um-perm-trigger"
-                onClick={() => openInspector(record, 'permissions')}
                 aria-label={`管理 ${record.username} 的 Actions 授权`}
               >
                 <ThunderboltOutlined aria-hidden="true" />
                 Actions
-              </button>
+              </Link>
             </Tooltip>
           )
         },
@@ -714,16 +567,15 @@ function UserManagement() {
             {
               key: 'edit',
               icon: <EditOutlined />,
-              label: '编辑资料与角色',
+              label: '编辑资料',
               disabled: !guards.canEdit,
               title: guards.editDisabledReason ?? undefined,
-              onClick: () => openInspector(record, 'profile'),
+              onClick: () => openInspector(record),
             },
             {
               key: 'permissions',
               icon: <SafetyOutlined />,
-              label: '权限与 Actions 授权',
-              onClick: () => openInspector(record, 'permissions'),
+              label: <Link to={`/admin/users/permissions?member=${record.id}`}>角色与专项授权</Link>,
             },
             {
               key: 'reset-password',
@@ -732,6 +584,26 @@ function UserManagement() {
               disabled: !guards.canResetPassword,
               title: guards.resetPasswordDisabledReason ?? undefined,
               onClick: () => handleOpenResetPassword(record),
+            },
+            {
+              key: 'terminate-sessions',
+              icon: <PoweroffOutlined />,
+              label: '强制退出所有设备',
+              disabled: record.id === currentUser?.id,
+              onClick: () => modal.confirm({
+                title: `让 ${record.username} 在所有设备上退出？`,
+                content: '现有会话和刷新令牌将立即失效，账号仍可重新登录。',
+                okText: '确认退出',
+                onOk: async () => {
+                  try {
+                    await terminateSessions(record.id)
+                    message.success('已注销全部会话')
+                  } catch (err) {
+                    message.error(responseErrorText(err) || '注销会话失败')
+                    throw err
+                  }
+                },
+              }),
             },
             {
               key: 'toggle-active',
@@ -758,7 +630,7 @@ function UserManagement() {
               <Button
                 type="link"
                 size="small"
-                onClick={() => openInspector(record, 'profile')}
+                onClick={() => openInspector(record)}
                 aria-label={`查看成员 ${record.username} 详情`}
               >
                 详情
@@ -789,6 +661,8 @@ function UserManagement() {
       currentUser,
       handleOpenResetPassword,
       handleToggleRowActive,
+      modal,
+      message,
       openDeleteConfirm,
       openInspector,
       pendingRowId,
@@ -853,6 +727,7 @@ function UserManagement() {
   )
 
   const isRefreshing = isFetching || permissionsQuery.isFetching
+  if (!isSuperAdmin) return null
 
   return (
     <div className="stripe-page-container ws-container-scope ws-stack um-page">
@@ -860,6 +735,9 @@ function UserManagement() {
       <div className="stripe-page-header um-page-header">
         <h1 className="stripe-page-title">用户管理</h1>
         <div className="um-page-header__actions">
+          <Link className="stripe-action-link" to="/admin/users/permissions">
+            <SafetyOutlined /> 权限中心
+          </Link>
           <Button
             icon={<UploadOutlined />}
             onClick={() => setIsImportModalOpen(true)}
@@ -972,31 +850,6 @@ function UserManagement() {
               >
                 批量禁用
               </Button>
-              <Dropdown
-                menu={{ items: bulkRoleMenuItems }}
-                trigger={['click']}
-                disabled={bulkActionPending !== null}
-              >
-                <Button
-                  size="small"
-                  icon={<UserSwitchOutlined />}
-                  loading={
-                    bulkActionPending === 'set_role_admin' ||
-                    bulkActionPending === 'set_role_user'
-                  }
-                >
-                  批量调角色 <DownOutlined />
-                </Button>
-              </Dropdown>
-              <Button
-                size="small"
-                icon={<ThunderboltOutlined />}
-                loading={bulkActionPending === 'grant_actions'}
-                disabled={bulkActionPending !== null && bulkActionPending !== 'grant_actions'}
-                onClick={() => void runBulkAction('grant_actions')}
-              >
-                批量授 Actions
-              </Button>
               <Button
                 size="small"
                 type="text"
@@ -1054,9 +907,7 @@ function UserManagement() {
           user={inspectedUser}
           allUsers={allUsers}
           currentUser={currentUser}
-          actionsPermission={inspectedUserActionsPerm}
-          actionsPermissionLoading={permissionsQuery.isLoading}
-          initialTab={inspectorInitialTab}
+          onRequestStatus={handleToggleRowActive}
           onClose={handleCloseInspector}
           onOpenResetPassword={handleOpenResetPassword}
           onRequestDelete={openDeleteConfirm}
@@ -1067,7 +918,6 @@ function UserManagement() {
       {isCreateModalOpen && (
         <CreateUserModal
           open
-          canAssignSuperAdmin={isSuperAdmin}
           onClose={handleCloseCreateModal}
         />
       )}
@@ -1091,6 +941,32 @@ function UserManagement() {
         />
       )}
 
+      {statusChange && (
+        <Modal
+          open
+          title={`${statusChange.active ? '启用' : '禁用'} ${statusChange.users.length} 位成员`}
+          okText={statusChange.active ? '确认启用' : '确认禁用'}
+          okButtonProps={{ danger: !statusChange.active, disabled: !statusReason.trim() }}
+          confirmLoading={!!bulkActionPending}
+          cancelButtonProps={{ disabled: !!bulkActionPending }}
+          onCancel={() => !bulkActionPending && setStatusChange(null)}
+          onOk={confirmStatus}
+        >
+          <p style={{ maxHeight: 120, overflow: 'auto', overflowWrap: 'anywhere' }}>
+            {statusChange.users.map((user) => user.username).join('、')}
+          </p>
+          {!statusChange.active && <p>禁用后账号将不能登录，历史数据保留。</p>}
+          <label htmlFor="status-reason">变更原因（必填，将写入审计记录）</label>
+          <Input.TextArea
+            id="status-reason"
+            maxLength={500}
+            disabled={!!bulkActionPending}
+            value={statusReason}
+            onChange={(e) => setStatusReason(e.target.value)}
+          />
+        </Modal>
+      )}
+
       {/* 永久删除二次输入用户名确认弹窗 */}
       {deleteTarget !== null && (
         <Modal
@@ -1110,7 +986,7 @@ function UserManagement() {
                 <Button
                   icon={<PoweroffOutlined />}
                   onClick={handleDisableInsteadOfDelete}
-                  loading={isUpdatePending}
+                  loading={bulkActionPending !== null}
                   disabled={isDeletePending}
                 >
                   改为禁用账号

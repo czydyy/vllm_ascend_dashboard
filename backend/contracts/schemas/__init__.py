@@ -112,6 +112,7 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     """创建用户 Schema"""
+    model_config = ConfigDict(extra="forbid")
     password: str = Field(..., min_length=6, max_length=128)
     role: str | None = Field(None, description="用户角色 (user, admin, super_admin)")
 
@@ -125,13 +126,9 @@ class UserCreate(UserBase):
 
 class UserUpdate(BaseModel):
     """更新用户 Schema"""
-    username: str | None = Field(
-        None, min_length=3, max_length=50, pattern=r'^[a-zA-Z0-9_-]+$'
-    )
+    model_config = ConfigDict(extra="forbid")
     email: str | None = None
     phone: str | None = None
-    role: str | None = None
-    is_active: bool | None = None
 
     @field_validator('email')
     @classmethod
@@ -180,6 +177,10 @@ class UserResponse(UserBase):
     is_active: bool
     created_at: datetime
     has_password: bool = True
+    roles: list[str] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+    authorization_version: str = ""
+    actions_permission: bool = False
     github_login: str | None = None
     github_avatar_url: str | None = None
 
@@ -196,6 +197,7 @@ class UserImportParseResponse(BaseModel):
 
 class UserImportRow(BaseModel):
     """待导入的单行原始数据"""
+    model_config = ConfigDict(extra="forbid")
     row_number: int
     username_raw: str = ""
     email_raw: str = ""
@@ -212,6 +214,7 @@ class UserImportUsernameRules(BaseModel):
 
 class UserImportRequest(BaseModel):
     """导入预览 / 执行请求"""
+    model_config = ConfigDict(extra="forbid")
     rows: list[UserImportRow]
     default_password: str = Field(..., min_length=6, max_length=128)
     default_role: str = "user"
@@ -1140,7 +1143,7 @@ class FailureAnalysisResponse(BaseModel):
     problem_category: str | None = None
     root_cause_summary: str | None = None
     improvement_measures_summary: str | None = None
-    report_file_path: str | None = None
+    report_file_path: str | None = Field(default=None, exclude=True)
     llm_provider: str | None = None
     llm_model: str | None = None
     prompt_tokens: int | None = None
@@ -1163,7 +1166,7 @@ class FailureAnalysisResponse(BaseModel):
     report_source: str | None = None
     phase_durations: dict | None = None
     triggered_by: str | None = None
-    share_token: str | None = None
+    share_token: str | None = Field(default=None, exclude=True)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

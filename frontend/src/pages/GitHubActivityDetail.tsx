@@ -17,7 +17,7 @@ import {
   LineChartOutlined,
 } from '@ant-design/icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { useDailyData, useFetchDailyData, useRefreshDailyStatus, useLLMProviders, useTrendData } from '../hooks/useDailySummary'
 import { useCommitAnalysisBatch } from '../hooks/useCommitAnalysis'
 import { AISummaryTab } from '../components/AISummaryTab'
@@ -74,11 +74,10 @@ function GitHubActivityDetail() {
   const { project } = useParams<{ project: string }>()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: currentUser } = useCurrentUser()
+  const can = usePermissions()
   const p = useChartPalette()
 
   // 判断是否是超级管理员
-  const isSuperAdmin = currentUser?.role === 'super_admin'
 
   // 默认显示前一天
   const [selectedDate, setSelectedDate] = useState<string>(dayjs().subtract(1, 'day').format('YYYY-MM-DD'))
@@ -424,7 +423,7 @@ function GitHubActivityDetail() {
             />
           </Space>
           {/* 手动采集按钮：仅超级管理员可见 */}
-          {isSuperAdmin && (
+          {can('home.sync') && (
             <Tooltip title={isRefresh ? '重新采集当前日期的 GitHub 数据（覆盖已有数据）' : '采集当前日期的 GitHub 数据'}>
               <Button
                 icon={<ThunderboltOutlined />}
@@ -435,7 +434,7 @@ function GitHubActivityDetail() {
               </Button>
             </Tooltip>
           )}
-          <Tooltip title="刷新PR/ISSUE状态">
+          {can('home.sync') && (<Tooltip title="刷新PR/ISSUE状态">
             <Button
               icon={<SyncOutlined />}
               onClick={handleRefresh}
@@ -444,7 +443,7 @@ function GitHubActivityDetail() {
             >
               刷新
             </Button>
-          </Tooltip>
+          </Tooltip>)}
         </Space>
       </div>
 
@@ -615,7 +614,7 @@ function GitHubActivityDetail() {
                 </Space>
               ),
               children: (
-                <AISummaryTab project={project} date={selectedDate} isSuperAdmin={isSuperAdmin} />
+                <AISummaryTab project={project} date={selectedDate} canGenerate={can('home.generate')} />
               ),
             },
           ]}

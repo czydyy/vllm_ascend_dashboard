@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.routing import APIRoute
 
 from api.v1.ci import batch_update_failure_status, router, update_failure_status
@@ -48,6 +49,30 @@ def test_batch_ids_are_declared_as_query_parameters(path: str):
     body_names = {parameter.name for parameter in route.dependant.body_params}
     assert "ids" in query_names
     assert "ids" not in body_names
+
+
+@pytest.mark.asyncio
+async def test_delegation_does_not_allow_transfer_or_partial_update():
+    records = [_record(1, "alice"), _record(2, "bob")]
+    db = AsyncMock()
+    db.execute.return_value = SimpleNamespace(
+        scalars=lambda: SimpleNamespace(all=lambda: records),
+        scalar_one_or_none=lambda: records[0],
+    )
+    user = SimpleNamespace(username="alice", role="user")
+    with pytest.raises(HTTPException) as denied:
+        await batch_update_failure_status(
+            ids=[1, 2], update=DailyFailureBatchUpdateRequest(notes="changed"), current_user=user, db=db,
+        )
+    assert denied.value.status_code == 403
+    assert all(record.notes is None for record in records)
+    with pytest.raises(HTTPException) as denied:
+        await update_failure_status(
+            record_id=1, update=DailyFailureUpdateRequest(owner=None), current_user=user, db=db,
+        )
+    assert denied.value.status_code == 403
+    assert records[0].owner == "alice"
+    db.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -19,7 +19,7 @@ import {
   Tooltip as RechartsTooltip,
 } from 'recharts'
 import { useTestOverview, useTestCases, useFlakyCases, useFailureBreakdown, useOwnerMatrix, useModuleHealth, useTriggerSync, useTestSuites, useFilterOptions, useUpdateCase, useTriggerCoverageSync } from '../hooks/useTestBoard'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import type { TestCaseItem, FlakyCaseDetail, OwnerMatrixItem, ModuleHealthItem, TestSuiteItem } from '../services/testBoard'
 import TestCaseFeatureMatrixTab from '../components/TestCaseFeatureMatrixTab'
 import { rechartsTooltipProps, useChartTheme } from '../components/charts/chartTheme'
@@ -572,8 +572,8 @@ const OverviewTab = memo(function OverviewTab({ active }: TabActiveProps) {
 
 const CasesTab = memo(function CasesTab({ active }: TabActiveProps) {
   const { data: overview } = useTestOverview(7, false)
-  const { data: currentUser } = useCurrentUser()
-  const isSuperAdmin = currentUser?.role === 'super_admin'
+  const canEdit = usePermissions()('test.edit')
+
   const updateCaseMutation = useUpdateCase()
 
   const [casePage, setCasePage] = useState(1)
@@ -841,7 +841,7 @@ const CasesTab = memo(function CasesTab({ active }: TabActiveProps) {
       width: 100,
       render: (owner: string | null) => owner || <Text type="secondary">未分配</Text>,
     },
-    ...(isSuperAdmin ? [{
+    ...(canEdit ? [{
       title: '操作',
       key: 'action',
       width: 80,
@@ -857,7 +857,7 @@ const CasesTab = memo(function CasesTab({ active }: TabActiveProps) {
         </Button>
       ),
     }] : []),
-  ], [caseSortKey, caseSortOrder, isSuperAdmin, openEditModal, staleDays])
+  ], [caseSortKey, caseSortOrder, canEdit, openEditModal, staleDays])
 
   return (
     <div className="ws-stack">
@@ -972,13 +972,13 @@ const CasesTab = memo(function CasesTab({ active }: TabActiveProps) {
 
       <Modal
         title={editingCase ? `维护用例元数据：${editingCase.test_name}` : '维护用例元数据'}
-        open={!!editingCase}
+        open={canEdit && !!editingCase}
         onCancel={() => { setEditingCase(null); editForm.resetFields() }}
         okText="保存"
         cancelText="取消"
         confirmLoading={updateCaseMutation.isPending}
         onOk={async () => {
-          if (!editingCase) return
+          if (!canEdit || !editingCase) return
           try {
             const values = await editForm.validateFields()
             const payload: Record<string, unknown> = {}
@@ -1258,8 +1258,8 @@ const FailuresTab = memo(function FailuresTab({ active }: TabActiveProps) {
 })
 
 function TestObservabilityDashboard() {
-  const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
+  const canSync = usePermissions()('test.sync')
+
   const [activeTab, setActiveTab] = useState('overview')
   const [renderedTab, setRenderedTab] = useState('overview')
   const [visitedTabs, setVisitedTabs] = useState<string[]>(['overview'])
@@ -1276,7 +1276,7 @@ function TestObservabilityDashboard() {
   }, [])
 
   const handleSync = () => {
-    if (!isAdmin) return
+    if (!canSync) return
     Modal.confirm({
       title: '同步测试数据',
       content: '确定要从 CI 结果解析最近 7 天的测试数据吗？',
@@ -1309,26 +1309,26 @@ function TestObservabilityDashboard() {
         </Text>
         <div className="test-board-actions">
           <Space wrap>
-            <Tooltip title={!isAdmin ? '仅管理员可触发同步' : undefined}>
+            <Tooltip title={!canSync ? '需要测试同步权限' : undefined}>
               <span>
                 <Button
                   icon={<SyncOutlined />}
                   loading={syncMutation.isPending}
-                  disabled={!isAdmin}
+                  disabled={!canSync}
                   onClick={handleSync}
                 >
                   同步测试数据
                 </Button>
               </span>
             </Tooltip>
-            <Tooltip title={!isAdmin ? '仅管理员可触发同步' : undefined}>
+            <Tooltip title={!canSync ? '需要测试同步权限' : undefined}>
               <span>
                 <Button
                   icon={<PercentageOutlined />}
                   loading={coverageSyncMutation.isPending}
-                  disabled={!isAdmin}
+                  disabled={!canSync}
                   onClick={() => {
-                    if (!isAdmin) return
+                    if (!canSync) return
                     coverageSyncMutation.mutate('all', {
                       onSuccess: (result) => {
                         if (result?.error) {

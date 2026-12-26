@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI
+from pydantic import SecretStr
 
-from api.deps import get_current_user
+from api.v1 import daily_pipeline as api
 from api.v1.daily_pipeline import get_notification_consumption_service, router
 from daily_pipeline import notification_consumption as module
 from daily_pipeline.notifications import notification_content
@@ -148,15 +149,17 @@ async def test_repeated_acknowledgements_are_idempotent(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role, expected", [("user", 403), ("admin", 200)])
-async def test_consumer_api_authorization_and_no_cache(role, expected):
+async def test_consumer_api_authorization_and_no_cache(role, expected, monkeypatch):
     app = FastAPI()
     app.include_router(router)
     service = SimpleNamespace(claim=AsyncMock(return_value=None), acknowledge=AsyncMock(return_value={"id":"27","result":"sent","alreadyProcessed":False}))
-    async def user():
+    async def user(*args):
         return SimpleNamespace(username="consumer", role=role)
-    app.dependency_overrides[get_current_user] = user
+    monkeypatch.setattr(api.settings, "DAILY_NOTIFICATION_CONSUMER_TOKEN", None)
+    monkeypatch.setattr(api, "get_current_user", user)
     app.dependency_overrides[get_notification_consumption_service] = lambda: service
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                 headers={"Authorization": "Bearer test-user"}) as client:
         response = await client.get("/daily-pipeline/notifications/claim")
         assert response.status_code == expected
         if expected == 200:
@@ -178,9 +181,7 @@ async def test_result_get_requires_receipt_and_valid_outcome():
     app = FastAPI()
     app.include_router(router)
     service = SimpleNamespace(claim=AsyncMock(return_value=None), acknowledge=AsyncMock())
-    async def user():
-        return SimpleNamespace(username="consumer", role="admin")
-    app.dependency_overrides[get_current_user] = user
+    app.dependency_overrides[api.notification_consumer] = lambda: "consumer"
     app.dependency_overrides[get_notification_consumption_service] = lambda: service
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/daily-pipeline/notifications/27/result?result=sent")
@@ -192,6 +193,34 @@ async def test_result_get_requires_receipt_and_valid_outcome():
         response = await client.post("/daily-pipeline/notifications/claim")
         assert response.status_code == 405
         service.acknowledge.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_service_consumer_never_falls_back_to_a_login(monkeypatch):
+    app = FastAPI()
+    app.include_router(router)
+    service = SimpleNamespace(claim=AsyncMock(return_value=None),
+                              acknowledge=AsyncMock(return_value={"id": "27", "result": "sent", "alreadyProcessed": False}))
+    app.dependency_overrides[get_notification_consumption_service] = lambda: service
+    monkeypatch.setattr(api, "get_current_user", AsyncMock())
+    secret = "test-only-" * 4
+    monkeypatch.setattr(api.settings, "DAILY_NOTIFICATION_CONSUMER_TOKEN", SecretStr(secret))
+    path = "/daily-pipeline/notifications"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(path + "/claim")).status_code in (401, 403)
+        assert (await client.get(path + "/claim", headers={"Authorization": "Bearer some-login"})).status_code == 401
+        service.claim.assert_not_awaited()
+        client.headers["Authorization"] = f"Bearer {secret}"
+        assert (await client.get(path + "/claim")).status_code == 200
+        service.claim.assert_awaited_once_with("service:daily-notifications")
+        assert (await client.get(path + "/27/result?result=sent")).status_code == 422
+        ack = await client.get(path + "/27/result?result=sent", headers={"X-Notification-Receipt": "x" * 43})
+        assert ack.status_code == 200
+        service.acknowledge.assert_awaited_once_with(27, "x" * 43, "sent", "service:daily-notifications")
+        monkeypatch.setattr(api.settings, "DAILY_NOTIFICATION_CONSUMER_TOKEN", SecretStr("bad"))
+        assert (await client.get(path + "/claim")).status_code == 503
+        api.get_current_user.assert_not_awaited()
+        assert "DailyNotificationConsumer" in app.openapi()["components"]["securitySchemes"]
 
 
 @pytest.mark.asyncio

@@ -71,7 +71,7 @@ export default function AnalysisModel({ active, canEdit }: { active: boolean; ca
         requiredMark={false} initialValues={defaults}
         disabled={!canEdit || !query.isSuccess}
         onValuesChange={() => { dirtyRef.current = true }}
-        onFinish={v => mutation.mutate(v)}>
+        onFinish={v => { if (canEdit) mutation.mutate(v) }}>
         <Form.Item name="provider" label="提供方名称" valuePropName="children"><span /></Form.Item>
         <Form.Item name="api" label="接口协议"><Select options={[
           { value: 'openai-completions', label: 'OpenAI Chat Completions' },
@@ -83,8 +83,8 @@ export default function AnalysisModel({ active, canEdit }: { active: boolean; ca
         <Form.Item name="maxTokens" label="单次最大输出 Token" rules={[{ required: true }]}><InputNumber min={1} max={1048576} precision={0} /></Form.Item>
         <Form.Item name="automatic" valuePropName="checked" label="自动分析"><Switch /></Form.Item>
         <Space className="daily-cases-actions daily-trigger-actions">
-          <Button type="primary" icon={<SaveOutlined />} htmlType="submit" loading={mutation.isPending}>保存</Button>
-          <Button icon={<ApiOutlined />} loading={testMutation.isPending} onClick={() => void handleTest()}>连通测试</Button>
+          {canEdit && <Button type="primary" icon={<SaveOutlined />} htmlType="submit" loading={mutation.isPending}>保存</Button>}
+          {canEdit && <Button icon={<ApiOutlined />} loading={testMutation.isPending} onClick={() => void handleTest()}>连通测试</Button>}
           <Button className="daily-trigger-refresh" disabled={false} loading={refresh.pending} icon={<ReloadOutlined />} onClick={() => void refresh.run()}>刷新</Button>
         </Space>
         {query.isError && <p role="alert">模型配置读取失败，请刷新重试。</p>}

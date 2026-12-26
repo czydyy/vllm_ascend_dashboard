@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import { formatTimezone } from '@/utils/timezone'
@@ -207,6 +208,10 @@ function EChartBox({ option, height = 300 }: { option: echarts.EChartsOption; he
 }
 
 export default function ReleaseManagement() {
+  const can = usePermissions()
+  const canSync = can('release.sync')
+  const canDiscover = can('release.schedule')
+  const canExport = can('release.export')
   const { lg: sideTabs } = Grid.useBreakpoint()
   const chartPalette = useChartPalette()
   const [workflows, setWorkflows] = useState<Workflow[]>([])
@@ -480,6 +485,7 @@ export default function ReleaseManagement() {
   }, [syncMode, singleDate, dateRange, daysBack])
 
   const handleSync = useCallback(async () => {
+    if (!canSync) return
     if (!selectedWfId) {
       message.warning('请选择工作流')
       return
@@ -507,7 +513,7 @@ export default function ReleaseManagement() {
       const msg = typeof err === 'object' && err && 'detail' in err ? (err as { detail: string }).detail : '同步触发失败'
       message.error(msg)
     }
-  }, [selectedWfId, syncMode, singleDate, dateRange, hasActiveTask, computeSyncParams, startPollSync])
+  }, [canSync, selectedWfId, syncMode, singleDate, dateRange, hasActiveTask, computeSyncParams, startPollSync])
 
   const handleExportExcel = useCallback(async () => {
     try {
@@ -836,10 +842,10 @@ export default function ReleaseManagement() {
               <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={loadAnalysisFromSync}>
                 查询
               </Button>
-              <Button icon={<DownloadOutlined />} onClick={handleExportExcel} disabled={!displayOverview || !displayOverview.stats.total}>
+              <Button icon={<DownloadOutlined />} onClick={handleExportExcel} disabled={!canExport || !displayOverview || !displayOverview.stats.total}>
                 导出 Excel
               </Button>
-              <Button icon={<FilePdfOutlined />} onClick={handleExportPdf} disabled={!displayOverview || !displayOverview.stats.total}>
+              <Button icon={<FilePdfOutlined />} onClick={handleExportPdf} disabled={!canExport || !displayOverview || !displayOverview.stats.total}>
                 导出 PDF
               </Button>
             </div>
@@ -1129,6 +1135,7 @@ export default function ReleaseManagement() {
                       </div>
                       <div className="release-sync-toolbar__actions">
                         <Button
+                          disabled={!canDiscover}
                           icon={<GlobalOutlined />}
                           type={workflows.length > 1 ? 'default' : 'link'}
                           onClick={() => {
@@ -1142,7 +1149,7 @@ export default function ReleaseManagement() {
                           type="primary"
                           icon={<CloudUploadOutlined />}
                           loading={activeSyncTask !== null}
-                          disabled={!selectedWfId || hasActiveTask}
+                          disabled={!canSync || !selectedWfId || hasActiveTask}
                           onClick={handleSync}
                         >
                           {activeSyncTask ? '同步中' : '开始'}
@@ -1204,6 +1211,9 @@ export default function ReleaseManagement() {
     },
   ], [
     activeTab,
+    canSync,
+    canDiscover,
+    canExport,
     selectedWfIds,
     workflows,
     enabledWorkflows,
@@ -1464,7 +1474,7 @@ export default function ReleaseManagement() {
       {/* Workflow Discover Modal */}
       <Modal
         title="发现 GitHub 工作流"
-        open={discoverModalOpen}
+        open={canDiscover && discoverModalOpen}
         onCancel={() => setDiscoverModalOpen(false)}
         onOk={handleDiscover}
         confirmLoading={discoverLoading}

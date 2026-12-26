@@ -15,6 +15,7 @@ from daily_pipeline.github_links import github_issue_url, github_run_url
 from daily_pipeline.processing_rollback import ROLLBACK_STATUSES
 from daily_pipeline.pull_requests import located_pull_request
 from daily_pipeline.version_resolution import flow_view
+from iam.guard import allows
 from infrastructure.clients.daily_pipeline_collection import (
     CollectionSourceError,
     DailyCollectionClient,
@@ -107,8 +108,25 @@ def stamp(value):
 
 
 class DailyTrackingService:
-    def __init__(self, db):
+    def __init__(self, db, *, actor_id=None, grants=None):
         self.db = db
+        self.actor_id = actor_id
+        # The internal scheduler advances existing stages without a browser identity.
+        # An interactive request always passes a set, even when it has zero grants.
+        self.grants = grants
+
+    def _require(self, *codes):
+        if self.grants is not None and (
+            not self.actor_id or any(not allows(self.grants, code) for code in codes)
+        ):
+            raise PermissionError("未取得处理该节点所需的操作权限")
+
+    def _check_node(self, node):
+        if node.stage_code == "revert_pr":
+            self._require("daily.issue.rollback", "daily.issue.external_write")
+        elif node.stage_code in {FAILURE_NOTIFICATION_STAGE, "problem_pr_notification", VERSION_BUILD_NOTICE}:
+            # A generic callback is not a consumer receipt or a manual confirmation.
+            self._require("daily.issue.complete")
 
     async def _issue(self, number):
         rows = list(await self.db.scalars(select(Issue).where(Issue.number == number)))
@@ -684,6 +702,12 @@ class DailyTrackingService:
             await self.db.refresh(issue)
 
     async def close_resolved_issue(self, issue_id, run_id):
+        if self.grants is not None and not all(
+            allows(self.grants, code) for code in ("daily.issue.close", "daily.issue.external_write")
+        ):
+            # Local progress is independent of a requester's authority to write to GitHub.
+            # The existing service-side reconciliation may still close a fully resolved issue.
+            return False
         async with self.db.begin():
             # Serialize with collection writes while checking the complete run and closing its Issue.
             collected_run_id = await self.db.scalar(
@@ -743,11 +767,14 @@ class DailyTrackingService:
                 await self._queue_processing(node.id)
 
     async def close(self, numbers):
-        count = 0
-        for number in sorted(numbers):
-            await self.sync_issue(await self._issue(number), close=True)
-            count += 1
-        return {"closed": count}
+        # Validate the entire batch before the first external write, including ambiguous numbers.
+        targets = [(await self._issue(number)).id for number in sorted(numbers)]
+        for identity in targets:
+            issue = await self.db.get(Issue, identity)
+            if not issue or issue.deleted_at is not None:
+                raise LookupError("Issue 不存在或已删除")
+            await self.sync_issue(issue, close=True)
+        return {"closed": len(targets)}
 
     async def delete(self, numbers):
         for number in sorted(numbers):
@@ -769,6 +796,10 @@ class DailyTrackingService:
         await self.db.refresh(node)
         if node.failure_id != failure.id:
             raise ValueError("处理流程已变化，请刷新后重试")
+        self._check_node(node)
+        if self.grants is not None and node.stage_code == "revert_pr":
+            # The scheduler must derive the target from the verified locating result.
+            raise PermissionError("自动回退必须通过定位结果或重试入口执行")
         if failure.processing_status not in ACTIVE:
             raise ValueError("流程已经结束")
         if failure.problem_category == "version" and node.stage_code not in (FAILURE_NOTIFICATION_STAGE, "classify"):
@@ -822,6 +853,7 @@ class DailyTrackingService:
         await self.db.refresh(execution)
         if node.failure_id != failure.id:
             raise ValueError("处理流程已变化，请刷新后重试")
+        self._check_node(node)
         if failure.problem_category == "version" and node.stage_code not in (FAILURE_NOTIFICATION_STAGE, "classify"):
             raise ValueError("请在版本配套流程登记处理结果")
         if (
@@ -864,6 +896,8 @@ class DailyTrackingService:
             revert_mode = result.get("revert_mode", "auto")
             if revert_mode not in ("auto", "manual", OPTIMIZATION_MODE):
                 raise ManualInputError("请选择有效的代码处理方式")
+            if revert_mode == "auto":
+                self._require("daily.issue.rollback", "daily.issue.external_write")
             try:
                 config = await read_settings(self.db, "repository")
                 repository = config.get("repository")
@@ -905,6 +939,7 @@ class DailyTrackingService:
                     failure_id=failure.id,
                     previous_node_id=previous.id,
                     stage_code=code,
+                    execution_user_id=self.actor_id if code == "revert_pr" and not manual_revert else None,
                     status="waiting" if manual_revert else "pending",
                     updated_at=point,
                 )
@@ -1046,9 +1081,11 @@ class DailyTrackingService:
         if node.stage_code not in AUTOMATIC_STAGES or node.status not in ("pending", "failed", "reset"):
             raise ValueError("仅可重试当前未完成的自动处理节点")
         if node.stage_code == "revert_pr":
+            self._require("daily.issue.rollback", "daily.issue.external_write")
             located = await completed_node_result(self.db, node.previous_node_id)
             if located.get("revert_mode") == "manual":
                 raise ValueError("请登记用户创建的回退 PR")
+            node.execution_user_id = self.actor_id
         node.status, node.finished_at, node.updated_at = "pending", None, now()
         failure.processing_status, failure.ended_at = "running", None
         await sync_shared_processing(self.db, failure)
@@ -1171,6 +1208,7 @@ class DailyTrackingService:
         )
         await self.db.refresh(execution)
         await self.db.refresh(node)
+        self._check_node(node)
         if failure.processing_status != "running" or execution.status != "running":
             raise ValueError("流程或执行已经结束")
         key = (

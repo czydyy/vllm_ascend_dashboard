@@ -3,18 +3,15 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
-
 from infrastructure.clients.github_http import GITHUB_API_URL, GitHubAsyncClient
 from infrastructure.db.base import SessionLocal
-from infrastructure.persistence.models import User
 from workflow_actions.credentials import get_github_credential
 from workflow_actions.function_policy import (
     ALLOWED_GITHUB_METHODS,
     check_github_request_allowed,
     get_github_policy,
 )
-from workflow_actions.permissions import require_actions_permission
+from workflow_actions.permissions import require_function_user
 
 _API_ORIGIN = urlsplit(GITHUB_API_URL)
 _DISPATCH_PATH_RE = re.compile(
@@ -38,17 +35,15 @@ def _parse_github_target(url: str) -> tuple[str, str]:
 
 
 class GitHubDispatch:
-    def __init__(self, username):
+    def __init__(self, user_id: int, *, scheduled: bool = False):
         self.runs = []
-        self.username = username
+        self.user_id = user_id
+        self.scheduled = scheduled
         self.handle = secrets.token_urlsafe(32)
 
     async def __call__(self, message):
         async with SessionLocal() as db:
-            user = await db.scalar(select(User).where(User.username == self.username, User.is_active.is_(True)))
-            if not user:
-                raise ValueError("用户已停用")
-            await require_actions_permission(db, user)
+            await require_function_user(db, self.user_id, self.scheduled)
             credential = await get_github_credential(db)
             policy = await get_github_policy(db)
         if message["op"] == "credential":

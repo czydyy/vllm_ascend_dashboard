@@ -45,7 +45,7 @@ import {
   CodeOutlined,
 } from '@ant-design/icons'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import {
   useSystemConfig,
   useSystemStatus,
@@ -158,9 +158,9 @@ const CountdownTag = memo(function CountdownTag({
 })
 
 const DailySummarySyncTab = memo(function DailySummarySyncTab({
-  isSuperAdmin,
+  canSchedule,
 }: {
-  isSuperAdmin: boolean
+  canSchedule: boolean
 }) {
   const [dailySummaryConfigForm] = Form.useForm()
   const [isDailySummaryConfigModalOpen, setIsDailySummaryConfigModalOpen] = useState(false)
@@ -186,7 +186,7 @@ const DailySummarySyncTab = memo(function DailySummarySyncTab({
           <div className="ws-section-header__copy">
             <h3 className="ws-section-title">项目动态配置</h3>
           </div>
-          {isSuperAdmin && (
+          {canSchedule && (
             <div className="ws-section-actions">
               <Button size="small" icon={<EditOutlined />} onClick={handleOpenDailySummaryConfig}>
                 编辑
@@ -326,9 +326,11 @@ const DailySummarySyncTab = memo(function DailySummarySyncTab({
 })
 
 const LLMConfigTab = memo(function LLMConfigTab({
-  isSuperAdmin,
+  canManageProviders,
+  canManageAgent,
 }: {
-  isSuperAdmin: boolean
+  canManageProviders: boolean
+  canManageAgent: boolean
 }) {
   const [llmProviderForm] = Form.useForm()
   const [systemPromptForm] = Form.useForm()
@@ -416,7 +418,7 @@ const LLMConfigTab = memo(function LLMConfigTab({
         title: '操作',
         key: 'action',
         render: (_, record) => (
-          isSuperAdmin && (
+          canManageProviders && (
             <Space size="small">
               <Button
                 size="small"
@@ -458,7 +460,7 @@ const LLMConfigTab = memo(function LLMConfigTab({
         ),
       },
     ],
-    [deleteLLMProviderMutate, isDeletingLLMProvider, isSuperAdmin, llmProviderForm],
+    [deleteLLMProviderMutate, isDeletingLLMProvider, canManageProviders, llmProviderForm],
   )
 
   return (
@@ -472,13 +474,13 @@ const LLMConfigTab = memo(function LLMConfigTab({
             </h3>
           </div>
           <div className="ws-section-actions">
-            <Button
+            {canManageProviders && (<Button
               type="primary"
               icon={<PlusOutlined />}
               onClick={() => { setIsCreatingLLMProvider(true); llmProviderForm.resetFields(); setIsLLMProviderModalOpen(true) }}
             >
               新增提供商
-            </Button>
+            </Button>)}
           </div>
         </div>
         <div className="ws-section-body">
@@ -517,7 +519,7 @@ const LLMConfigTab = memo(function LLMConfigTab({
                     <MessageOutlined style={{ marginRight: 8 }} />
                     系统提示词
                   </Title>
-                  {isSuperAdmin && (
+                  {canManageAgent && (
                     <Button size="small" icon={<MessageOutlined />} onClick={handleOpenSystemPromptModal}>
                       编辑
                     </Button>
@@ -562,7 +564,7 @@ const LLMConfigTab = memo(function LLMConfigTab({
                     <MessageOutlined style={{ marginRight: 8 }} />
                     Commit 分析系统提示词
                   </Title>
-                  {isSuperAdmin && (
+                  {canManageAgent && (
                     <Button size="small" icon={<MessageOutlined />} onClick={handleOpenCommitAnalysisPromptModal}>
                       编辑
                     </Button>
@@ -607,7 +609,7 @@ const LLMConfigTab = memo(function LLMConfigTab({
                     <MessageOutlined style={{ marginRight: 8 }} />
                     CI 失败分析系统提示词
                   </Title>
-                  {isSuperAdmin && (
+                  {canManageAgent && (
                     <Button size="small" icon={<MessageOutlined />} onClick={handleOpenCIFailureAnalysisPromptModal}>
                       编辑
                     </Button>
@@ -1013,8 +1015,7 @@ const LLMConfigTab = memo(function LLMConfigTab({
 })
 
 function SystemConfig() {
-  const { data: currentUser } = useCurrentUser()
-  const isSuperAdmin = currentUser?.role === 'super_admin'
+  const can = usePermissions()
   const queryClient = useQueryClient()
 
   const [appConfigForm] = Form.useForm()
@@ -1046,7 +1047,7 @@ function SystemConfig() {
 
   // 统一复用 /system/config 与 /system/config/status，避免页面挂载时重复请求
   const { data: config, isLoading: configLoading } = useSystemConfig()
-  const { data: status } = useSystemStatus()
+  const { data: status } = useSystemStatus(can('system.status'))
 
   const {
     data: gitCacheStatus = null,
@@ -1061,7 +1062,7 @@ function SystemConfig() {
   const { data: modelSyncConfigs = [], isLoading: modelSyncConfigsLoading } = useQuery({
     queryKey: ['model-sync-configs'],
     queryFn: () => getModelSyncConfigs(),
-    enabled: activeTabKey === 'sync_config' && syncActiveTab === 'model_sync',
+    enabled: can('config.model.read') && activeTabKey === 'sync_config' && syncActiveTab === 'model_sync',
   })
 
   const githubCacheDir = config?.sync_config?.github_cache_dir || ''
@@ -1816,7 +1817,7 @@ function SystemConfig() {
                   <SettingOutlined style={{ marginRight: 8 }} />
                   运行参数
                 </Title>
-                {isSuperAdmin && (
+                {can('system.edit') && (
                   <Button size="small" icon={<EditOutlined />} onClick={handleOpenAppConfig}>
                     编辑
                   </Button>
@@ -1850,7 +1851,7 @@ function SystemConfig() {
                   <GithubOutlined style={{ marginRight: 8 }} />
                   GitHub 配置
                 </Title>
-                {isSuperAdmin && (
+                {can('system.github') && (
                   <Button size="small" icon={<GithubOutlined />} onClick={handleOpenGitHubConfig}>
                     编辑
                   </Button>
@@ -1895,7 +1896,7 @@ function SystemConfig() {
                   <GithubOutlined style={{ marginRight: 8 }} />
                   GitHub OAuth 登录配置
                 </Title>
-                {isSuperAdmin && (
+                {can('system.oauth') && (
                   <Button size="small" icon={<EditOutlined />} onClick={handleOpenGitHubOAuthConfig}>
                     编辑
                   </Button>
@@ -2054,13 +2055,13 @@ function SystemConfig() {
             <h3 className="ws-section-title">已安装的 Skills</h3>
           </div>
           <div className="ws-section-actions">
-            <Button
+            {can('system.agent') && (<Button
               icon={<ReloadOutlined />}
               loading={skillRefreshing}
               onClick={handleRefreshSkills}
             >
               刷新
-            </Button>
+            </Button>)}
           </div>
         </div>
         <div className="ws-section-body">
@@ -2225,7 +2226,7 @@ function SystemConfig() {
         fixed: 'right',
         render: (_: unknown, record: ModelSyncConfig) => (
           <Space>
-            <Button
+            {can('config.model.sync') && (<Button
               type="link"
               size="small"
               icon={<SyncOutlined />}
@@ -2233,16 +2234,16 @@ function SystemConfig() {
               loading={isTriggeringModelSync && triggeringModelSyncId === record.id}
             >
               同步
-            </Button>
-            <Button
+            </Button>)}
+            {can('config.model.edit') && (<Button
               type="link"
               size="small"
               icon={<EditOutlined />}
               onClick={() => openModelSyncModal(record)}
             >
               编辑
-            </Button>
-            <Popconfirm
+            </Button>)}
+            {can('config.model.delete') && (<Popconfirm
               title="确定删除该模型同步配置？"
               okText="删除"
               cancelText="取消"
@@ -2258,12 +2259,13 @@ function SystemConfig() {
               >
                 删除
               </Button>
-            </Popconfirm>
+            </Popconfirm>)}
           </Space>
         ),
       },
     ],
     [
+      can,
       deleteModelSyncMutate,
       deletingModelSyncId,
       isDeletingModelSync,
@@ -2285,9 +2287,9 @@ function SystemConfig() {
             <h3 className="ws-section-title">Git 缓存状态</h3>
           </div>
           <div className="ws-section-actions">
-            <Button size="small" onClick={handleOpenCacheDir}>
+            {can('system.schedule') && (<Button size="small" onClick={handleOpenCacheDir}>
               编辑
-            </Button>
+            </Button>)}
           </div>
         </div>
         <div className="ws-section-body">
@@ -2355,17 +2357,17 @@ function SystemConfig() {
                 </div>
               </div>
 
-              <div className="sysconf-subsection">
+              {(can('system.sync') || can('config.project.repair')) && (<div className="sysconf-subsection">
                 <div className="sysconf-section-header">
                   <Title level={5} className="sysconf-section-title">缓存操作</Title>
                 </div>
                 <GitCacheActions
                   pending={cacheAction}
-                  onSync={handleSyncGitCache}
-                  onFix={handleFixCache}
-                  onRebuild={handleRebuildCache}
+                  onSync={can('system.sync') ? handleSyncGitCache : undefined}
+                  onFix={can('config.project.repair') ? handleFixCache : undefined}
+                  onRebuild={can('config.project.repair') ? handleRebuildCache : undefined}
                 />
-              </div>
+              </div>)}
             </>
           )}
         </div>
@@ -2404,14 +2406,14 @@ function SystemConfig() {
           <div className="ws-section-header__copy">
             <h3 className="ws-section-title">CI 同步配置</h3>
           </div>
-          {isSuperAdmin && (
+          {(can('system.sync') || can('system.schedule')) && (
             <div className="ws-section-actions">
-              <Button size="small" icon={<ReloadOutlined />} onClick={handleOpenCISyncModal}>
+              {can('system.sync') && (<Button size="small" icon={<ReloadOutlined />} onClick={handleOpenCISyncModal}>
                 手动同步
-              </Button>
-              <Button size="small" onClick={handleOpenCISyncConfig}>
+              </Button>)}
+              {can('system.schedule') && (<Button size="small" onClick={handleOpenCISyncConfig}>
                 编辑
-              </Button>
+              </Button>)}
             </div>
           )}
         </div>
@@ -2481,7 +2483,7 @@ function SystemConfig() {
             <div className="ws-section-header__copy">
               <h3 className="ws-section-title">全局同步配置</h3>
             </div>
-            {isSuperAdmin && (
+            {can('system.schedule') && (
               <div className="ws-section-actions">
                 <Button size="small" onClick={handleOpenGlobalModelSyncConfig}>
                   编辑
@@ -2513,7 +2515,7 @@ function SystemConfig() {
             <div className="ws-section-header__copy">
               <h3 className="ws-section-title">模型同步配置列表</h3>
             </div>
-            {isSuperAdmin && (
+            {can('config.model.edit') && (
               <div className="ws-section-actions">
                 <Button type="primary" icon={<PlusOutlined />} onClick={() => openModelSyncModal()}>
                   创建同步配置
@@ -2587,9 +2589,9 @@ function SystemConfig() {
               项目动态
             </Space>
           ),
-          children: syncActiveTab === 'daily_summary' ? <DailySummarySyncTab isSuperAdmin={isSuperAdmin} /> : null,
+          children: syncActiveTab === 'daily_summary' ? <DailySummarySyncTab canSchedule={can('system.schedule')} /> : null,
         },
-      ]}
+      ].filter(item => item.key !== 'model_sync' || can('config.model.read'))}
     />
   )
 
@@ -2622,7 +2624,7 @@ function SystemConfig() {
           LLM 配置
         </Space>
       ),
-      children: activeTabKey === 'llm_providers' ? <LLMConfigTab isSuperAdmin={isSuperAdmin} /> : null,
+      children: activeTabKey === 'llm_providers' ? <LLMConfigTab canManageProviders={can('system.provider')} canManageAgent={can('system.agent')} /> : null,
     },
     {
       key: 'sync_config',

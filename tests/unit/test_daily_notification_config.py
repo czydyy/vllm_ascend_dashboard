@@ -43,12 +43,13 @@ async def test_blank_save_preserves_existing_credential(monkeypatch, token):
     db.commit.assert_not_awaited()
 
 
+@pytest.mark.parametrize("role", ["user", "admin"])
 @pytest.mark.asyncio
-async def test_readonly_user_cannot_change_notification_token():
+async def test_only_super_admin_can_change_notification_token(role):
     app = FastAPI()
     app.include_router(router)
     async def user():
-        return SimpleNamespace(username="viewer", role="user")
+        return SimpleNamespace(username="viewer", role=role)
     async def database():
         yield SimpleNamespace()
     app.dependency_overrides[get_current_user] = user
@@ -58,3 +59,18 @@ async def test_readonly_user_cannot_change_notification_token():
             response = await client.put("/daily-pipeline/notification-config",json={"token":"test-only"})
     assert response.status_code == 403
     save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_can_edit_schedule_but_not_replace_github_token():
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1, role="admin")
+    app.dependency_overrides[get_db] = lambda: SimpleNamespace()
+    with patch("api.v1.daily_pipeline.save_trigger_config", AsyncMock(return_value={})) as save:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            url = "/daily-pipeline/trigger-config"
+            assert (await client.put(url, json={"cron": None, "githubToken": "secret"})).status_code == 403
+            save.assert_not_awaited()
+            assert (await client.put(url, json={"cron": None, "githubToken": ""})).status_code == 200
+            save.assert_awaited_once()

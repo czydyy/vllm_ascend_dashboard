@@ -1,10 +1,10 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Table,
   Button,
   Modal,
-  Tooltip,
   message,
   Segmented,
 } from 'antd'
@@ -270,9 +270,13 @@ function DailyFailureTracking() {
     return Array.from(new Set(ids)).sort((a, b) => a - b)
   }, [pageData?.items])
 
+  const can = usePermissions()
+  const canReport = can('ci.failure.report')
+  const canAssign = can('ci.failure.assign')
+  const canSelect = ['batch_update', 'analyze_batch', 'delete', 'export'].some(action => can('ci.failure.' + action))
   const { data: analysisListData, refetch: refetchAnalyses } = useFailureAnalysisList(
     { job_ids: currentPageJobIds },
-    displayMode === 'list' && currentPageJobIds.length > 0,
+    canReport && displayMode === 'list' && currentPageJobIds.length > 0,
   )
 
   const exportJobIds = useMemo(() => {
@@ -290,7 +294,7 @@ function DailyFailureTracking() {
     refetch: refetchExportAnalyses,
   } = useFailureAnalysisList(
     exportJobIds.length <= 150 ? { job_ids: exportJobIds } : { days_back: 0 },
-    exportModalOpen && exportJobIds.length > 0,
+    canReport && exportModalOpen && exportJobIds.length > 0,
   )
 
   const analyzeMutation = useAnalyzeFailedJob()
@@ -298,7 +302,9 @@ function DailyFailureTracking() {
   const batchAnalyzeMutation = useBatchAnalyzeDailyFailures()
   const deleteFailuresMutation = useDeleteDailyFailures()
   const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
+  const canUpdate = (job: DailyFailureJob) => can('ci.failure.update') && (
+    canAssign || (!!job.owner && job.owner === currentUser?.username)
+  )
   const [submittingJobIds, setSubmittingJobIds] = useState<Set<number>>(() => new Set())
   const [cancellingJobIds, setCancellingJobIds] = useState<Set<number>>(() => new Set())
   const [analysisModalState, setAnalysisModalState] = useState<{
@@ -377,7 +383,7 @@ function DailyFailureTracking() {
   const handleBatchUpdate = async () => {
     const update: DailyFailureBatchUpdateRequest = {}
     if (batchStatus !== undefined) update.processing_status = batchStatus
-    if (batchOwner !== undefined) update.owner = batchOwner.trim() || null
+    if (canAssign && batchOwner !== undefined) update.owner = batchOwner.trim() || null
     if (batchProblemCategory !== undefined) {
       update.problem_category = formatProblemCategories(batchProblemCategory)
     }
@@ -428,7 +434,7 @@ function DailyFailureTracking() {
         jobDbId: editingJob.id,
         data: {
           processing_status: editStatus,
-          owner: editOwner.trim() || null,
+          ...(canAssign ? { owner: editOwner.trim() || null } : {}),
           problem_category: formatProblemCategories(editProblemCategory),
           is_ci_issue: editIsCiIssue === 'yes' ? true : editIsCiIssue === 'no' ? false : null,
           related_pr: editRelatedPr || null,
@@ -611,7 +617,7 @@ function DailyFailureTracking() {
     const parsedAnalysisId = urlAnalysisIdParam ? Number(urlAnalysisIdParam) : NaN
     const validJobId = Number.isInteger(parsedJobId) && parsedJobId > 0 ? parsedJobId : null
     const validAnalysisId = Number.isInteger(parsedAnalysisId) && parsedAnalysisId > 0 ? parsedAnalysisId : null
-    if (!validJobId && !validAnalysisId) return
+    if (!canReport || (!validJobId && !validAnalysisId)) return
 
     const matchedRow = validJobId ? pageJobs.find((row) => row.job_id === validJobId) : undefined
     const existing = validJobId ? analysisByJobId.get(validJobId) || null : null
@@ -633,7 +639,7 @@ function DailyFailureTracking() {
         analysis: existing,
       }
     })
-  }, [analysisByJobId, pageJobs, urlAnalysisIdParam, urlAnalysisJobIdParam])
+  }, [canReport, analysisByJobId, pageJobs, urlAnalysisIdParam, urlAnalysisJobIdParam])
 
   const handleCloseAnalysisDrawer = useCallback(() => {
     setAnalysisModalState((prev) => ({ ...prev, open: false }))
@@ -659,7 +665,7 @@ function DailyFailureTracking() {
   }, [analysisByJobId])
 
   const handleAnalyzeRow = useCallback(async (record: DailyFailureRow) => {
-    if (!isAdmin) return
+    if (!can('ci.failure.analyze')) return
     if (!record.job_id) {
       message.warning('该记录缺少关联的 Job ID，无法触发分析')
       return
@@ -689,10 +695,10 @@ function DailyFailureTracking() {
         return next
       })
     }
-  }, [analysisByJobId, analyzeMutation, handleOpenAnalysis, isAdmin])
+  }, [analysisByJobId, analyzeMutation, handleOpenAnalysis, can])
 
   const handleCancelRow = useCallback(async (record: DailyFailureRow) => {
-    if (!isAdmin || !record.job_id) return
+    if (!can('ci.failure.cancel') || !record.job_id) return
     setCancellingJobIds((prev) => {
       const next = new Set(prev)
       next.add(record.job_id)
@@ -710,10 +716,10 @@ function DailyFailureTracking() {
         return next
       })
     }
-  }, [cancelMutation, isAdmin])
+  }, [cancelMutation, can])
 
   const handleBatchAnalyze = async () => {
-    if (!isAdmin) return
+    if (!can('ci.failure.analyze_batch')) return
     const ids = selectedRowKeys.map(Number)
     if (ids.length === 0) return
     try {
@@ -737,7 +743,7 @@ function DailyFailureTracking() {
   }
 
   const handleDeleteRows = async (ids: number[]) => {
-    if (!isAdmin || ids.length === 0) return
+    if (!can('ci.failure.delete') || ids.length === 0) return
     try {
       const res = await deleteFailuresMutation.mutateAsync(ids)
       setSelectedRowKeys(prev => prev.filter(key => !ids.includes(Number(key))))
@@ -748,7 +754,7 @@ function DailyFailureTracking() {
   }
 
   const handleBatchDelete = () => {
-    if (!isAdmin) return
+    if (!can('ci.failure.delete')) return
     const ids = selectedRowKeys.map(Number)
     if (ids.length === 0) return
     Modal.confirm({
@@ -768,7 +774,6 @@ function DailyFailureTracking() {
         jobDbId: record.id,
         data: {
           processing_status: record.processing_status,
-          owner: record.owner,
           problem_category: record.problem_category,
           related_pr: record.related_pr,
           notes: nextText || null,
@@ -1014,11 +1019,15 @@ function DailyFailureTracking() {
       (record) => { void handleDeleteRows([record.id]) },
       (record, nextText) => { void handleUpdateProgress(record, nextText) },
       (record, patch) => { void handleUpdateInlineField(record, patch) },
-      isAdmin,
+      can, canUpdate, canSelect,
     )
-    return allCols.filter((col) => visibleColumnKeySet.has(String(col.key)))
+    return allCols.filter((col) => {
+      if (col.key === 'ai_analysis_report' && !canReport) return false
+      if (col.key === 'actions' && !['delete', 'analyze', 'cancel'].some(action => can('ci.failure.' + action))) return false
+      return visibleColumnKeySet.has(String(col.key))
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageRowSpans, groupRowIds, selectedIdSet, analysisByJobId, submittingJobIds, cancellingJobIds, visibleColumnKeySet, handleToggleGroupSelect, handleAnalyzeRow, handleCancelRow, handleOpenAnalysis, isAdmin])
+  }, [pageRowSpans, groupRowIds, selectedIdSet, analysisByJobId, submittingJobIds, cancellingJobIds, visibleColumnKeySet, handleToggleGroupSelect, handleAnalyzeRow, handleCancelRow, handleOpenAnalysis, can, currentUser?.username, canSelect])
 
   const normalizeFilters = useCallback((values: FailureTrackingFilters): FailureTrackingFilters => ({
     branches: values.branches?.length ? values.branches : undefined,
@@ -1144,7 +1153,7 @@ function DailyFailureTracking() {
             style={{ borderBlockEnd: '1px solid var(--border-divider)' }}
           >
             <div className="ws-command-bar__start">
-              <Button
+              {can('ci.failure.batch_update') && <Button
                 type="primary"
                 size="small"
                 icon={<EditOutlined />}
@@ -1152,8 +1161,8 @@ function DailyFailureTracking() {
                 onClick={openBatchUpdate}
               >
                 批量更新
-              </Button>
-              {isAdmin ? (
+              </Button>}
+              {can('ci.failure.delete') && (
                 <Button
                   danger
                   size="small"
@@ -1164,21 +1173,8 @@ function DailyFailureTracking() {
                 >
                   删除
                 </Button>
-              ) : (
-                <Tooltip title="仅管理员可删除">
-                  <span>
-                    <Button
-                      danger
-                      size="small"
-                      icon={<DeleteOutlined />}
-                      disabled
-                    >
-                      删除
-                    </Button>
-                  </span>
-                </Tooltip>
               )}
-              {isAdmin ? (
+              {can('ci.failure.analyze_batch') && (
                 <Button
                   size="small"
                   icon={<RobotOutlined />}
@@ -1188,18 +1184,6 @@ function DailyFailureTracking() {
                 >
                   分析
                 </Button>
-              ) : (
-                <Tooltip title="仅管理员可触发 AI 分析">
-                  <span>
-                    <Button
-                      size="small"
-                      icon={<RobotOutlined />}
-                      disabled
-                    >
-                      分析
-                    </Button>
-                  </span>
-                </Tooltip>
               )}
               {selectedRowKeys.length > 0 && (
                 <Button size="small" onClick={() => setSelectedRowKeys([])}>
@@ -1208,10 +1192,10 @@ function DailyFailureTracking() {
               )}
             </div>
             <div className="ws-command-bar__end">
-              <Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
+              {can('ci.failure.export') && <><Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
                 导出 Excel
               </Button>
-              <span className="ws-command-bar__divider" aria-hidden="true" />
+              <span className="ws-command-bar__divider" aria-hidden="true" /></>}
               <Segmented
                 size="small"
                 value={displayMode}
@@ -1236,7 +1220,7 @@ function DailyFailureTracking() {
                 aria-label="每日失败追踪数据表"
               >
                 <RefreshLayout
-                  refresh={() => Promise.all([refetchPage(), refetchAnalyses()])}
+                  refresh={() => Promise.all([refetchPage(), canReport && refetchAnalyses()])}
                   refreshing={isPageFetching}
                   initialLoading={isPageLoading}
                   stale={isPagePlaceholder}
@@ -1248,11 +1232,11 @@ function DailyFailureTracking() {
                       dataSource={pageJobs}
                       loading={isPageLoading}
                       rowKey="id"
-                      rowSelection={{
+                      rowSelection={canSelect ? {
                         selectedRowKeys,
                         preserveSelectedRowKeys: true,
                         onChange: setSelectedRowKeys,
-                      }}
+                      } : undefined}
                       pagination={{
                         current: currentPage,
                         pageSize,
@@ -1328,6 +1312,7 @@ function DailyFailureTracking() {
         confirmLoading={batchUpdateMutation.isPending}
         onOk={handleBatchUpdate}
         onCancel={() => setBatchEditing(false)}
+        canAssign={canAssign}
         batchOwner={batchOwner}
         setBatchOwner={setBatchOwner}
         batchProcessingTime={batchProcessingTime}
@@ -1355,6 +1340,7 @@ function DailyFailureTracking() {
         setEditProcessingTime={setEditProcessingTime}
         editClosureTime={editClosureTime}
         setEditClosureTime={setEditClosureTime}
+        canAssign={canAssign}
         editOwner={editOwner}
         setEditOwner={setEditOwner}
         editStatus={editStatus}

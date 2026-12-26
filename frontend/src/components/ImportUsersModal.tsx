@@ -61,14 +61,12 @@ export interface ImportUsersModalProps {
 
 interface RowOverride {
   password?: string
-  role?: string
 }
 
 interface ConfigValues {
   usernameColumn?: string
   emailColumn?: string
   defaultPassword: string
-  defaultRole: 'user' | 'admin'
   lowercase: boolean
   removeSpaces: boolean
   removeSpecial: boolean
@@ -82,16 +80,10 @@ const ROLE_LABEL_MAP: Record<string, string> = {
   super_admin: '超级管理员',
 }
 
-const BULK_ROLE_OPTIONS: Array<{ value: 'user' | 'admin'; label: string }> = [
-  { value: 'user', label: '社区成员' },
-  { value: 'admin', label: '管理员' },
-]
-
 const INITIAL_CONFIG: ConfigValues = {
   usernameColumn: undefined,
   emailColumn: undefined,
   defaultPassword: '',
-  defaultRole: 'user',
   lowercase: true,
   removeSpaces: true,
   removeSpecial: true,
@@ -341,7 +333,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
 
   const [config, setConfig] = useState<ConfigValues>(INITIAL_CONFIG)
   const [overrides, setOverrides] = useState<Record<number, RowOverride>>({})
-  const [overrideRole, setOverrideRole] = useState<'user' | 'admin' | undefined>()
   const [overridePassword, setOverridePassword] = useState('')
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([])
 
@@ -364,7 +355,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
     setImporting(false)
     setConfig(INITIAL_CONFIG)
     setOverrides({})
-    setOverrideRole(undefined)
     setOverridePassword('')
     setSelectedRowKeys([])
     setPreview(null)
@@ -408,7 +398,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                 ? String(row[activeConfig.emailColumn] ?? '')
                 : '',
               password: activeOverrides[rowNumber]?.password,
-              role: activeOverrides[rowNumber]?.role,
             }
           })
         : []
@@ -416,7 +405,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
     return {
       rows,
       default_password: activeConfig.defaultPassword,
-      default_role: activeConfig.defaultRole,
       username_rules: {
         lowercase: activeConfig.lowercase,
         remove_spaces: activeConfig.removeSpaces,
@@ -518,7 +506,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
       const merged: ConfigValues = {
         ...config,
         ...values,
-        defaultRole: values.defaultRole === 'admin' ? 'admin' : 'user',
       }
       setConfig(merged)
       await runPreview(merged, overrides, true)
@@ -537,8 +524,8 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
       message.warning('覆盖密码长度至少 6 位')
       return
     }
-    if (!overrideRole && !trimmedPwd) {
-      message.warning('请至少选择覆盖角色或输入覆盖密码')
+    if (!trimmedPwd) {
+      message.warning('请输入覆盖密码')
       return
     }
     const nextOverrides: Record<number, RowOverride> = { ...overrides }
@@ -546,12 +533,10 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
       const rowNumber = Number(key)
       nextOverrides[rowNumber] = {
         ...nextOverrides[rowNumber],
-        ...(overrideRole ? { role: overrideRole } : {}),
         ...(trimmedPwd ? { password: trimmedPwd } : {}),
       }
     })
     setOverrides(nextOverrides)
-    setOverrideRole(undefined)
     setOverridePassword('')
     await runPreview(config, nextOverrides, false)
     message.success(`已覆盖 ${selectedRowKeys.length} 行配置并刷新校验`)
@@ -995,7 +980,7 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                 </Text>
               </Space>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                批量导入仅支持赋予社区成员或管理员角色
+                新成员默认为社区成员，批量导入不会修改现有角色。
               </Text>
             </div>
 
@@ -1033,14 +1018,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                     placeholder="不映射则邮箱留空"
                     options={allColumns.map((col) => ({ value: col, label: col }))}
                   />
-                </Form.Item>
-
-                <Form.Item
-                  name="defaultRole"
-                  label="默认角色"
-                  rules={[{ required: true, message: '请选择默认角色' }]}
-                >
-                  <Select options={BULK_ROLE_OPTIONS} />
                 </Form.Item>
 
                 <Form.Item
@@ -1223,15 +1200,6 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                 <Text style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--text-primary)' }}>
                   已选 {selectedRowKeys.length} 行
                 </Text>
-                <Select<'user' | 'admin'>
-                  size="small"
-                  allowClear
-                  style={{ width: 132 }}
-                  placeholder="覆盖角色"
-                  value={overrideRole}
-                  onChange={setOverrideRole}
-                  options={BULK_ROLE_OPTIONS}
-                />
                 <Input.Password
                   size="small"
                   autoComplete="new-password"
@@ -1247,7 +1215,7 @@ function ImportUsersModal({ open, onClose, onImported, onSuccess }: ImportUsersM
                   loading={previewing}
                   disabled={
                     selectedRowKeys.length === 0 ||
-                    (!overrideRole && !overridePassword.trim())
+                    !overridePassword.trim()
                   }
                   onClick={() => void handleApplyOverrides()}
                 >

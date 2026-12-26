@@ -1,9 +1,11 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useDeferredValue, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { isAxiosError } from 'axios'
+import { isAxiosError, isCancel } from 'axios'
 import {
   Alert,
+  App,
   Button,
   Form,
   Input,
@@ -34,6 +36,7 @@ import {
   formatTrackingRuleSummary,
   getEffectiveRuleGroups,
   isNegativeRule,
+  saveHistoryWithConfirmation,
   testCIAgentConfig,
   updateCIAgentConfig,
   updateWorkflowWatchConfig,
@@ -64,8 +67,17 @@ interface AgentConfigFormValues {
 }
 
 export default function WorkflowStatusConfig() {
+  const can = usePermissions()
   const { search } = useLocation()
   const tab = new URLSearchParams(search).get('tab')
+  const items = [
+    ...(can('ci.workflow.watch_view') ? [
+      { key: 'general', label: '配置', children: <GeneralPanel /> },
+      { key: 'rules', label: 'Workflow 规则', children: <RulesPanel /> },
+    ] : []),
+    ...(can('ci.config.model_view') ? [{ key: 'agent', label: '分析模型', children: <AgentPanel /> }] : []),
+  ]
+  if (!items.length) return <Alert type="warning" showIcon message="暂无可查看的 CI 配置" />
 
   // Tabs owns the selection. Lazy panels stay mounted, so switching doesn't
   // rebuild the rules table, refetch settings or re-initialize a draft.
@@ -74,12 +86,8 @@ export default function WorkflowStatusConfig() {
       <DailyCasePage>
         <Tabs
           className="workspace-tabs ci-config-tabs"
-          defaultActiveKey={tab === 'rules' || tab === 'agent' ? tab : 'general'}
-          items={[
-            { key: 'general', label: '配置', children: <GeneralPanel /> },
-            { key: 'rules', label: 'Workflow 规则', children: <RulesPanel /> },
-            { key: 'agent', label: '分析模型', children: <AgentPanel /> },
-          ]}
+          defaultActiveKey={items.find(item => item.key === tab)?.key ?? items[0].key}
+          items={items}
         />
       </DailyCasePage>
     </div>
@@ -103,7 +111,7 @@ function ConfigPending({ error, retry }: { error: unknown; retry: () => void }) 
 }
 
 // Both panels and the rule editor read and write the same complete document.
-function useWatchConfig() {
+function useWatchConfig(confirmHistory?: (before: number, after: number) => Promise<boolean>) {
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: WORKFLOW_WATCH_CONFIG_QUERY_KEY,
@@ -114,7 +122,9 @@ function useWatchConfig() {
   const saving = useIsMutating({ mutationKey: WORKFLOW_WATCH_CONFIG_QUERY_KEY }) > 0
   const saveMutation = useMutation({
     mutationKey: WORKFLOW_WATCH_CONFIG_QUERY_KEY,
-    mutationFn: updateWorkflowWatchConfig,
+    mutationFn: (payload: WorkflowStatusWatchConfig) => confirmHistory && query.data
+      ? saveHistoryWithConfirmation(payload, query.data.syncDaysBack, confirmHistory)
+      : updateWorkflowWatchConfig(payload),
     onSuccess: (saved) => {
       queryClient.setQueryData(WORKFLOW_WATCH_CONFIG_QUERY_KEY, saved)
       void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status'] })
@@ -123,7 +133,7 @@ function useWatchConfig() {
       void queryClient.invalidateQueries({ queryKey: ['ci-nightly-config-cases'] })
     },
     onError: (error) => {
-      void message.error(responseErrorText(error) || '保存失败')
+      if (!isCancel(error)) void message.error(responseErrorText(error) || '保存失败')
     },
   })
   return { query, saving, saveMutation }
@@ -142,7 +152,17 @@ function generalValues(data: WorkflowStatusWatchConfig): GeneralConfigFormValues
 }
 
 function GeneralPanel() {
-  const { query, saving, saveMutation } = useWatchConfig()
+  const can = usePermissions()
+  const canSave = can('ci.config.watch')
+  const { modal } = App.useApp()
+  const { query, saving, saveMutation } = useWatchConfig(can('ci.config.auto_analysis')
+    ? async (before, after) => await modal.confirm({
+      title: '扩大历史同步范围并触发自动分析？',
+      content: `历史同步将从 ${before} 天扩大至 ${after} 天。自动分析已开启，新增的失败记录可能批量加入分析队列并消耗模型额度。取消后本次配置不会保存。`,
+      okText: '确认扩大并保存',
+      cancelText: '返回编辑',
+    })
+    : undefined)
   const [generalForm] = Form.useForm<GeneralConfigFormValues>()
   const dirty = useRef(false)
   const generalConfig = query.data
@@ -163,6 +183,7 @@ function GeneralPanel() {
   const generalBusy = refreshFeedback.pending || saving
 
   const saveGeneral = (values: GeneralConfigFormValues) => {
+    if (!canSave) return
     const repo = (values.defaultRepository || '').trim()
     const patterns = (values.nightlySyncBranchPatterns || '').trim()
     const clampInt = (v: number | null | undefined, min: number, max: number, fallback: number): number => {
@@ -203,7 +224,7 @@ function GeneralPanel() {
         size="small"
         initialValues={generalValues(generalConfig)}
         onValuesChange={() => { dirty.current = true }}
-        disabled={generalBusy}
+        disabled={!canSave || generalBusy}
         onFinish={saveGeneral}
         style={{ maxWidth: 560, paddingTop: 4 }}
       >
@@ -357,6 +378,7 @@ function GeneralPanel() {
               className="daily-trigger-refresh"
               icon={<ReloadOutlined />}
               loading={refreshFeedback.pending}
+              disabled={generalBusy}
               onClick={() => void refreshFeedback.run()}
             >
               刷新
@@ -371,6 +393,9 @@ function GeneralPanel() {
 type RuleToggle = 'enabled' | 'participateAggregation' | 'trackFailures' | 'participateStats'
 
 function RulesPanel() {
+  const can = usePermissions()
+  const canEdit = can('ci.config.watch') && can('ci.config.edit')
+  const canDelete = can('ci.config.watch') && can('ci.config.delete')
   const navigate = useNavigate()
   const { query, saving, saveMutation } = useWatchConfig()
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -385,7 +410,7 @@ function RulesPanel() {
   const openEdit = (rule: WorkflowWatchRule) => navigate(`/ci/config/rules/${encodeURIComponent(rule.id)}/edit`)
 
   const removeRules = (ids: string[]) => {
-    if (ids.length === 0) return
+    if (!canDelete || ids.length === 0) return
     modal.confirm({
       title: `确定删除选中的 ${ids.length} 条规则？`,
       okText: '删除',
@@ -405,10 +430,10 @@ function RulesPanel() {
 
   const toggleProps = (row: WorkflowWatchRule, field: RuleToggle, label: string) => ({
     'aria-label': `${row.displayName || row.workflowFile} · ${label}`,
-    disabled: saving,
+    disabled: !canEdit || saving,
     loading: saveMutation.isPending && pendingSwitch?.id === row.id && pendingSwitch.field === field,
     onChange: (checked: boolean) => {
-      if (saving || (field === 'participateStats' && !row.trackFailures)) return
+      if (!canEdit || saving || (field === 'participateStats' && !row.trackFailures)) return
       setPendingSwitch({ id: row.id, field })
       const changes = field === 'trackFailures'
         ? { trackFailures: checked, participateStats: checked }
@@ -640,7 +665,7 @@ function RulesPanel() {
       valueType: 'option',
       width: 80,
       render: (_, row) => (
-        <Button type="link" size="small" icon={<EditOutlined />} disabled={saving} onClick={() => openEdit(row)}>
+        <Button type="link" size="small" icon={<EditOutlined />} disabled={!canEdit || saving} onClick={() => openEdit(row)}>
           编辑
         </Button>
       ),
@@ -663,26 +688,26 @@ function RulesPanel() {
         tableAlertRender={false}
         headerTitle={(
           <Space className="daily-cases-actions" size={8}>
-            <Button type="primary" size="small" icon={<PlusOutlined />} disabled={saving} onClick={openCreate}>
+            <Button type="primary" size="small" icon={<PlusOutlined />} disabled={!canEdit || saving} onClick={openCreate}>
               新增
             </Button>
             <Button
               danger
               size="small"
               icon={<DeleteOutlined />}
-              disabled={selectedIds.length === 0 || saving}
+              disabled={!canDelete || selectedIds.length === 0 || saving}
               onClick={() => removeRules(selectedIds)}
             >
               删除
             </Button>
           </Space>
         )}
-        rowSelection={{
+        rowSelection={canDelete ? {
           columnWidth: 44,
           selectedRowKeys: selectedIds,
           preserveSelectedRowKeys: true,
           onChange: (keys) => setSelectedIds(keys.map(String)),
-        }}
+        } : undefined}
         pagination={{
           defaultPageSize: 10,
           showSizeChanger: true,
@@ -708,6 +733,8 @@ function agentValues(data: CIAgentConfig): AgentConfigFormValues {
 }
 
 function AgentPanel() {
+  const can = usePermissions()
+  const canManage = can('ci.config.model_manage')
   const queryClient = useQueryClient()
   const [agentForm] = Form.useForm<AgentConfigFormValues>()
   const dirty = useRef(false)
@@ -759,10 +786,11 @@ function AgentPanel() {
   }
 
   const saveAgent = (values: AgentConfigFormValues) => {
-    saveAgentMutation.mutate(buildAgentPayload(values))
+    if (canManage) saveAgentMutation.mutate(buildAgentPayload(values))
   }
 
   const handleTestAgent = async () => {
+    if (!canManage) return
     try {
       const values = await agentForm.validateFields()
       const payload = buildAgentPayload(values)
@@ -800,7 +828,7 @@ function AgentPanel() {
         size="small"
         initialValues={agentValues(agentConfig)}
         onValuesChange={() => { dirty.current = true }}
-        disabled={agentBusy}
+        disabled={!canManage || agentBusy}
         onFinish={saveAgent}
         style={{ maxWidth: 560, paddingTop: 4 }}
       >
@@ -849,7 +877,7 @@ function AgentPanel() {
           <InputNumber min={1} max={1048576} precision={0} style={{ width: 180 }} />
         </Form.Item>
         <Form.Item name="automatic" label="自动分析" valuePropName="checked">
-          <Switch size="small" />
+          <Switch size="small" disabled={agentBusy || !canManage || !can('ci.config.auto_analysis')} />
         </Form.Item>
         <Form.Item wrapperCol={{ offset: 0 }} style={{ marginTop: 16 }}>
           <Space className="daily-cases-actions" size={8}>
@@ -871,6 +899,7 @@ function AgentPanel() {
             <Button
               className="daily-trigger-refresh"
               icon={<ReloadOutlined />}
+              disabled={agentBusy}
               loading={agentRefreshFeedback.pending}
               onClick={() => void agentRefreshFeedback.run()}
             >

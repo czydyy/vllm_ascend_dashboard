@@ -20,9 +20,10 @@ export const useSystemConfig = () => {
 /**
  * 获取系统状态
  */
-export const useSystemStatus = () => {
+export const useSystemStatus = (enabled = true) => {
   return useQuery({
     queryKey: ['system-status'],
+    enabled,
     queryFn: systemConfigApi.getSystemStatus,
     // 每 30 秒轮询一次状态
     refetchInterval: 30000,

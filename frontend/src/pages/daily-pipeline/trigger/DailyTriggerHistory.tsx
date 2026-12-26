@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useState } from 'react'
 import { Button, Drawer, Table, Tag, message } from 'antd'
 import { ProTable } from '@ant-design/pro-components'
@@ -33,6 +34,8 @@ interface DailyTriggerHistoryProps {
 function DailyTriggerHistory({ open, focusId, onClose }: DailyTriggerHistoryProps) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(5)
+  const can = usePermissions()
+  const canDelete = can('daily.config.delete_history')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const deleteHistory = useDeleteDailyTriggerHistory()
   const showHistory = open && !focusId
@@ -62,7 +65,7 @@ function DailyTriggerHistory({ open, focusId, onClose }: DailyTriggerHistoryProp
     onClose={onClose}
   >
     {focusId ? <TriggerHistoryDetail key={focusId} id={focusId} /> : <>
-    <div className="daily-cases-actions daily-trigger-history-actions">
+    {canDelete && <div className="daily-cases-actions daily-trigger-history-actions">
       <Button
         danger
         icon={<DeleteOutlined />}
@@ -70,7 +73,7 @@ function DailyTriggerHistory({ open, focusId, onClose }: DailyTriggerHistoryProp
         loading={deleteHistory.isPending}
         onClick={() => void handleDelete()}
       >删除</Button>
-    </div>
+    </div>}
     <ProTable<DailyTriggerHistoryItem>
       search={false}
       headerTitle={false}
@@ -83,14 +86,14 @@ function DailyTriggerHistory({ open, focusId, onClose }: DailyTriggerHistoryProp
       }, history)}
       rowKey="id"
       size="small"
-      columns={[Table.SELECTION_COLUMN, Table.EXPAND_COLUMN, ...columns]}
+      columns={[...(canDelete ? [Table.SELECTION_COLUMN] : []), Table.EXPAND_COLUMN, ...columns]}
       dataSource={data?.items ?? []}
-      rowSelection={{
+      rowSelection={canDelete ? {
         selectedRowKeys: selectedIds,
         onChange: (keys) => setSelectedIds(keys.map(String)),
         preserveSelectedRowKeys: true,
         getCheckboxProps: () => ({ disabled: deleteHistory.isPending }),
-      }}
+      } : undefined}
       scroll={{ x: 580 }}
 
       expandable={{

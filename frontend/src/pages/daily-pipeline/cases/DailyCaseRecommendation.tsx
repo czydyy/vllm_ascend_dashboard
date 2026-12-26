@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useState } from 'react'
 import { EyeOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import { Alert, Button, Drawer, Empty, Space, Switch, Table, Tooltip, Typography, message } from 'antd'
@@ -15,6 +16,7 @@ interface Props {
 }
 
 export default function DailyCaseRecommendation({ id, value, savedValue, disabled, onChange }: Props) {
+  const can = usePermissions()
   const [open, setOpen] = useState(false)
   const preview = useQuery({
     queryKey: ['daily-pipeline', 'cases', 'recommendations'],
@@ -46,7 +48,7 @@ export default function DailyCaseRecommendation({ id, value, savedValue, disable
     <Space align="center" size={12}>
       <Switch id={id} checked={value ?? savedValue ?? false} disabled={disabled} onChange={onChange} aria-label="Agent 推荐" />
       <Button type="link" htmlType="button" aria-haspopup="dialog" icon={<EyeOutlined />} onClick={() => setOpen(true)}>预览</Button>
-      <Tooltip title={result?.analysisLocked ? 'Daily 已锁定本轮推荐批次' : undefined}>
+      {can('daily.case.analyze') && <Tooltip title={result?.analysisLocked ? 'Daily 已锁定本轮推荐批次' : undefined}>
         <span>
           <Button
             type="link"
@@ -59,7 +61,7 @@ export default function DailyCaseRecommendation({ id, value, savedValue, disable
             立即分析
           </Button>
         </span>
-      </Tooltip>
+      </Tooltip>}
     </Space>
     <Drawer title="当前推荐用例" placement="right" width={1280} styles={{ wrapper: { maxWidth: '96vw' } }}
       open={open} onClose={() => setOpen(false)} destroyOnHidden>

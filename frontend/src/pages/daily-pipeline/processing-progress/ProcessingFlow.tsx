@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { Badge, Button, Descriptions, Drawer, List, Space, Typography } from 'antd'
@@ -39,6 +40,11 @@ function versionStages(flow: DailyVersionFlow): DailyProcessingStage[] {
       result: resolving ? null : flow.message, updatedAt: flow.updatedAt,
       records: flow.rollbackRecords?.version_build ?? [] },
   ]
+}
+
+function AuthorizedAdvice(props: React.ComponentProps<typeof StageRecommendation>) {
+  const can = usePermissions()
+  return can('daily.issue.report') ? <StageRecommendation {...props} /> : null
 }
 
 function ProcessingFlow({ flow, failureId, initialStageId = null, allowManual = false }: {
@@ -145,7 +151,7 @@ function ProcessingFlow({ flow, failureId, initialStageId = null, allowManual = 
         ...(selectedStage.resultData?.original_pr_url ? [{ key: 'original-pr', label: '原问题 PR', children: <a href={selectedStage.resultData.original_pr_url} target="_blank" rel="noopener noreferrer">{selectedStage.resultData.original_pr_url}</a> }] : []),
         ...(selectedStage.resultData?.run_id ? [{ key: 'run', label: '构建 Run ID', children: selectedStage.resultData.run_id }] : []),
       ]} />
-        {failureId && adviceStage && <StageRecommendation failureId={failureId}
+        {failureId && adviceStage && <AuthorizedAdvice failureId={failureId}
           stage={adviceStage} canRequest={allowManual && selectedStage.id === currentId && !!selectedStage.canManuallyComplete} />}
         {(selectedStage.stageCode === 'version_resolution' || selectedStage.stageCode === 'version_build') && version
           ? <VersionCompatibilityFlow flow={version} allowManual={allowManual && selectedStage.id === currentId} />

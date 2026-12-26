@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, message } from 'antd'
@@ -12,6 +13,8 @@ import IssueDependencyGraph from './IssueDependencyGraph'
 function IssueProgressPage() {
   const { issueNumber: issueParam } = useParams<{ issueNumber: string }>()
   const navigate = useNavigate()
+  const can = usePermissions()
+  const canClose = can('daily.issue.close') && can('daily.issue.external_write')
   const client = useQueryClient()
   const issueNumber = Number(issueParam)
   const validNumber = Number.isSafeInteger(issueNumber) && issueNumber > 0
@@ -36,7 +39,7 @@ function IssueProgressPage() {
     {!validNumber ? <Alert type="error" showIcon message="Issue 不存在" /> : isLoading ? <LoadingState label="正在加载处理进展…" /> : isError ?
       <Alert type="error" showIcon message="Issue 信息加载失败" action={<Button size="small" loading={isFetching} onClick={() => void refetch()}>重试</Button>} /> :
       !issue ? <Alert type="error" showIcon message="Issue 不存在" /> : <>
-        <IssueInformation issue={issue} actions={<Button color="danger" variant="solid" icon={<CheckCircleOutlined />}
+        <IssueInformation issue={issue} actions={canClose && <Button color="danger" variant="solid" icon={<CheckCircleOutlined />}
           loading={closeIssues.isPending} disabled={issue.state === 'closed'} onClick={() => void handleClose()}>关闭</Button>} />
         <IssueDependencyGraph issue={issue} />
       </>}

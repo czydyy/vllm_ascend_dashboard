@@ -80,6 +80,7 @@ litellm = ["maturin"]
 packages = [
     "agent",
     "api",
+    "iam",
     "collector",
     "contracts",
     "contributor_board",

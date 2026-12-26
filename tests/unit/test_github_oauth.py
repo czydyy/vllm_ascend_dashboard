@@ -18,10 +18,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from api.v1 import auth as auth_api
 from api.v1 import system_config as system_config_api
 from api.v1 import users as users_api
+from iam.models import IAM_TABLES
+from iam.sessions import begin_session
 from infrastructure.core.rate_limiter import _rate_store
-from infrastructure.core.security import create_access_token, hash_password
+from infrastructure.core.security import hash_password
 from infrastructure.db.base import get_db
 from infrastructure.persistence.models import (
+    ActionsModulePermission,
     Base,
     ProjectDashboardConfig,
     TokenBlacklist,
@@ -81,6 +84,8 @@ async def oauth_env(monkeypatch):
         UserOAuthAccount.__table__,
         UserLoginLog.__table__,
         TokenBlacklist.__table__,
+        ActionsModulePermission.__table__,
+        *IAM_TABLES,
         ProjectDashboardConfig.__table__,
     ]
     Base.metadata.create_all(engine, tables=tables)
@@ -121,12 +126,8 @@ async def oauth_env(monkeypatch):
         await session.refresh(super_admin)
         await session.refresh(existing_user)
 
-    admin_token = create_access_token(
-        {"sub": super_admin.username, "user_id": super_admin.id, "role": super_admin.role}
-    )
-    alice_token = create_access_token(
-        {"sub": existing_user.username, "user_id": existing_user.id, "role": existing_user.role}
-    )
+        admin_token = (await begin_session(session, super_admin))["access_token"]
+        alice_token = (await begin_session(session, existing_user))["access_token"]
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://127.0.0.1:3100") as client:
@@ -307,10 +308,16 @@ async def test_github_login_auto_registers_without_email_linking_and_prevents_st
     )
     assert set_pwd.status_code == 200
 
-    # Now unbind succeeds
+    # Changing credentials revokes both halves of the old session.
+    stale = await client.post("/api/v1/auth/refresh", headers={"Authorization": f"Bearer {cb_data['refresh_token']}"})
+    assert stale.status_code == 401
+    new_login = await client.post(
+        "/api/v1/auth/login", json={"username": me["username"], "password": "NewLocalPassword123"},
+    )
+    assert new_login.status_code == 200
     unbind_ok = await client.delete(
         "/api/v1/auth/github/bind",
-        headers={"Authorization": f"Bearer {cb_data['access_token']}"},
+        headers={"Authorization": f"Bearer {new_login.json()['access_token']}"},
     )
     assert unbind_ok.status_code == 200
 

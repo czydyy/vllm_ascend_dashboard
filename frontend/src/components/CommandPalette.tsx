@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Input, Modal, Tooltip, type InputRef } from 'antd'
 import {
@@ -148,10 +149,16 @@ function CommandPaletteDialog({
     return () => observer.disconnect()
   }, [navTheme])
 
+  const can = usePermissions()
+  const hints = [
+    ...(can('pr.read') ? ['#PR号'] : []),
+    ...(can('ci.workflow.read') ? ['run ID', 'job ID'] : []),
+    ...(can('model.read') ? ['model ID'] : []),
+  ]
   const allEntries = useMemo(() => flattenNavigationCommands(navigation), [navigation])
   const quickActions = useMemo(
-    () => buildQuickActions({ navTheme: effectiveNavTheme, isShortcutsHome: effectiveShortcutsHome }),
-    [effectiveNavTheme, effectiveShortcutsHome],
+    () => buildQuickActions({ navTheme: effectiveNavTheme, isShortcutsHome: effectiveShortcutsHome }, can),
+    [can, effectiveNavTheme, effectiveShortcutsHome],
   )
   const entryByPath = useMemo(() => {
     const map = new Map<string, CommandEntry>()
@@ -192,7 +199,7 @@ function CommandPaletteDialog({
 
     if (trimmed) {
       const result: RenderGroup[] = []
-      const entity = parseEntityShortcut(trimmed)
+      const entity = parseEntityShortcut(trimmed, can)
       if (entity) {
         result.push({
           key: 'entity',
@@ -316,7 +323,7 @@ function CommandPaletteDialog({
     }
 
     return result
-  }, [allEntries, entryByPath, pinnedPaths, query, quickActions, recentPaths])
+  }, [allEntries, can, entryByPath, pinnedPaths, query, quickActions, recentPaths])
 
   const flatRows = useMemo(() => groups.flatMap(group => group.rows), [groups])
 
@@ -495,7 +502,7 @@ function CommandPaletteDialog({
               setActiveIndex(0)
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder="搜索页面、快捷操作（暗色/外观/诊断），或输入 #PR号 / run ID…"
+            placeholder="搜索可访问的页面或快捷操作…"
             allowClear
             role="combobox"
             aria-autocomplete="list"
@@ -677,9 +684,9 @@ function CommandPaletteDialog({
             <kbd>Enter</kbd>
             <span>进入</span>
           </span>
-          <span className="command-palette-hint-tips">
-            支持 <code>#PR号</code> · <code>run ID</code> · <code>job ID</code> · <code>model ID</code>
-          </span>
+          {hints.length > 0 && (
+            <span className="command-palette-hint-tips">支持 {hints.join(' · ')}</span>
+          )}
         </div>
       </div>
     </Modal>

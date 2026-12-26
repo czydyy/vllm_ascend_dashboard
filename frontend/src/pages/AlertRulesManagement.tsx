@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { responseErrorText } from '../utils/requestError'
 import { useMemo, useState } from 'react'
 import {
@@ -26,6 +27,7 @@ type RuleStatusFilter = 'all' | 'enabled' | 'disabled'
 const newCondition = (): AlertCondition => ({ metric_field: 'npu_utilization', operator: '>', threshold: 0, is_exclude: false })
 
 function AlertRulesManagement() {
+  const can = usePermissions()
   const queryClient = useQueryClient()
   const [form] = Form.useForm()
   const [modalOpen, setModalOpen] = useState(false)
@@ -49,7 +51,7 @@ function AlertRulesManagement() {
     isFetching: rulesFetching,
     refetch: refetchRules,
   } = useQuery({ queryKey: ['alert-rules'], queryFn: getAlertRules })
-  const { data: clusters = [] } = useQuery({ queryKey: ['resource-clusters-enabled'], queryFn: getEnabledResourceClusters })
+  const { data: clusters = [] } = useQuery({ queryKey: ['resource-clusters-enabled'], queryFn: getEnabledResourceClusters, enabled: can('resource.read') })
   const {
     data: ruleHistories = [],
     isLoading: historyLoading,
@@ -92,7 +94,7 @@ function AlertRulesManagement() {
   })
 
   const loadClusterNodes = async (clusterId: number | null) => {
-    if (!clusterId) { setClusterNodes([]); return }
+    if (!clusterId || !can('resource.read')) { setClusterNodes([]); return }
     setNodesLoading(true)
     try { const s = await getClusterSummary(clusterId); setClusterNodes(s.node_resources || []) }
     catch { setClusterNodes([]) }
@@ -202,11 +204,11 @@ function AlertRulesManagement() {
     {
       title: '操作', width: 200, render: (_, r) => (
         <Space>
-          <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(r)}>编辑</Button>
+          {can('alert.edit') && (<Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(r)}>编辑</Button>)}
           <Button size="small" icon={<HistoryOutlined />} onClick={() => openHistoryModal(r.id)}>历史</Button>
-          <Popconfirm title="确认删除？" onConfirm={() => deleteMutation.mutate(r.id)}>
+          {can('alert.delete') && (<Popconfirm title="确认删除？" onConfirm={() => deleteMutation.mutate(r.id)}>
             <Button size="small" danger icon={<DeleteOutlined />} aria-label={`删除告警规则 ${r.name}`} />
-          </Popconfirm>
+          </Popconfirm>)}
         </Space>
       ),
     },
@@ -325,7 +327,7 @@ function AlertRulesManagement() {
             刷新
           </Button>
           <span className="ws-command-bar__divider" aria-hidden="true" />
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新增规则</Button>
+          {can('alert.edit') && (<Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>新增规则</Button>)}
         </div>
       </section>
 

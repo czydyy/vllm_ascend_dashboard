@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { message } from 'antd'
 import { isAxiosError } from 'axios'
-import { useCurrentUser } from '../../../hooks/useCurrentUser'
+import { usePermissions } from '../../../hooks/usePermissions'
 import { saveEvaluation, type AdviceTurn, type Evaluation, type EvaluationSection, type getAnalysisPage } from '../../../services/dailyAnalysis'
 
 type Draft = Pick<Evaluation, 'classification' | 'localization' | 'reason'>
@@ -30,8 +30,8 @@ function updatePage(page: Page | undefined, id: string, review: Evaluation | nul
 
 export function useInlineEvaluation() {
   const client = useQueryClient()
-  const { data: user } = useCurrentUser()
-  const editable = user?.role === 'admin' || user?.role === 'super_admin'
+  const can = usePermissions()
+  const editable = can('daily.evaluation.rate')
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const draftsRef = useRef<Record<string, Draft>>({})
   const pending = useRef(new Map<string, Promise<Evaluation | null>>())

@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Button,
@@ -80,6 +81,12 @@ export default function DependencyGovernanceTab({
   branch,
   onOpenGovernance,
 }: DependencyGovernanceTabProps) {
+  const can = usePermissions()
+  const canViewSubscriptions = can('release.subscriptions')
+  const canSubscribe = can('release.subscribe')
+  const canExport = can('release.export')
+  const canEditBaseline = can('release.baseline')
+  const canApprove = can('release.approve')
   const [loading, setLoading] = useState(false)
   const [backfilling, setBackfilling] = useState(false)
   const [data, setData] = useState<DependencyGovernanceResult | null>(null)
@@ -118,12 +125,13 @@ export default function DependencyGovernanceTab({
   }, [load])
 
   const loadSubscriptions = useCallback(async () => {
+    if (!canViewSubscriptions) return
     try {
       setSubscriptions(await getBaselineSubscriptions())
     } catch {
       setSubscriptions([])
     }
-  }, [])
+  }, [canViewSubscriptions])
 
   useEffect(() => {
     setSubWorkflowId(workflowId)
@@ -525,14 +533,14 @@ export default function DependencyGovernanceTab({
         title={<span><SafetyOutlined /> 版本矩阵与声明基线{branch ? `（${branch}）` : ''}</span>}
         extra={
           <Space>
-            <Button
+            <Button disabled={!canEditBaseline}
               size="small"
               type="primary"
               onClick={() => openBaselineModal()}
             >
               新建基线
             </Button>
-            <Button
+            <Button disabled={!can('release.backfill')}
               size="small"
               loading={backfilling}
               onClick={handleBackfill}
@@ -553,13 +561,13 @@ export default function DependencyGovernanceTab({
               style={{ width: 130 }}
               options={statusOptions}
             />
-            <Button size="small" icon={<DownloadOutlined />} onClick={handleExportMatrix}>
+            <Button disabled={!canExport} size="small" icon={<DownloadOutlined />} onClick={handleExportMatrix}>
               导出矩阵 CSV
             </Button>
-            <Button size="small" icon={<DownloadOutlined />} onClick={handleExportReport}>
+            <Button disabled={!canExport} size="small" icon={<DownloadOutlined />} onClick={handleExportReport}>
               导出治理报告
             </Button>
-            <Button
+            <Button disabled={!canExport}
               size="small"
               icon={<DownloadOutlined />}
               loading={exportingFormat === 'xlsx'}
@@ -567,7 +575,7 @@ export default function DependencyGovernanceTab({
             >
               导出 Excel
             </Button>
-            <Button
+            <Button disabled={!canExport}
               size="small"
               icon={<DownloadOutlined />}
               loading={exportingFormat === 'pdf'}
@@ -575,7 +583,7 @@ export default function DependencyGovernanceTab({
             >
               导出 PDF
             </Button>
-            <Button
+            <Button disabled={!can('release.archive')}
               size="small"
               loading={archiving}
               onClick={() => void handleArchive()}
@@ -724,7 +732,7 @@ export default function DependencyGovernanceTab({
               title: '操作',
               width: 100,
               render: (_, row) => (
-                <Button
+                <Button disabled={!canEditBaseline}
                   size="small"
                   type="link"
                   style={{ paddingInline: 0 }}
@@ -747,7 +755,7 @@ export default function DependencyGovernanceTab({
           <Button
             size="small"
             icon={<DownloadOutlined />}
-            disabled={upgradeCount === 0}
+            disabled={!canExport || upgradeCount === 0}
             onClick={handleExportUpgrade}
           >
             导出升级建议 CSV
@@ -881,7 +889,7 @@ export default function DependencyGovernanceTab({
                 title: '审批意见',
                 width: 190,
                 render: (_, row) => (
-                  <Input
+                  <Input disabled={!canApprove}
                     size="small"
                     placeholder="可选"
                     value={reviewNotes[row.id] || ''}
@@ -895,7 +903,7 @@ export default function DependencyGovernanceTab({
               {
                 title: '操作',
                 width: 150,
-                render: (_, row) => (
+                render: (_, row) => !canApprove ? null : (
                   <Space size={4}>
                     <Button
                       size="small"
@@ -982,7 +990,7 @@ export default function DependencyGovernanceTab({
               {
                 title: '操作',
                 width: 90,
-                render: (_, row) => (
+                render: (_, row) => !can('release.rollback') ? null : (
                   <Popconfirm
                     title="回滚到该记录之前的基线版本？"
                     onConfirm={() => void handleRollback(row.id)}
@@ -998,7 +1006,7 @@ export default function DependencyGovernanceTab({
         )}
       </Card>
 
-      <Card
+      {canViewSubscriptions && <Card
         bordered={false}
         size="small"
         style={{ marginTop: 16 }}
@@ -1009,7 +1017,7 @@ export default function DependencyGovernanceTab({
           <Tag color="green">工作流订阅 {subscriptions.filter((item) => item.workflow_id).length}</Tag>
           <Tag>总订阅 {subscriptions.length}</Tag>
         </Space>
-        <Space wrap style={{ marginBottom: 12 }}>
+        {canSubscribe && <Space wrap style={{ marginBottom: 12 }}>
           <Input
             size="small"
             placeholder="组件名称（可留空）"
@@ -1037,7 +1045,7 @@ export default function DependencyGovernanceTab({
           <Button size="small" type="primary" onClick={() => void handleAddSubscription()}>
             新增订阅
           </Button>
-        </Space>
+        </Space>}
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
           未配置任何订阅时基线变更通知沿用全局通知收件人；配置订阅后仅向匹配组件或工作流的订阅邮箱投递。
         </Text>
@@ -1070,7 +1078,7 @@ export default function DependencyGovernanceTab({
               {
                 title: '操作',
                 width: 90,
-                render: (_, row) => (
+                render: (_, row) => !canSubscribe ? null : (
                   <Button
                     size="small"
                     type="link"
@@ -1084,11 +1092,11 @@ export default function DependencyGovernanceTab({
             ]}
           />
         )}
-      </Card>
+      </Card>}
 
       <Modal
         title={editingComponent ? `编辑基线：${editingComponent}` : '新建基线'}
-        open={baselineModalOpen}
+        open={canEditBaseline && baselineModalOpen}
         onCancel={() => setBaselineModalOpen(false)}
         footer={
           <Space>

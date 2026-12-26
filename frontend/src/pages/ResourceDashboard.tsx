@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -519,6 +520,7 @@ function NodeSparkline({ metrics, timeRange }: { metrics: NodeMetricPoint[]; tim
 }
 
 function NpuTrendTab({ active }: { active: boolean }) {
+  const can = usePermissions()
   const navigate = useNavigate()
   const ct = useChartTheme()
   const nodePalette = useMemo(() => buildNodePalette(ct), [ct])
@@ -705,12 +707,12 @@ function NpuTrendTab({ active }: { active: boolean }) {
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description="暂无已启用的算力资源池"
           >
-            <Space direction="vertical" size="small">
+            {can('config.resource.read') && (<Space direction="vertical" size="small">
               <Text type="secondary">请先在资源看板配置中添加 Kubernetes 集群并启用监控。</Text>
               <Button type="primary" onClick={() => navigate('/admin/resource-dashboard-config')}>
                 去配置资源池
               </Button>
-            </Space>
+            </Space>)}
           </Empty>
         </div>
       </section>
@@ -1097,6 +1099,7 @@ function NpuTrendTab({ active }: { active: boolean }) {
 }
 
 function RealtimeDashboardTab({ active }: { active: boolean }) {
+  const can = usePermissions()
   const navigate = useNavigate()
   const [selectedClusters, setSelectedClusters] = useState<number[]>([])
   const [appliedFilters, setAppliedFilters] = useState({ clusterIds: [] as number[] })
@@ -1226,12 +1229,12 @@ function RealtimeDashboardTab({ active }: { active: boolean }) {
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description="暂无已启用的算力资源池"
           >
-            <Space direction="vertical" size="small">
+            {can('config.resource.read') && (<Space direction="vertical" size="small">
               <Text type="secondary">请先在资源看板配置中添加 Kubernetes 集群并启用监控。</Text>
               <Button type="primary" onClick={() => navigate('/admin/resource-dashboard-config')}>
                 去配置资源池
               </Button>
-            </Space>
+            </Space>)}
           </Empty>
         </div>
       </section>

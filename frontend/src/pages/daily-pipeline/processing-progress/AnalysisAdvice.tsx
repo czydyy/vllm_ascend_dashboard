@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import AnalysisActivity from './AnalysisActivity'
 import { retryLabel } from './analysisRetryLabel'
 import { useState, type ReactNode } from 'react'
@@ -274,6 +275,7 @@ export function StageRecommendation({ failureId, stage, canRequest }: {
   stage: 'classify' | 'locate'
   canRequest: boolean
 }) {
+  const can = usePermissions()
   const history = useFailureAdvice(failureId)
   const evaluation = useInlineEvaluation()
   const isClassification = stage === 'classify'
@@ -303,7 +305,7 @@ export function StageRecommendation({ failureId, stage, canRequest }: {
   return <section className="daily-processing-recommendation" aria-label={title}>
     <div className="daily-recommendation-heading daily-cases-actions">
       <Typography.Text className="daily-failure-section-title">{title}</Typography.Text>
-      {canRequest && evaluation.editable && <Button size="small" type="primary"
+      {canRequest && can('daily.issue.analyze') && <Button size="small" type="primary"
         loading={submit.isPending} disabled={busy || history.isLoading} onClick={() => submit.mutate()}>
         {isClassification ? '获取分类建议' : '定位 PR'}
       </Button>}
@@ -336,7 +338,8 @@ export default function AnalysisAdvice({ failure }: { failure: DailyFailedCaseDe
 function AnalysisPanel({ failureId }: { failureId: string }) {
   const [question, setQuestion] = useState('')
   const evaluation = useInlineEvaluation()
-  const canAsk = evaluation.editable
+  const can = usePermissions()
+  const canAsk = can('daily.issue.analyze')
   const query = useFailureAdvice(failureId)
   const refresh = useDailyRefreshFeedback(query.refetch)
   const mutation = useMutation({ mutationFn: (text?: string) => requestAdvice(failureId, text), onSuccess: async () => {

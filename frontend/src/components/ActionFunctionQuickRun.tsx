@@ -337,7 +337,7 @@ export default function ActionFunctionQuickRun({
         <Space size="small">
           {!allowed && (
             <Typography.Text type="secondary">
-              只读。请联系管理员授予 Actions 模块操作权限。
+              无法执行。请联系超级管理员检查函数执行权限和 Actions 专项授权。
             </Typography.Text>
           )}
           <Button

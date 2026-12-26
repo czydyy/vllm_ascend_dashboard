@@ -3,6 +3,7 @@
 # Daily collection trees back the failure workflow; analysis turns can have
 # human evaluations. Keep both, as well as model_reports (manual overrides).
 SCHEMA_ONLY=(
+    auth_sessions iam_report_shares
     app_logs feature_usage_logs user_login_logs
     ci_results ci_jobs ci_npu_job_facts ci_npu_queue_snapshots ci_npu_sync_state
     github_workflow_run_metadata job_log_summaries job_failure_analysis

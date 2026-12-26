@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
@@ -975,6 +976,7 @@ function BaselineImportModal({
   onClose: () => void
   onSuccess: () => void
 }) {
+  const canExport = usePermissions()('release.export')
   const [loading, setLoading] = useState(false)
   const [committing, setCommitting] = useState(false)
   const [rows, setRows] = useState<ThirdPartyBaselineImportRow[]>([])
@@ -1242,7 +1244,7 @@ function BaselineImportModal({
       </Upload.Dragger>
 
       <Space wrap style={{ marginTop: 12 }}>
-        <Button size="small" icon={<DownloadOutlined />} onClick={() => void exportBaselines(true).then((b) => downloadBlob(b, 'third_party_baseline_template.xlsx'))}>
+        <Button disabled={!canExport} size="small" icon={<DownloadOutlined />} onClick={() => void exportBaselines(true).then((b) => downloadBlob(b, 'third_party_baseline_template.xlsx'))}>
           下载模板
         </Button>
         <span style={{ color: 'var(--text-secondary)' }}>已存在项默认处理：</span>
@@ -1413,6 +1415,11 @@ function ExemptionModal({
 }
 
 function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdPartyTabProps) {
+  const can = usePermissions()
+  const canEditBaseline = can('release.baseline')
+  const canExempt = can('release.exempt')
+  const canEvaluate = can('release.evaluate')
+  const canExport = can('release.export')
   const chartPalette = useChartPalette()
   const chartTooltipContentStyle = useMemo(() => chartTooltipStyle(chartPalette), [chartPalette])
   /* ─── 工作流 & 执行选择 ─── */
@@ -2490,7 +2497,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
       title: '操作',
       width: 150,
       fixed: 'right' as const,
-      render: (_: unknown, record: ThirdPartyBaseline) => (
+      render: (_: unknown, record: ThirdPartyBaseline) => !canEditBaseline ? null : (
         <Space size={4}>
           <Button
             type="text"
@@ -2513,7 +2520,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
         </Space>
       ),
     },
-  ], [loadBaselines])
+  ], [canEditBaseline, loadBaselines])
 
   /* ─── 概览组件列 ─── */
   const overviewColumns = useMemo<TableColumnsType<ThirdPartyComponent>>(() => [
@@ -2573,13 +2580,13 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
     {
       title: '操作',
       width: 80,
-      render: (_: unknown, r: ReleaseExemption) => (
+      render: (_: unknown, r: ReleaseExemption) => !canExempt ? null : (
         <Popconfirm title="撤销该豁免？" onConfirm={() => handleRevokeExemption(r.id)}>
           <Button size="small" type="link" danger>撤销</Button>
         </Popconfirm>
       ),
     },
-  ], [handleRevokeExemption])
+  ], [canExempt, handleRevokeExemption])
 
   const autoBaselineColumns: TableColumnsType<AutoBaseline> = useMemo(() => [
     { title: '组件', dataIndex: 'component_name', width: 200 },
@@ -2614,14 +2621,14 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
         <Button
           size="small"
           type="link"
-          disabled={r.promoted}
+          disabled={!canEditBaseline || r.promoted}
           onClick={() => handlePromoteAutoBaseline(r)}
         >
           晋级为硬基线
         </Button>
       ),
     },
-  ], [handlePromoteAutoBaseline])
+  ], [canEditBaseline, handlePromoteAutoBaseline])
 
   /* ─── 快照筛选结果 ─── */
   const filteredComponents = useMemo(() => {
@@ -2911,7 +2918,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 icon={<ReloadOutlined />}
                 loading={redetecting}
                 onClick={handleRedetect}
-                disabled={!selectedRunId}
+                disabled={!canEvaluate || !selectedRunId}
               >
                 重新检测
               </Button>
@@ -2919,7 +2926,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 size="small"
                 icon={<DownloadOutlined />}
                 onClick={handleExport}
-                disabled={filteredComponents.length === 0}
+                disabled={!canExport || filteredComponents.length === 0}
               >
                 导出 CSV
               </Button>
@@ -3098,7 +3105,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 icon={<ReloadOutlined />}
                 loading={depTreeResolving}
                 onClick={handleResolveDepTree}
-                disabled={!selectedRunId}
+                disabled={!canEvaluate || !selectedRunId}
               >
                 {depTree ? '重新解析' : '解析依赖树'}
               </Button>
@@ -3106,7 +3113,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 size="small"
                 loading={metricsEnriching}
                 onClick={handleEnrichMetrics}
-                disabled={!selectedRunId || !depTree}
+                disabled={!canEvaluate || !selectedRunId || !depTree}
               >
                 刷新体积/下载量
               </Button>
@@ -3330,7 +3337,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
         </div>
         <div className="ws-section-body">
           <Space align="start">
-            <Switch
+            <Switch disabled={!can('release.maintain')}
               checked={Boolean(runtimeConfig?.webhook_async)}
               loading={runtimeSaving}
               onChange={handleToggleWebhookAsync}
@@ -3355,7 +3362,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             </h3>
           </div>
           <div className="ws-section-actions">
-            <Button size="small" type="primary" onClick={() => setExemptionOpen(true)}>
+            <Button disabled={!canExempt} size="small" type="primary" onClick={() => setExemptionOpen(true)}>
               新增豁免
             </Button>
           </div>
@@ -3376,7 +3383,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
       </section>
       {exemptionOpen && (
         <ExemptionModal
-          open={exemptionOpen}
+          open={canExempt && exemptionOpen}
           saving={exemptionSaving}
           onSubmit={handleCreateExemption}
           onCancel={() => setExemptionOpen(false)}
@@ -3391,10 +3398,10 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             </h3>
           </div>
           <div className="ws-section-actions">
-            <Button size="small" loading={matrixSyncing} onClick={handleSyncMatrix}>
+            <Button disabled={!can('release.sync')} size="small" loading={matrixSyncing} onClick={handleSyncMatrix}>
               从仓库同步
             </Button>
-            <Button size="small" onClick={handleOpenMatrix}>导入 / 编辑</Button>
+            <Button disabled={!can('release.rules')} size="small" onClick={handleOpenMatrix}>导入 / 编辑</Button>
           </div>
         </div>
         <div className="ws-section-body">
@@ -3409,7 +3416,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
       <Modal
         rootClassName="third-party-tab-modal"
         title="导入上游支持矩阵"
-        open={matrixOpen}
+        open={can('release.rules') && matrixOpen}
         width={720}
         confirmLoading={matrixSaving}
         onOk={handleSaveMatrix}
@@ -3564,7 +3571,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             </h3>
           </div>
           <div className="ws-section-actions">
-            {selectedBaselineKeys.length > 0 && (
+            {canEditBaseline && selectedBaselineKeys.length > 0 && (
               <Popconfirm
                 title={`删除选中的 ${selectedBaselineKeys.length} 条基线？`}
                 okText="删除"
@@ -3576,11 +3583,11 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
                 </Button>
               </Popconfirm>
             )}
-            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setEditingBaseline(null); setBaselineModalOpen(true) }}>
+            <Button disabled={!canEditBaseline} size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setEditingBaseline(null); setBaselineModalOpen(true) }}>
               新增基线
             </Button>
-            <Button size="small" icon={<DownloadOutlined />} onClick={handleExportBaselines}>导出</Button>
-            <Button size="small" icon={<UploadOutlined />} onClick={() => setBaselineImportOpen(true)}>导入</Button>
+            <Button disabled={!canExport} size="small" icon={<DownloadOutlined />} onClick={handleExportBaselines}>导出</Button>
+            <Button disabled={!canEditBaseline} size="small" icon={<UploadOutlined />} onClick={() => setBaselineImportOpen(true)}>导入</Button>
             <Button size="small" icon={<ReloadOutlined />} onClick={() => loadBaselines(true)}>刷新</Button>
           </div>
         </div>
@@ -3591,10 +3598,10 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
               rowKey="id"
               size="small"
               scroll={{ x: 'max-content' }}
-              rowSelection={{
+              rowSelection={canEditBaseline ? {
                 selectedRowKeys: selectedBaselineKeys,
                 onChange: (keys) => setSelectedBaselineKeys(keys.map(Number)),
-              }}
+              } : undefined}
               pagination={{ pageSize: 15, showTotal: (t) => `共 ${t} 条基线` }}
               columns={baselineColumns}
             />
@@ -4295,7 +4302,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
             size="small"
             icon={<ReloadOutlined />}
             loading={repairingDurations}
-            disabled={!wfId}
+            disabled={!can('release.maintain') || !wfId}
             onClick={handleRepairDurations}
           >
             修复历史耗时
@@ -4311,7 +4318,7 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
           <Button
             size="small"
             icon={<DownloadOutlined />}
-            disabled={!metricsTrend}
+            disabled={!canExport || !metricsTrend}
             onClick={handleExportTrendCsv}
           >
             导出趋势 CSV
@@ -5489,14 +5496,14 @@ function ThirdPartyTab({ selectedIds, workflows: externalWorkflows }: ThirdParty
 
       {/* 基线 Modal */}
       <BaselineModal
-        open={baselineModalOpen}
+        open={canEditBaseline && baselineModalOpen}
         onClose={() => { setBaselineModalOpen(false); setEditingBaseline(null) }}
         editingBaseline={editingBaseline}
         refreshBaselines={() => loadBaselines(true)}
       />
 
       <BaselineImportModal
-        open={baselineImportOpen}
+        open={canEditBaseline && baselineImportOpen}
         onClose={() => setBaselineImportOpen(false)}
         onSuccess={() => loadBaselines(true)}
       />

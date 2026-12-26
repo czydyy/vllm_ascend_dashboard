@@ -10,36 +10,28 @@ export type ActionsPermissionFilter = 'all' | 'granted' | 'ungranted'
 export interface RoleMeta {
   value: UserRole | string
   label: string
-  shortLabel: string
   rank: number
   tone: RoleTone
-  summary: string
 }
 
 export const ROLE_OPTIONS: readonly RoleMeta[] = [
   {
     value: 'super_admin',
     label: '超级管理员',
-    shortLabel: '超管',
     rank: 3,
     tone: 'danger',
-    summary: '全站系统配置、成员与角色管理、全部看板及运维能力',
   },
   {
     value: 'admin',
     label: '管理员',
-    shortLabel: '管理员',
     rank: 2,
     tone: 'warning',
-    summary: '看板配置、通知与日报、使用统计及 Actions 模块授权',
   },
   {
     value: 'user',
     label: '社区成员',
-    shortLabel: '成员',
     rank: 1,
     tone: 'info',
-    summary: '常规看板浏览、诊断查询与个人账号设置',
   },
 ] as const
 
@@ -52,89 +44,10 @@ export function getRoleMeta(role: string): RoleMeta {
     ROLE_META_MAP[role] ?? {
       value: role,
       label: role || '未知角色',
-      shortLabel: role || '未知',
       rank: 0,
       tone: 'neutral',
-      summary: '自定义或未识别角色',
     }
   )
-}
-
-export interface RoleCapabilityItem {
-  key: string
-  title: string
-  description: string
-  granted: boolean
-}
-
-export function getRoleCapabilities(role: string): RoleCapabilityItem[] {
-  const rank = getRoleMeta(role).rank
-  return [
-    {
-      key: 'boards',
-      title: '常规看板与诊断',
-      description: '访问研发交付、测试质量、算力资源及日志诊断视图',
-      granted: rank >= 1,
-    },
-    {
-      key: 'board_config',
-      title: '看板配置与通知服务',
-      description: '管理各业务看板配置、通知渠道与运行日报推送',
-      granted: rank >= 2,
-    },
-    {
-      key: 'user_stats',
-      title: '使用统计与活跃分析',
-      description: '查看平台登录趋势、功能使用排行与成员活跃数据',
-      granted: rank >= 2,
-    },
-    {
-      key: 'actions_admin',
-      title: 'Actions 授权与安全策略',
-      description: '配置 GitHub 凭据、API 策略并管理成员 Actions 操作权限',
-      granted: rank >= 2,
-    },
-    {
-      key: 'iam_manage',
-      title: '成员目录与账号生命周期',
-      description: '新建、批量导入、调整角色、启用/禁用及删除成员账号',
-      granted: rank >= 3,
-    },
-    {
-      key: 'system_global',
-      title: '系统全局配置与贡献者分析',
-      description: '修改系统级参数并访问贡献者看板等最高级别管理能力',
-      granted: rank >= 3,
-    },
-  ]
-}
-
-export interface EscalationNotice {
-  level: 'warning' | 'error'
-  title: string
-  description: string
-}
-
-export function isRoleEscalation(fromRole: string, toRole: string): boolean {
-  if (fromRole === toRole) return false
-  const targetRank = getRoleMeta(toRole).rank
-  return targetRank > getRoleMeta(fromRole).rank && targetRank >= 2
-}
-
-export function getEscalationNotice(fromRole: string, toRole: string): EscalationNotice | null {
-  if (!isRoleEscalation(fromRole, toRole)) return null
-  if (toRole === 'super_admin') {
-    return {
-      level: 'error',
-      title: '即将授予最高管理权限（超级管理员）',
-      description: '该成员将获得全站系统配置、全部成员账号管理、角色调整及删除权限，请确认必要后再保存。',
-    }
-  }
-  return {
-    level: 'warning',
-    title: '即将提升为管理员',
-    description: '该成员将获得看板配置、通知服务、使用统计及 Actions 模块授权管理能力。',
-  }
 }
 
 export function countActiveSuperAdmins(users: readonly Pick<User, 'role' | 'is_active'>[]): number {
@@ -181,14 +94,14 @@ export function getUserActionGuards(
   const isActorSuperAdmin = currentUser?.role === 'super_admin'
   const lastSuper = isLastActiveSuperAdmin(target, allUsers, activeSuperAdminCount)
 
-  const canEdit = isActorSuperAdmin || target.role !== 'super_admin'
-  const editDisabledReason = canEdit ? null : '仅超级管理员可编辑超级管理员账号'
+  const canEdit = isActorSuperAdmin
+  const editDisabledReason = canEdit ? null : '仅超级管理员可编辑账号资料'
 
   let canChangeRole = true
   let roleDisabledReason: string | null = null
   if (!canEdit) {
     canChangeRole = false
-    roleDisabledReason = '仅超级管理员可调整超级管理员角色'
+    roleDisabledReason = '仅超级管理员可调整角色'
   } else if (isSelf) {
     canChangeRole = false
     roleDisabledReason = '为防止锁死管理权限，不可修改当前登录账号的角色'
@@ -201,7 +114,7 @@ export function getUserActionGuards(
   let toggleActiveDisabledReason: string | null = null
   if (!canEdit) {
     canToggleActive = false
-    toggleActiveDisabledReason = '仅超级管理员可更改超级管理员状态'
+    toggleActiveDisabledReason = '仅超级管理员可更改账号状态'
   } else if (isSelf) {
     canToggleActive = false
     toggleActiveDisabledReason = '不可禁用当前正在登录的账号'
@@ -215,9 +128,9 @@ export function getUserActionGuards(
   if (isSelf) {
     canResetPassword = false
     resetPasswordDisabledReason = '请通过页面右上角用户菜单修改个人密码'
-  } else if (!isActorSuperAdmin && target.role === 'super_admin') {
+  } else if (!isActorSuperAdmin) {
     canResetPassword = false
-    resetPasswordDisabledReason = '仅超级管理员可重置超级管理员密码'
+    resetPasswordDisabledReason = '仅超级管理员可重置密码'
   }
 
   let canDelete = true
@@ -243,7 +156,7 @@ export function getUserActionGuards(
     bulkSelectDisabledReason = '最后一位正常启用的超级管理员受保护，不可批量操作'
   } else if (!canEdit) {
     canBulkSelect = false
-    bulkSelectDisabledReason = '仅超级管理员可批量操作超级管理员账号'
+    bulkSelectDisabledReason = '仅超级管理员可批量操作账号'
   }
 
   return {
@@ -301,12 +214,7 @@ export function canSaveUserChanges(
   return { allowed: true, reason: null }
 }
 
-export type BulkActionType =
-  | 'enable'
-  | 'disable'
-  | 'set_role_admin'
-  | 'set_role_user'
-  | 'grant_actions'
+export type BulkActionType = 'enable' | 'disable'
 
 export function validateBulkAction(
   selectedUsers: readonly Pick<User, 'id' | 'role' | 'is_active'>[],
@@ -318,19 +226,15 @@ export function validateBulkAction(
     return { allowed: false, reason: '请先选择至少一位成员' }
   }
 
-  if (action === 'grant_actions') {
-    return { allowed: true, reason: null }
+  if (currentUser?.role !== 'super_admin') {
+    return { allowed: false, reason: '仅超级管理员可批量调整账号状态' }
   }
 
-  const isActorSuperAdmin = currentUser?.role === 'super_admin'
-  if (currentUser && selectedUsers.some((u) => u.id === currentUser.id)) {
+  if (selectedUsers.some((u) => u.id === currentUser.id)) {
     return { allowed: false, reason: '批量操作不能包含当前登录账号' }
   }
-  if (!isActorSuperAdmin && selectedUsers.some((u) => u.role === 'super_admin')) {
-    return { allowed: false, reason: '仅超级管理员可批量调整超级管理员账号' }
-  }
 
-  if (action === 'disable' || action === 'set_role_admin' || action === 'set_role_user') {
+  if (action === 'disable') {
     const selectedIds = new Set(selectedUsers.map((u) => u.id))
     const remainingActiveSuperAdmins = allUsers.filter(
       (u) => u.role === 'super_admin' && u.is_active && !selectedIds.has(u.id),

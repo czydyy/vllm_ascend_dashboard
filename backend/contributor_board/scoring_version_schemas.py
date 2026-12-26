@@ -162,6 +162,6 @@ class AIReportDetailResponse(BaseModel):
     schedule_cron: str | None = None
     enabled: bool = True
     repo_name: str | None = None
-    share_token: str | None = None
+    allow_download: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None

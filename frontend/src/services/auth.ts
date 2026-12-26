@@ -17,6 +17,9 @@ export interface UserResponse {
   username: string
   email: string | null
   role: string
+  roles?: string[]
+  permissions?: string[]
+  authorization_version?: string
   is_active: boolean
   created_at: string
   has_password?: boolean

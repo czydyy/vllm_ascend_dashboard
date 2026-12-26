@@ -234,7 +234,7 @@ export interface VoiceConfig {
   apply_to: 'critical' | 'all'
   test_phones: string[]
   ivr_enabled: boolean
-  callback_token: string
+  callback_token_set: boolean
   ivr_actions: Record<string, string>
   ivr_allowed_sources: string[]
   ivr_allowed_phones: string[]

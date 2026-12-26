@@ -38,6 +38,7 @@ from api.v1 import (
     daily_report,
     daily_summary,
     github_operations,
+    iam,
     image_build,
     image_build_monitor,
     issue_board,
@@ -66,6 +67,7 @@ from api.v1 import (
 )
 from daily_pipeline.logging import setup_daily_file_logging
 from daily_pipeline.recommendation_events import watch_daily_recommendations
+from iam.guard import authorize_request
 from infrastructure.core.config import settings
 from infrastructure.core.github_audit import (
     GITHUB_AUDIT_UNAVAILABLE_MESSAGE,
@@ -494,10 +496,11 @@ def create_app() -> FastAPI:
         title="vLLM Ascend Dashboard API",
         description="vLLM Ascend 社区看板后端 API",
         version="0.1.0",
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None if settings.is_production else "/redoc",
+        openapi_url=None if settings.is_production else "/openapi.json",
         lifespan=lifespan,
-        dependencies=[Depends(identify_github_feature)],
+        dependencies=[Depends(identify_github_feature), Depends(authorize_request)],
     )
 
     # 配置 CORS（从 settings.CORS_ORIGINS 读取）
@@ -512,23 +515,25 @@ def create_app() -> FastAPI:
     app.add_middleware(UsageTrackingMiddleware)
 
     class _AuthNoStoreMiddleware:
-        """Pure ASGI middleware ensuring /api/v1/auth/* responses are never cached."""
+        """Pure ASGI middleware preventing reuse of private responses across identities."""
 
         def __init__(self, app):
             self.app = app
 
         async def __call__(self, scope, receive, send):
             path = str(scope.get("path", ""))
-            if scope.get("type") != "http" or not (path == "/api/v1/auth" or path.startswith("/api/v1/auth/")):
+            if scope.get("type") != "http" or not path.startswith("/api/v1/"):
                 await self.app(scope, receive, send)
                 return
 
             async def send_wrapper(message):
                 if message.get("type") == "http.response.start":
                     headers = list(message.get("headers") or [])
-                    if not any(k.lower() == b"cache-control" for k, _ in headers):
-                        headers.append((b"cache-control", b"no-store"))
-                        message = {**message, "headers": headers}
+                    headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"no-store"))
+                    if "/public/" in path:
+                        headers.append((b"referrer-policy", b"no-referrer"))
+                    message = {**message, "headers": headers}
                 await send(message)
 
             await self.app(scope, receive, send_wrapper)
@@ -537,6 +542,7 @@ def create_app() -> FastAPI:
 
     # 注册路由
     app.include_router(auth.router, prefix="/api/v1/auth", tags=["认证"])
+    app.include_router(iam.router, prefix="/api/v1/iam", tags=["权限与授权"])
     app.include_router(ci.router, prefix="/api/v1/ci", tags=["CI 数据"])
     app.include_router(image_build.router, prefix="/api/v1/image-build", tags=["镜像构建"])
     app.include_router(
@@ -581,11 +587,7 @@ def create_app() -> FastAPI:
     @app.get("/health")
     async def health_check():
         """健康检查接口"""
-        return {
-            "status": "healthy",
-            "version": "0.1.0",
-            "environment": settings.ENVIRONMENT,
-        }
+        return {"status": "healthy"}
 
     @app.get("/healthz")
     async def liveness_check():

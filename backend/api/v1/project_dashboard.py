@@ -23,13 +23,14 @@ from infrastructure.clients.github_cache import ensure_repo_cloned, get_github_c
 from infrastructure.db.base import get_db
 from infrastructure.persistence.models import User
 from project_dashboard.service import get_project_dashboard_service
-from workflow_actions.credentials import CREDENTIAL_CONFIG_KEY
-from workflow_actions.function_params import QUICK_FUNCTIONS_CONFIG_KEY
-from workflow_actions.function_policy import GITHUB_POLICY_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# This table is shared with credentials, policies and other modules. The
+# project board owns only this key; never expose new keys by default.
+MODEL_MATRIX_KEY = "model_support_matrix"
 
 
 # 移除本地的 _get_db 函数，统一使用 deps.py 中的 get_db
@@ -41,8 +42,6 @@ async def get_releases(
 ):
     """
     获取 stable 和 pre-release 版本号及 docker pull 命令
-
-    不需要登录即可访问
 
     Args:
         recommended: 如果为 true，只返回推荐版本（最新 2 个 stable + 最新 1 个 pre-release）
@@ -130,7 +129,7 @@ async def get_model_support_matrix(
 
     # 从数据库读取配置
     stmt = select(ProjectDashboardConfig).where(
-        ProjectDashboardConfig.config_key == "model_support_matrix"
+        ProjectDashboardConfig.config_key == MODEL_MATRIX_KEY
     )
     result = await db.execute(stmt)
     config = result.scalar_one_or_none()
@@ -207,7 +206,7 @@ async def update_model_support_matrix(
     # Save to database
     try:
         stmt = select(ProjectDashboardConfig).where(
-            ProjectDashboardConfig.config_key == "model_support_matrix"
+            ProjectDashboardConfig.config_key == MODEL_MATRIX_KEY
         )
         result = await db.execute(stmt)
         config = result.scalar_one_or_none()
@@ -221,7 +220,7 @@ async def update_model_support_matrix(
             config.description = "模型支持矩阵配置"
         else:
             config = ProjectDashboardConfig(
-                config_key="model_support_matrix",
+                config_key=MODEL_MATRIX_KEY,
                 config_value=config_value,
                 description="模型支持矩阵配置",
             )
@@ -796,7 +795,7 @@ async def get_dashboard_config(
     current_user: Annotated[User, Depends(get_current_active_admin_user)]
 ):
     """
-    获取项目看板所有配置
+    仅返回项目看板管理的模型支持矩阵
 
     仅管理员可访问
     """
@@ -805,8 +804,7 @@ async def get_dashboard_config(
     from infrastructure.persistence.models import ProjectDashboardConfig
 
     stmt = select(ProjectDashboardConfig).where(
-        ProjectDashboardConfig.config_key.notin_([CREDENTIAL_CONFIG_KEY, GITHUB_POLICY_CONFIG_KEY,
-                                                  QUICK_FUNCTIONS_CONFIG_KEY])
+        ProjectDashboardConfig.config_key == MODEL_MATRIX_KEY
     )
     result = await db.execute(stmt)
     configs = result.scalars().all()
@@ -842,11 +840,9 @@ async def update_dashboard_config(
 
     from infrastructure.persistence.models import ProjectDashboardConfig
 
-    stmt = select(ProjectDashboardConfig).where(
-        ProjectDashboardConfig.config_key == config_key,
-        ProjectDashboardConfig.config_key.notin_([CREDENTIAL_CONFIG_KEY, GITHUB_POLICY_CONFIG_KEY,
-                                                  QUICK_FUNCTIONS_CONFIG_KEY]),
-    )
+    if config_key != MODEL_MATRIX_KEY:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Configuration not found")
+    stmt = select(ProjectDashboardConfig).where(ProjectDashboardConfig.config_key == MODEL_MATRIX_KEY)
     result = await db.execute(stmt)
     config = result.scalar_one_or_none()
 

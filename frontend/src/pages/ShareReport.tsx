@@ -13,17 +13,23 @@ export default function ShareReport() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [analysis, setAnalysis] = useState<import('../services/failureAnalysis').FailureAnalysis | null>(null)
+  const [download, setDownload] = useState(false)
   const [report, setReport] = useState('')
 
   const load = useCallback(async () => {
     if (!token) return
     setLoading(true)
+    setError('')
+    setReport('')
+    setAnalysis(null)
+    setDownload(false)
     try {
       const resp = await fetch(`/api/v1/ci/public/analysis/${token}`)
       if (!resp.ok) throw new Error('报告不存在或已过期')
       const data = await resp.json()
       setAnalysis(data)
-      if (data.report_file_path) {
+      setDownload(data.allow_download === true)
+      if (data.has_report) {
         const r = await fetch(`/api/v1/ci/public/analysis/${token}/report`)
         if (r.ok) {
           const rd = await r.json()
@@ -73,7 +79,7 @@ export default function ShareReport() {
       </Descriptions>
 
       <Space style={{ marginBottom: 24 }}>
-        <Button type="primary" icon={<DownloadOutlined />} onClick={() => { window.location.href = `/api/v1/ci/public/analysis/${token}/pdf` }}>下载 PDF</Button>
+        {download && <Button type="primary" icon={<DownloadOutlined />} onClick={() => { window.location.href = `/api/v1/ci/public/analysis/${token}/pdf` }}>下载 PDF</Button>}
         <Button icon={<ShareAltOutlined />} onClick={() => {
           const url = window.location.href
           if (navigator.clipboard) {
@@ -82,7 +88,7 @@ export default function ShareReport() {
             const i=document.createElement('input'); i.value=url; document.body.appendChild(i); i.select(); document.execCommand('copy'); i.remove()
           }
         }}>复制链接</Button>
-        <Button onClick={() => { window.location.href = `/api/v1/ci/public/analysis/${token}/report?download=1` }}>下载报告(.md)</Button>
+        {download && <Button onClick={() => { window.location.href = `/api/v1/ci/public/analysis/${token}/report?download=1` }}>下载报告(.md)</Button>}
       </Space>
 
       <Divider />

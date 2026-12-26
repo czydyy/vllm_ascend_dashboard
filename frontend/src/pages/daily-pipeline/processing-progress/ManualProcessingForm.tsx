@@ -17,7 +17,8 @@ export interface ManualProcessingFormValues {
   message?: string
 }
 
-export default function ManualProcessingForm({ stage, pending, onSubmit }: {
+export default function ManualProcessingForm({ stage, pending, allowAutoRevert = false, onSubmit }: {
+  allowAutoRevert?: boolean
   stage: DailyProcessingStage
   pending: boolean
   onSubmit: (values: ManualProcessingFormValues) => Promise<void>
@@ -33,7 +34,7 @@ export default function ManualProcessingForm({ stage, pending, onSubmit }: {
     || (code === 'locating' && category === 'code')
   const environmentNote = category === 'environment'
     && (classify || code === 'locating' || code === 'mark_success')
-  return <Form form={form} layout="vertical" size="small" requiredMark={false} initialValues={{ outcome: "success", revert_mode: 'auto', pr_number: stage.resultData?.pr_number, run_id: stage.resultData?.run_id }} onFinish={onSubmit} disabled={pending}>
+  return <Form form={form} layout="vertical" size="small" requiredMark={false} initialValues={{ outcome: "success", revert_mode: allowAutoRevert ? 'auto' : 'manual', pr_number: stage.resultData?.pr_number, run_id: stage.resultData?.run_id }} onFinish={onSubmit} disabled={pending}>
     {!classify && code !== 'failure_notification' && <Form.Item name="outcome" label="处理结果" rules={[{ required: true }]}>
       <Select options={[{ value: 'success', label: '已完成' }, { value: 'failure', label: '处理失败' }]} />
     </Form.Item>}
@@ -49,7 +50,7 @@ export default function ManualProcessingForm({ stage, pending, onSubmit }: {
     {success && code === 'locating' && category === 'code' && <Form.Item name="revert_mode"
       label="代码处理方式" preserve={false} rules={[{ required: true, message: '请选择代码处理方式' }]}>
       <Radio.Group options={[
-        { value: 'auto', label: '系统创建回退 PR' },
+        ...(allowAutoRevert ? [{ value: 'auto', label: '系统创建回退 PR' }] : []),
         { value: 'manual', label: '用户创建回退 PR' },
         { value: 'optimize', label: '优化修复（无需回退）' },
       ]} />

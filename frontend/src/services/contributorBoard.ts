@@ -1111,7 +1111,7 @@ export interface AIReportDetail {
   schedule_cron?: string | null
   enabled: boolean
   repo_name: string | null
-  share_token?: string | null
+  allow_download?: boolean
   created_at: string
   updated_at?: string | null
 }
@@ -1135,6 +1135,23 @@ export const listAIReports = async (params?: {
   if (params?.report_type) queryParams.report_type = params.report_type
   const response = await api.get<AIReportListResponse>('/contributor-board/settings/reports/ai', { params: queryParams })
   return response.data
+}
+
+export interface ContributorReportShare {
+  share_token: string
+  expires_at: string
+  allow_download: boolean
+}
+
+export async function createContributorReportShare(reportId: number, allowDownload: boolean) {
+  const response = await api.post<ContributorReportShare>(
+    `/contributor-board/settings/reports/ai/${reportId}/share`, { allow_download: allowDownload },
+  )
+  return response.data
+}
+
+export async function revokeContributorReportShares(reportId: number) {
+  await api.delete(`/contributor-board/settings/reports/ai/${reportId}/share`)
 }
 
 export const getAIReportDetail = async (reportId: number) => {

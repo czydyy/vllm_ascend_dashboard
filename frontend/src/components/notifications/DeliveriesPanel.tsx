@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { errorText, responseErrorText } from '../../utils/requestError'
 import { useState } from 'react'
 import { Button, Card, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd'
@@ -40,6 +41,7 @@ function fmtTime(value: string | null) {
 }
 
 export default function DeliveriesPanel() {
+  const can = usePermissions()
   const [status, setStatus] = useState<string | undefined>()
   const [channel, setChannel] = useState<string | undefined>()
   const [source, setSource] = useState<string | undefined>()
@@ -150,7 +152,7 @@ export default function DeliveriesPanel() {
             ) : '-',
           },
           {
-            title: '操作', key: 'actions', width: 90, fixed: 'right',
+            title: '操作', key: 'actions', hidden: !can('notify.retry'), width: 90, fixed: 'right',
             render: (_, row) => (
               <Button
                 size="small"

@@ -9,10 +9,11 @@ from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from openpyxl import load_workbook
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from api.deps import CurrentAdminUser, CurrentSuperAdminUser, DbSession
+from api.deps import CurrentSuperAdminUser, DbSession
 from contracts.schemas import (
     Message,
     PasswordReset,
@@ -25,6 +26,9 @@ from contracts.schemas import (
     UserResponse,
     UserUpdate,
 )
+from iam.models import RetiredUsername
+from iam.sessions import revoke_sessions
+from iam.store import audit, guard_user_change, name_retired
 from infrastructure.core.security import hash_password
 from infrastructure.persistence.models import User, UserOAuthAccount
 from services.github_oauth import GITHUB_PROVIDER, user_has_local_password
@@ -92,11 +96,13 @@ async def _build_import_preview(db: DbSession, payload: UserImportRequest) -> Us
             existing_emails.add(row.email.lower())
 
     existing_usernames = set(existing_map)
+    existing_usernames.update((await db.execute(select(RetiredUsername.username))).scalars())
     used_usernames: set[str] = set()
     used_emails: set[str] = set()
     preview_rows: list[UserImportPreviewRow] = []
 
-    default_role = ROLE_ALIASES.get(payload.default_role.strip(), "user")
+    if ROLE_ALIASES.get(payload.default_role.strip()) != "user":
+        raise HTTPException(422, "导入仅支持普通成员，请通过权限中心授权")
     rules = payload.username_rules
 
     for item in payload.rows:
@@ -190,11 +196,8 @@ async def _build_import_preview(db: DbSession, payload: UserImportRequest) -> Us
 
         role_raw = (item.role or payload.default_role).strip()
         role = ROLE_ALIASES.get(role_raw)
-        if role is None:
-            role = default_role
-            messages.append(f"未识别角色“{role_raw}”，已使用默认角色")
-            if status_value == "ok":
-                status_value = "invalid"
+        if role != "user":
+            raise HTTPException(422, "不能通过导入授予角色，请通过权限中心授权")
 
         password = (item.password or payload.default_password).strip()
         if len(password) < 6:
@@ -347,11 +350,14 @@ async def execute_user_import(
                 updated += 1
                 continue
 
+            if await name_retired(db, row.username):
+                skipped += 1
+                continue
             user = User(
                 username=row.username,
                 email=row.email or None,
                 password_hash=hash_password(row.password),
-                role=row.role,
+                role="user",
                 is_active=True,
             )
             async with db.begin_nested():
@@ -367,6 +373,8 @@ async def execute_user_import(
             errors.append(f"第 {row.row_number} 行 {row.username} 导入失败：{exc}")
             logger.error("Import row %s error: %s", row.row_number, exc, exc_info=True)
 
+    await audit(db, current_user.id, "iam.user.import", "users", {},
+                {"created": created, "updated": updated}, "批量导入")
     await db.commit()
     return UserImportExecuteResponse(
         created=created,
@@ -427,12 +435,14 @@ async def create_user(
     current_user: CurrentSuperAdminUser
 ):
     """创建用户（仅超级管理员）"""
+    if user_data.role not in (None, "user"):
+        raise HTTPException(422, "新用户仅可为普通成员，请通过权限中心授权")
     # 检查用户名是否已存在
     stmt = select(User).where(User.username == user_data.username)
     result = await db.execute(stmt)
     existing = result.scalar_one_or_none()
 
-    if existing:
+    if existing or await name_retired(db, user_data.username):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="用户名已存在",
@@ -443,10 +453,12 @@ async def create_user(
         username=user_data.username,
         email=user_data.email,
         password_hash=hash_password(user_data.password),
-        role=user_data.role or "user",
+        role="user",
     )
 
     db.add(user)
+    await db.flush()
+    await audit(db, current_user.id, "iam.user.create", str(user.id), {}, {"role": "user"}, "创建账号")
     await db.commit()
     await db.refresh(user)
 
@@ -457,7 +469,7 @@ async def create_user(
 async def get_user(
     db: DbSession,
     user_id: int,
-    current_user: CurrentAdminUser
+    current_user: CurrentSuperAdminUser
 ):
     """获取用户详情"""
     stmt = select(User).where(User.id == user_id)
@@ -490,7 +502,7 @@ async def update_user(
     db: DbSession,
     user_id: int,
     user_data: UserUpdate,
-    current_user: CurrentAdminUser
+    current_user: CurrentSuperAdminUser
 ):
     """更新用户信息"""
     stmt = select(User).where(User.id == user_id)
@@ -503,36 +515,18 @@ async def update_user(
             detail="用户不存在",
         )
 
-    # 普通管理员不能修改超级管理员
-    if user.role == "super_admin" and current_user.role != "super_admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="普通管理员不能修改超级管理员用户",
-        )
-
     update_data = user_data.model_dump(exclude_unset=True)
-
-    new_username = update_data.get("username")
-    if new_username is not None:
-        new_username = new_username.strip()
-        if new_username != user.username:
-            duplicate_stmt = select(User).where(
-                User.username == new_username, User.id != user.id
-            )
-            duplicate = (await db.execute(duplicate_stmt)).scalar_one_or_none()
-            if duplicate:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="用户名已存在，请更换后重试",
-                )
-            update_data["username"] = new_username
-
+    if not update_data:
+        raise HTTPException(422, "请选择需要修改的资料")
     if "email" in update_data and not update_data["email"]:
         update_data["email"] = None
 
-    # 更新字段
-    for field, value in update_data.items():
-        setattr(user, field, value)
+    if "email" in update_data:
+        user.email = update_data["email"]
+    if "phone" in update_data:
+        user.phone = update_data["phone"]
+    await audit(db, current_user.id, "iam.user.edit", str(user.id), {},
+                {"fields": sorted(update_data)}, "修改资料")
 
     try:
         await db.commit()
@@ -554,39 +548,64 @@ async def delete_user(
     current_user: CurrentSuperAdminUser
 ):
     """删除用户（仅超级管理员）"""
-    try:
-        stmt = select(User).where(User.id == user_id)
-        result = await db.execute(stmt)
-        user = result.scalar_one_or_none()
+    user = await guard_user_change(db, current_user.id, user_id, deleting=True)
+    db.add(RetiredUsername(username=user.username.strip().casefold()))
+    await revoke_sessions(db, user_id)
+    await audit(db, current_user.id, "iam.user.delete", str(user_id), {"role": user.role}, {}, "删除账号")
+    await db.delete(user)
+    await db.commit()
+    return {"message": "用户已成功删除"}
 
-        if not user:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="用户不存在",
-            )
 
-        # 不允许删除自己
-        if user.id == current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="不能删除自己",
-            )
+class AccountStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    is_active: bool = Field(strict=True)
+    reason: str = Field(min_length=1, max_length=500)
 
-        logger.info(f"Deleting user: {user.username} (ID: {user_id}) by {current_user.username}")
-        await db.delete(user)
-        await db.commit()
 
-        logger.info(f"User {user.username} (ID: {user_id}) deleted successfully")
-        return {"message": "用户已成功删除"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting user {user_id}: {e}", exc_info=True)
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"删除失败：{str(e)}",
-        )
+@router.patch("/{user_id}/status", response_model=Message)
+async def change_status(user_id: int, data: AccountStatus, db: DbSession, current_user: CurrentSuperAdminUser):
+    return await _apply_status([user_id], data, db, current_user)
+
+
+class BatchStatus(AccountStatus):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+@router.post("/batch-status", response_model=Message)
+async def batch_status(data: BatchStatus, db: DbSession, current_user: CurrentSuperAdminUser):
+    return await _apply_status(sorted(set(data.ids)), data, db, current_user)
+
+
+async def _apply_status(ids: list[int], data: AccountStatus, db: DbSession, actor: User):
+    from iam.store import lock_administrators
+
+    await lock_administrators(db, actor.id)
+    # The acting super administrator must remain active even in a mixed batch.
+    if actor.id in ids:
+        raise HTTPException(403, "不能修改自己的账号状态")
+    users = (await db.execute(
+        select(User).where(User.id.in_(ids)).order_by(User.id).with_for_update().execution_options(populate_existing=True)
+    )).scalars().all()
+    if len(users) != len(ids):
+        raise HTTPException(404, "部分账号不存在，未执行变更")
+    for user in users:
+        await audit(db, actor.id, "iam.user.status", str(user.id),
+                    {"is_active": user.is_active}, {"is_active": data.is_active}, data.reason)
+        user.is_active = data.is_active
+        if not data.is_active:
+            await revoke_sessions(db, user.id)
+    await db.commit()
+    return {"message": "账号状态已更新"}
+
+
+@router.delete("/{user_id}/sessions", response_model=Message)
+async def terminate_sessions(user_id: int, db: DbSession, current_user: CurrentSuperAdminUser):
+    await guard_user_change(db, current_user.id, user_id)
+    await revoke_sessions(db, user_id)
+    await audit(db, current_user.id, "iam.user.sessions", str(user_id), {}, {}, "管理员强制退出所有设备")
+    await db.commit()
+    return {"message": "已注销该账号全部会话"}
 
 
 @router.put("/{user_id}/password", response_model=Message)
@@ -594,27 +613,12 @@ async def reset_user_password(
     db: DbSession,
     user_id: int,
     password_data: PasswordReset,
-    current_user: CurrentAdminUser
+    current_user: CurrentSuperAdminUser
 ):
-    """重置用户密码（管理员权限）"""
-    stmt = select(User).where(User.id == user_id)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在",
-        )
-
-    # 不允许重置自己的密码（应使用修改密码接口）
-    if user.id == current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="请使用修改密码接口修改自己的密码",
-        )
-
-    # 更新密码
+    """仅超管可以重置其他账号的密码。"""
+    user = await guard_user_change(db, current_user.id, user_id)
+    await revoke_sessions(db, user_id)
+    await audit(db, current_user.id, "iam.user.reset", str(user_id), {}, {}, "重置密码并撤销会话")
     user.password_hash = hash_password(password_data.new_password)
     await db.commit()
 

@@ -1,3 +1,4 @@
+import { CanceledError, isAxiosError } from 'axios'
 import api from '../services/api'
 
 export type RuleFieldType = 'workflow_branch' | 'event' | 'input' | 'run_name'
@@ -193,6 +194,29 @@ export async function updateWorkflowWatchConfig(
 ): Promise<WorkflowStatusWatchConfig> {
   const response = await api.put<WorkflowStatusWatchConfig>('/ci/workflow-watch-config', payload)
   return response.data
+}
+
+// Only a matching server challenge permits one retry with the previous range.
+export async function saveHistoryWithConfirmation(
+  payload: WorkflowStatusWatchConfig,
+  previousDays: number,
+  confirm: (before: number, after: number) => Promise<boolean>,
+): Promise<WorkflowStatusWatchConfig> {
+  try {
+    return await updateWorkflowWatchConfig(payload)
+  } catch (error) {
+    if (!isAxiosError(error) || error.response?.status !== 409) throw error
+    const detail = error.response.data?.detail
+    if (detail?.code !== 'confirm_history_analysis') throw error
+    if (detail.before !== previousDays || detail.after !== payload.syncDaysBack || detail.after <= detail.before) {
+      throw new Error('历史同步范围已变更，请刷新配置后重试。')
+    }
+    if (!await confirm(detail.before, detail.after)) throw new CanceledError()
+    const response = await api.put<WorkflowStatusWatchConfig>('/ci/workflow-watch-config', payload, {
+      params: { confirm_history_from: detail.before },
+    })
+    return response.data
+  }
 }
 
 export async function syncWorkflowYamlInputs(params: {

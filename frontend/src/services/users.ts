@@ -21,15 +21,11 @@ export interface UserCreate {
   username: string
   email?: string | null
   password: string
-  role?: string // 'user' | 'admin' | 'super_admin'
 }
 
 export interface UserUpdate {
-  username?: string
   email?: string | null
   phone?: string | null
-  role?: string
-  is_active?: boolean
 }
 
 // ============ API Functions ============
@@ -58,7 +54,6 @@ export const createUser = async (data: UserCreate): Promise<User> => {
   const payload: UserCreate = {
     username: data.username.trim(),
     password: data.password,
-    role: data.role,
     ...(trimmedEmail ? { email: trimmedEmail } : {}),
   }
   const response = await api.post<User>('/users', payload)
@@ -70,9 +65,6 @@ export const createUser = async (data: UserCreate): Promise<User> => {
  */
 export const updateUser = async (userId: number, data: UserUpdate): Promise<User> => {
   const payload: UserUpdate = {}
-  if (data.username !== undefined) {
-    payload.username = data.username.trim()
-  }
   if ('email' in data) {
     const trimmedEmail = typeof data.email === 'string' ? data.email.trim() : data.email
     payload.email = trimmedEmail ? trimmedEmail : null
@@ -81,14 +73,20 @@ export const updateUser = async (userId: number, data: UserUpdate): Promise<User
     const trimmedPhone = typeof data.phone === 'string' ? data.phone.trim() : data.phone
     payload.phone = trimmedPhone ? trimmedPhone : null
   }
-  if (data.role !== undefined) {
-    payload.role = data.role
-  }
-  if (data.is_active !== undefined) {
-    payload.is_active = data.is_active
-  }
   const response = await api.put<User>(`/users/${userId}`, payload)
   return response.data
+}
+
+export const setUserStatus = async (userId: number, isActive: boolean, reason: string): Promise<void> => {
+  await api.patch(`/users/${userId}/status`, { is_active: isActive, reason: reason.trim() })
+}
+
+export const batchUserStatus = async (ids: number[], isActive: boolean, reason: string) => {
+  await api.post('/users/batch-status', { ids, is_active: isActive, reason: reason.trim() })
+}
+
+export const terminateSessions = async (id: number) => {
+  await api.delete(`/users/${id}/sessions`)
 }
 
 /**
@@ -123,13 +121,11 @@ export interface UserImportRow {
   username_raw: string
   email_raw: string
   password?: string
-  role?: string
 }
 
 export interface UserImportRequest {
   rows: UserImportRow[]
   default_password: string
-  default_role: string
   username_rules: {
     lowercase: boolean
     remove_spaces: boolean

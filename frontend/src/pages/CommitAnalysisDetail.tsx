@@ -9,7 +9,7 @@ import remarkGfm from 'remark-gfm'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import timezone from 'dayjs/plugin/timezone'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { useDailyData } from '../hooks/useDailySummary'
 import {
   useAssignCommitAnalysis,
@@ -73,7 +73,7 @@ function CommitAnalysisDetail() {
   const [assignForm] = Form.useForm()
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false)
 
-  const { data: currentUser } = useCurrentUser()
+  const can = usePermissions()
   const { data: dailyData } = useDailyData(project || '', date)
   const { data: analysis, isLoading } = useCommitAnalysis(project || '', sha || '')
   const claimMutation = useClaimCommitAnalysis()
@@ -85,8 +85,8 @@ function CommitAnalysisDetail() {
     return dailyData?.commits.find((item) => item.sha === sha)
   }, [dailyData, sha])
 
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
-  const isSuperAdmin = currentUser?.role === 'super_admin'
+  const canAssign = can('project.assign')
+  const canRegenerate = can('project.regenerate')
   const projectTitle = project === 'vllm' ? 'vLLM' : 'vLLM Ascend'
   const impactApplicability = Form.useWatch('impact_applicability', form)
   const nextPlanApplicability = Form.useWatch('next_plan_applicability', form)
@@ -228,7 +228,7 @@ ${analysis.ai_summary_markdown}
           description={analysis.ai_summary_error_message || '请稍后重试'}
           type="error"
           showIcon
-          action={isSuperAdmin ? (
+          action={canRegenerate ? (
             <Button size="small" icon={<ReloadOutlined />} onClick={handleRegenerateAISummary}>
               重新生成
             </Button>
@@ -240,8 +240,8 @@ ${analysis.ai_summary_markdown}
     if (!analysis?.ai_summary_markdown || analysis.ai_summary_status === 'not_generated') {
       return (
         <div style={{ padding: '48px 0', textAlign: 'center' }}>
-          <Empty description={isSuperAdmin ? '暂未生成 AI 总结，请点击生成按钮' : '暂未生成 AI 总结'} image={Empty.PRESENTED_IMAGE_SIMPLE}>
-            {isSuperAdmin && (
+          <Empty description={canRegenerate ? '暂未生成 AI 总结，请点击生成按钮' : '暂未生成 AI 总结'} image={Empty.PRESENTED_IMAGE_SIMPLE}>
+            {canRegenerate && (
               <Button type="primary" icon={<RobotOutlined />} onClick={handleRegenerateAISummary}>
                 生成总结
               </Button>
@@ -276,7 +276,7 @@ ${analysis.ai_summary_markdown}
             <Button size="small" icon={<DownloadOutlined />} onClick={handleExportAISummary}>
               导出
             </Button>
-            {isSuperAdmin && (
+            {canRegenerate && (
               <Button size="small" icon={<ReloadOutlined />} onClick={handleRegenerateAISummary}>
                 重新生成
               </Button>
@@ -317,10 +317,10 @@ ${analysis.ai_summary_markdown}
           {projectTitle} - Commit 分析
         </Title>
         <Space style={{ marginLeft: 'auto' }}>
-          {analysis && !analysis.assignee && (
+          {can('project.claim') && analysis && !analysis.assignee && (
             <Button onClick={handleClaim} loading={claimMutation.isPending}>认领</Button>
           )}
-          {isAdmin && (
+          {canAssign && (
             <Button onClick={() => setIsAssignModalOpen(true)}>分配责任人</Button>
           )}
         </Space>
@@ -362,7 +362,7 @@ ${analysis.ai_summary_markdown}
         </Card>
 
         <Card className="stripe-card" title="分析内容">
-          <Form form={form} layout="vertical" disabled={!analysis?.can_edit}>
+          <Form form={form} layout="vertical" disabled={!can('project.update') || !analysis?.can_edit}>
             <Form.Item label="修改类型" name="change_type">
               <Select allowClear placeholder="选择修改类型">
                 {CHANGE_TYPES.map((type) => (
@@ -418,7 +418,7 @@ ${analysis.ai_summary_markdown}
                 type="primary"
                 onClick={handleSave}
                 loading={updateMutation.isPending}
-                disabled={!analysis?.can_edit}
+                disabled={!can('project.update') || !analysis?.can_edit}
               >
                 保存分析
               </Button>

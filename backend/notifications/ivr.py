@@ -39,7 +39,7 @@ class IvrService:
         if not config.get("enabled") or not config.get("ivr_enabled"):
             return {"success": False, "message": "IVR 未启用"}
         expected = str(config.get("callback_token") or "")
-        if not expected or not hmac.compare_digest(expected, token or ""):
+        if not expected or not hmac.compare_digest(expected.encode(), (token or "").encode()):
             return {"success": False, "message": "回调 token 校验失败"}
 
         call_id = str(

@@ -33,7 +33,7 @@ async def get_policy_config(db) -> dict[str, Any]:
         )
     ).scalar_one_or_none()
     stored = dict(row.config_value) if (row and row.config_value) else {}
-    return {**DEFAULT_POLICY, **stored}
+    return {key: stored.get(key, default) for key, default in DEFAULT_POLICY.items()}
 
 
 async def save_policy_config(db, payload: dict[str, Any]) -> dict[str, Any]:

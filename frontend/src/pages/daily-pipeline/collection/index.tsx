@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Button, Modal, message } from 'antd'
@@ -17,6 +18,9 @@ import { useDailyQueryError } from '../shared/useDailyQueryError'
 import './Collection.css'
 
 function DailyPipelineCollection() {
+  const can = usePermissions()
+  const canDelete = can('daily.collection.delete')
+  const canSeeHistory = can('daily.config.read')
   const [historyId, setHistoryId] = useState<string | null>(null)
   const [selectedRunIds, setSelectedRunIds] = useState<number[]>([])
   const [currentPage, setCurrentPage] = useState(1)
@@ -80,7 +84,7 @@ function DailyPipelineCollection() {
   return <DailyCasePage title="流水线采集">
     {contextHolder}
     <div className="daily-collection-page">
-      <ProTable<DailyCollectionRun> className="daily-collection-table" size="small" rowKey="runId" columns={columns}
+      <ProTable<DailyCollectionRun> className="daily-collection-table" size="small" rowKey="runId" columns={canSeeHistory ? columns : columns.filter(col => col.key !== 'triggerHistory')}
           dataSource={runs.data?.items ?? []}
           cardProps={false}
           onChange={(_pagination, tableFilters, _sorter, extra) => {
@@ -94,7 +98,7 @@ function DailyPipelineCollection() {
               }
             }
           }}
-          headerTitle={<div className="daily-cases-actions"><Button danger size="small" icon={<DeleteOutlined />} onClick={handleDelete} disabled={!selectedRunIds.length || loading || deleteRuns.isPending} loading={deleteRuns.isPending}>删除</Button></div>}
+          headerTitle={canDelete && <div className="daily-cases-actions"><Button danger size="small" icon={<DeleteOutlined />} onClick={handleDelete} disabled={!selectedRunIds.length || loading || deleteRuns.isPending} loading={deleteRuns.isPending}>删除</Button></div>}
           {...dailyTableRefresh(runs.refetch, loading || deleteRuns.isPending, {
             current: currentPage,
             pageSize,
@@ -107,17 +111,17 @@ function DailyPipelineCollection() {
             showSizeChanger: true,
           }, runs)}
           tableAlertRender={false}
-          rowSelection={{
+          rowSelection={canDelete ? {
             columnWidth: 48,
             selectedRowKeys: selectedRunIds,
             preserveSelectedRowKeys: true,
             onChange: (keys) => setSelectedRunIds(keys.map(Number)),
             getCheckboxProps: () => ({ disabled: deleteRuns.isPending }),
-          }}
+          } : undefined}
           search={false} scroll={{ x: 1199, y: 'var(--daily-collection-body-height)' }}
            />
     </div>
-    <DailyTriggerHistory open={Boolean(historyId)} focusId={historyId} onClose={() => setHistoryId(null)} />
+    {canSeeHistory && <DailyTriggerHistory open={Boolean(historyId)} focusId={historyId} onClose={() => setHistoryId(null)} />}
   </DailyCasePage>
 }
 

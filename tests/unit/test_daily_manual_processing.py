@@ -300,7 +300,7 @@ async def test_api_accepts_category_only_and_uses_authenticated_actor():
     app.include_router(router)
     db = SimpleNamespace()
     async def user():
-        return SimpleNamespace(username="real-user", role="admin")
+        return SimpleNamespace(id=22, username="real-user", role="admin")
     async def database():
         yield db
     app.dependency_overrides[get_current_user] = user
@@ -311,6 +311,45 @@ async def test_api_accepts_category_only_and_uses_authenticated_actor():
             response = await client.post("/daily-pipeline/processing/nodes/10/manual-complete", json={"result": {"category": "code"}})
         assert response.status_code == 200
         complete.assert_awaited_once_with(10, True, {"category": "code"}, "", "real-user")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["daily.issue.rollback", "daily.issue.external_write", None])
+async def test_automatic_revert_requires_both_capabilities_and_uses_actor_id(missing):
+    _, _, db, added = objects("locating", category="code")
+    grants = {"daily.issue.read", "daily.issue.rollback", "daily.issue.external_write"} - {missing}
+    tracking = DailyTrackingService(db, actor_id=42, grants=grants)
+    with patch.object(tracking, "_queue_processing", new_callable=AsyncMock) as queue:
+        if missing:
+            with pytest.raises(PermissionError):
+                await tracking.manual_complete(10, True, {"pr_number": 123}, "", "alice")
+            db.commit.assert_not_awaited()
+            queue.assert_not_awaited()
+        else:
+            await tracking.manual_complete(10, True, {"pr_number": 123}, "", "alice")
+            assert added[1].stage_code == "revert_pr" and added[1].execution_user_id == 42
+            queue.assert_awaited_once_with(added[1].id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor_id", [None, 42])
+async def test_revert_without_current_permission_cannot_call_github(actor_id):
+    failure, node, db, _ = objects("revert_pr", status="running", category="code")
+    node.execution_user_id, node.previous_node_id = actor_id, 9
+    previous = SimpleNamespace(id=9, status="completed", previous_node_id=None)
+    db.scalars.return_value = [previous, node]
+    execution = SimpleNamespace(id=12, status="running")
+    db.scalar.side_effect = [failure, {"revert_mode": "auto"}, execution, failure]
+    with (
+        patch("daily_pipeline.revert.read_settings", AsyncMock(return_value={})),
+        patch("daily_pipeline.revert.load_grants", AsyncMock(return_value={})),
+        patch.object(DailyTrackingService, "finish_node", new_callable=AsyncMock) as finish,
+        patch("daily_pipeline.revert.DailyRevertClient") as github,
+    ):
+        assert await execute_revert(db, node.id)
+        github.assert_not_called()
+        assert finish.await_args.args[:2] == (12, False)
+        assert "授权已撤销" in finish.await_args.args[-1]
 
 
 @pytest.mark.asyncio

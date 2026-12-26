@@ -1,3 +1,5 @@
+import ContributorReportShareDialog from '../components/ContributorReportShareDialog'
+import { usePermissions } from '../hooks/usePermissions'
 import { isAxiosError } from 'axios'
 import { responseErrorText } from '../utils/requestError'
 import {memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState} from 'react'
@@ -1113,6 +1115,7 @@ function getSortFieldLabel(field: string): string {
 }
 
 const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { loading: boolean; selectedRepo: string | undefined }) {
+  const can = usePermissions()
   const navigate = useNavigate()
   const [roleType, setRoleType] = useState('author')
   const [rankings, setRankings] = useState<RankingItem[]>([])
@@ -1557,9 +1560,9 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
           >
             刷新数据
           </Button>
-          <Button icon={<DownloadOutlined />} loading={exportingCsv} onClick={handleExportCSV}>
+          {can('contributor.export') && (<Button icon={<DownloadOutlined />} loading={exportingCsv} onClick={handleExportCSV}>
             导出CSV
-          </Button>
+          </Button>)}
         </div>
       </div>
 
@@ -1955,6 +1958,7 @@ function CronModal({ open, cron, onChange, onClose }: {
 /* ------------------------------------------------------------------ */
 
 function ContributorBoardSettingsPage() {
+  const can = usePermissions()
   const p = useChartPalette()
   const [activeSubTab, setActiveSubTab] = useState('current')
   const [activeVersion, setActiveVersion] = useState<ScoringVersion | null>(null)
@@ -1979,6 +1983,12 @@ function ContributorBoardSettingsPage() {
   const [aiReports, setAiReports] = useState<AIReportListItem[]>([])
   const [selectedReport, setSelectedReport] = useState<AIReportDetailType | null>(null)
   const [manualWeights, setManualWeights] = useState<Record<string, number>>({})
+  const canAnalyze = can('contributor.analyze')
+  const canEdit = can('contributor.edit')
+  const canPublish = can('contributor.publish')
+  const canShare = can('contributor.share')
+  const canExport = can('contributor.export')
+  const [shareId, setShareId] = useState<number | null>(null)
   const [applyMode, setApplyMode] = useState<'draft' | 'apply' | null>(null)
   const [savingWeights, setSavingWeights] = useState(false)
   const [llmProviders, setLlmProviders] = useState<LLMProvider[]>([])
@@ -1993,8 +2003,8 @@ function ContributorBoardSettingsPage() {
 
   useEffect(() => {
     loadAll().then()
-    loadLlmProviders().then()
-  }, [])
+    if (can('system.read') && canAnalyze) void loadLlmProviders()
+  }, [can, canAnalyze])
 
   useEffect(() => {
     window.addEventListener('settings-updated', loadAll)
@@ -2208,26 +2218,6 @@ function ContributorBoardSettingsPage() {
     }
   }
 
-  const handleShareReport = async (reportId: number, shareToken?: string | null) => {
-    try {
-      let token = shareToken
-      if (!token) {
-        const detail = await getAIReportDetail(reportId)
-        token = detail.share_token
-      }
-      if (!token) {
-        message.error('无法生成分享链接')
-        return
-      }
-      const url = `${window.location.origin}/share/contributor/${token}`
-      await navigator.clipboard.writeText(url)
-      message.success('分享链接已复制')
-    } catch {
-      message.error('分享链接生成失败')
-    }
-  }
-
-
   const handleRollback = async (versionId: number) => {
     try {
       setApplying(versionId)
@@ -2261,10 +2251,10 @@ function ContributorBoardSettingsPage() {
     }
   }
 
-  const handleConfirmSaveWeights = async () => {
+  const handleConfirmSaveWeights = async (applyImmediately: boolean) => {
+    if (!canEdit || (applyImmediately && !canPublish)) return
     try {
       setSavingWeights(true)
-      const applyImmediately = applyMode === 'apply'
       const normalized = normalizeWeights(manualWeights)
       await createScoringVersion({
         method: 'manual',
@@ -2379,18 +2369,18 @@ function ContributorBoardSettingsPage() {
             <div className="cb-two-col-hairline">
               <div className="cb-col-pane">
                 <Space wrap>
-                  <Button type="primary" onClick={handleAutoWeights} loading={calculating}>
+                  {canAnalyze && canEdit && (<Button type="primary" onClick={handleAutoWeights} loading={calculating}>
                     自动算权
-                  </Button>
-                  <Button onClick={handleAIWeightsClick} loading={aiCalculating} className="cb-accent-soft-btn">
+                  </Button>)}
+                  {canAnalyze && canEdit && (<Button onClick={handleAIWeightsClick} loading={aiCalculating} className="cb-accent-soft-btn">
                     AI 评权
-                  </Button>
-                  <Button onClick={handleRecalculate} danger ghost>
+                  </Button>)}
+                  {canEdit && (<Button onClick={handleRecalculate} danger ghost>
                     仅重算分数
-                  </Button>
-                  <Button onClick={handleGenerateAIReportClick} loading={aiReporting} type="primary">
+                  </Button>)}
+                  {canAnalyze && (<Button onClick={handleGenerateAIReportClick} loading={aiReporting} type="primary">
                     📑 AI 综合报告
-                  </Button>
+                  </Button>)}
                 </Space>
                 <div className="cb-helper-copy">
                   自动算权基于熵权法，AI 评权调用大模型分析数据分布，AI 综合报告生成多周期决策分析
@@ -2445,14 +2435,14 @@ function ContributorBoardSettingsPage() {
                   </Col>
                 ))}
               </Row>
-              <div className="cb-save-bar">
+              {canEdit && (<div className="cb-save-bar">
                 <Button type="primary" onClick={handleSaveWeights}>
                   保存修改 — 创建新版本
                 </Button>
                 <Text className="cb-meta-text">
                   保存后将创建新的手动权重版本（草稿），可在版本历史中应用生效
                 </Text>
-              </div>
+              </div>)}
             </div>
           )}
         </div>
@@ -2542,7 +2532,7 @@ function ContributorBoardSettingsPage() {
                         )}
                       </Space>
                       <Space size="small" className="cb-version-actions">
-                        {v.status !== 'active' && (
+                        {canPublish && v.status !== 'active' && (
                           <Button
                             size="small"
                             className="cb-apply-btn"
@@ -2552,8 +2542,8 @@ function ContributorBoardSettingsPage() {
                             {v.status === 'draft' ? '应用' : '回滚'}
                           </Button>
                         )}
-                        <Button size="small" type="link" onClick={() => handleExportByVersion(v.id, 'pdf')}>导出 PDF</Button>
-                        <Button size="small" type="link" onClick={() => generateScoreSnapshot(v.id).then(r => { if (r) { message.success('快照生成成功'); loadAll(); } })}>生成快照</Button>
+                        {canExport && (<Button size="small" type="link" onClick={() => handleExportByVersion(v.id, 'pdf')}>导出 PDF</Button>)}
+                        {can('contributor.snapshot') && (<Button size="small" type="link" onClick={() => generateScoreSnapshot(v.id).then(r => { if (r) { message.success('快照生成成功'); loadAll(); } })}>生成快照</Button>)}
                       </Space>
                     </div>
                     <div className="cb-timeline-meta">
@@ -2624,9 +2614,9 @@ function ContributorBoardSettingsPage() {
                 <div className="ws-section-title">快照记录</div>
               </div>
               <div className="ws-section-actions">
-                <Button size="small" onClick={() => activeVersion && handleExportByVersion(activeVersion.id, 'pdf')} loading={exporting}>
+                {canExport && (<Button size="small" onClick={() => activeVersion && handleExportByVersion(activeVersion.id, 'pdf')} loading={exporting}>
                   导出 PDF（当前版本）
-                </Button>
+                </Button>)}
               </div>
             </div>
             <Table
@@ -2805,12 +2795,12 @@ function ContributorBoardSettingsPage() {
                 </div>
               </div>
               <div className="ws-section-actions">
-                <Button icon={<FilePdfOutlined className="cb-brand-text" />} onClick={() => setComprehensivePdfOpen(true)}>
+                {canExport && (<Button icon={<FilePdfOutlined className="cb-brand-text" />} onClick={() => setComprehensivePdfOpen(true)}>
                   导出综合 PDF
-                </Button>
-                <Button type="primary" onClick={handleGenerateAIReportClick} loading={aiReporting}>
+                </Button>)}
+                {canAnalyze && (<Button type="primary" onClick={handleGenerateAIReportClick} loading={aiReporting}>
                   生成新报告
-                </Button>
+                </Button>)}
               </div>
             </div>
           </div>
@@ -2824,12 +2814,12 @@ function ContributorBoardSettingsPage() {
                     ← 返回列表
                   </Button>
                   <Space>
-                    <Button size="small" icon={<FilePdfOutlined />} onClick={() => handleExportReportPdf(selectedReport.id)}>
+                    {canExport && (<Button size="small" icon={<FilePdfOutlined />} onClick={() => handleExportReportPdf(selectedReport.id)}>
                       导出 PDF
-                    </Button>
-                    <Button size="small" icon={<ShareAltOutlined />} onClick={() => handleShareReport(selectedReport.id, selectedReport.share_token)}>
-                      复制分享链接
-                    </Button>
+                    </Button>)}
+                    {canShare && (<Button size="small" icon={<ShareAltOutlined />} onClick={() => setShareId(selectedReport.id)}>
+                      管理分享
+                    </Button>)}
                   </Space>
                 </div>
 
@@ -3118,8 +3108,8 @@ function ContributorBoardSettingsPage() {
                     render: (_: unknown, r: AIReportListItem) => (
                       <Space size={4}>
                         <Button size="small" type="link" onClick={() => handleLoadReportDetail(r.id)}>查看</Button>
-                        <Button size="small" type="link" onClick={() => handleExportReportPdf(r.id)}>导出 PDF</Button>
-                        <Button size="small" type="link" onClick={() => handleShareReport(r.id)}>分享</Button>
+                        {canExport && (<Button size="small" type="link" onClick={() => handleExportReportPdf(r.id)}>导出 PDF</Button>)}
+                        {canShare && (<Button size="small" type="link" onClick={() => setShareId(r.id)}>分享</Button>)}
                       </Space>
                     ),
                     width: 220,
@@ -3148,13 +3138,16 @@ function ContributorBoardSettingsPage() {
         <Tabs activeKey={activeSubTab} onChange={setActiveSubTab} items={settingsTabItems} />
       </div>
 
+      {canShare && shareId !== null && (
+        <ContributorReportShareDialog reportId={shareId} canDownload={canExport} onClose={() => setShareId(null)} />
+      )}
       <Modal
         title="确认保存权重"
         open={applyMode !== null}
         onCancel={() => setApplyMode(null)}
         footer={[
-          <Button key="draft" onClick={() => { setApplyMode('draft'); handleConfirmSaveWeights(); }}>仅创建（草稿）</Button>,
-          <Button key="apply" type="primary" onClick={() => { setApplyMode('apply'); handleConfirmSaveWeights(); }} loading={savingWeights}>
+          <Button key="draft" onClick={() => void handleConfirmSaveWeights(false)}>仅创建（草稿）</Button>,
+          canPublish && <Button key="apply" type="primary" onClick={() => void handleConfirmSaveWeights(true)} loading={savingWeights}>
             立即应用
           </Button>,
         ]}
@@ -3162,7 +3155,7 @@ function ContributorBoardSettingsPage() {
         <div className="cb-form-field-block">
           <Radio.Group value={applyMode} onChange={e => setApplyMode(e.target.value)}>
             <Radio.Button value="draft">仅创建 — 新版本保存为草稿，不立即生效</Radio.Button>
-            <Radio.Button value="apply">立即应用 — 新版本立即生效，自动重算所有分数</Radio.Button>
+            {canPublish && (<Radio.Button value="apply">立即应用 — 新版本立即生效，自动重算所有分数</Radio.Button>)}
           </Radio.Group>
         </div>
         {applyMode === 'draft' ? (
@@ -3758,6 +3751,8 @@ function ContributorDetailPage() {
 const { RangePicker } = DatePicker
 
 function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
+  const can = usePermissions()
+  const canSync = can('contributor.sync')
   const p = useChartPalette()
   const [syncMode, setSyncMode] = useState<'full' | 'incremental' | 'range'>('incremental')
   const [singleDate, setSingleDate] = useState<dayjs.Dayjs | null>(null)
@@ -4068,7 +4063,7 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
             suffixIcon={<SearchOutlined />}
           />
           <Space wrap className="cb-sync-actions">
-            <Button
+            {canSync && (<Button
               type="primary"
               icon={<CloudUploadOutlined />}
               loading={syncLoading && !currentRecord}
@@ -4076,16 +4071,16 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
               onClick={handleSync}
             >
               {isRunning ? '同步中' : '开始'}
-            </Button>
-            <Button
+            </Button>)}
+            {canSync && (<Button
               icon={<ClockCircleOutlined />}
               loading={backfilling}
               disabled={isRunning}
               onClick={handleDailyBackfill}
             >
               补录日度明细
-            </Button>
-            <Button
+            </Button>)}
+            {can('contributor.clear') && (<Button
               danger
               icon={<DeleteOutlined />}
               loading={clearing}
@@ -4093,7 +4088,7 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
               onClick={handleClearData}
             >
               清除并重置
-            </Button>
+            </Button>)}
           </Space>
         </>
       ),
@@ -4126,9 +4121,9 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
                 </Text>
               )}
             </Space>
-            <Button danger size="small" icon={<StopOutlined />} loading={cancelling} onClick={handleCancel}>
+            {canSync && (<Button danger size="small" icon={<StopOutlined />} loading={cancelling} onClick={handleCancel}>
               终止同步
-            </Button>
+            </Button>)}
           </div>
           <Progress
             percent={Math.round(syncProgress)}
@@ -4150,6 +4145,7 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
 /* ------------------------------------------------------------------ */
 
 function SyncHistoryTab() {
+  const can = usePermissions()
   const [retryingId, setRetryingId] = useState<number | null>(null)
   const [records, setRecords] = useState<SyncRecord[]>([])
   const [total, setTotal] = useState(0)
@@ -4407,12 +4403,12 @@ function SyncHistoryTab() {
                 <EyeOutlined /> 错误
               </Tag>
             )}
-            {(r.status === 'running' || r.status === 'pending') && (
+            {can('contributor.sync') && (r.status === 'running' || r.status === 'pending') && (
               <Tag color="red" className="cb-sync-tag-action" onClick={() => handleCancel(r.id)}>
                 <DeleteOutlined /> 终止
               </Tag>
             )}
-            {(r.status === 'failed' || r.status === 'partial') && (
+            {can('contributor.sync') && (r.status === 'failed' || r.status === 'partial') && (
               <Tag color="orange" className="cb-sync-tag-action" onClick={() => handleRetry(r)}>
                 <ReloadOutlined /> 重试
               </Tag>
@@ -4763,6 +4759,7 @@ function ScheduleSettingsPanel() {
 /* ------------------------------------------------------------------ */
 
 function SyncTab({ selectedRepo }: { selectedRepo?: string }) {
+  const can = usePermissions()
   return (
     <section className="ws-section-card cb-sync-shell">
       <Tabs
@@ -4783,7 +4780,10 @@ function SyncTab({ selectedRepo }: { selectedRepo?: string }) {
             label: <span><ClockCircleOutlined /> 定时设置</span>,
             children: <ScheduleSettingsPanel />,
           },
-        ]}
+        ].filter(({ key }) => {
+            if (key === 'manual') return can('contributor.sync') || can('contributor.clear')
+            return key !== 'schedule' || can('contributor.edit')
+          })}
       />
     </section>
   )

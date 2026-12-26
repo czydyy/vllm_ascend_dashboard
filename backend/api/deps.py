@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from iam.sessions import session_user
 from infrastructure.core.github_audit import github_actor, github_feature
 from infrastructure.core.security import decode_token
 from infrastructure.db.base import get_db
@@ -27,9 +28,12 @@ async def identify_github_feature(request: Request) -> None:
 
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    db: Annotated[AsyncSession, Depends(get_db)]
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request = None,
 ) -> User:
     """获取当前登录用户"""
+    if request is not None and hasattr(request.state, "authenticated_user"):
+        return request.state.authenticated_user
     token = credentials.credentials
     payload = decode_token(token)
 
@@ -67,29 +71,20 @@ async def get_current_user(
                 detail="认证状态校验服务暂时不可用，请稍后重试",
             ) from e
 
-    username: str = payload.get("sub")
-    if username is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token 无效",
-        )
-
-    result = await db.execute(select(User).where(User.username == username))
-    user = result.scalar_one_or_none()
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="用户不存在或已被禁用",
-        )
-
-    github_actor.set(username)
+    user = await session_user(db, payload)
+    if request is not None:
+        request.state.auth_time = payload.get("auth_time", 0)
+    github_actor.set(user.username)
     return user
 
 
 async def get_current_active_admin_user(
-    current_user: Annotated[User, Depends(get_current_user)]
+    current_user: Annotated[User, Depends(get_current_user)],
+    request: Request = None,
 ) -> User:
     """获取当前登录的管理员用户"""
+    if request is not None and getattr(request.state, "delegated", False):
+        return current_user
     if current_user.role not in ["admin", "super_admin"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

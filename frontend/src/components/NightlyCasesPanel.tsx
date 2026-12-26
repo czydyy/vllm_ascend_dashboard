@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -138,6 +139,7 @@ function InlineEditableCell({ value, placeholder, saving, onSave }: InlineEditab
 }
 
 export default function NightlyCasesPanel() {
+  const can = usePermissions()
   const queryClient = useQueryClient()
   const location = useLocation()
   const [branch, setBranch] = useState('')
@@ -418,7 +420,7 @@ export default function NightlyCasesPanel() {
       dataIndex: 'model_fo',
       width: 150,
       fixed: 'right',
-      render: (_, row) => (
+      render: (_, row) => !can('ci.nightly.assign') ? row.model_fo || '—' : (
         <InlineEditableCell
           value={row.model_fo || ''}
           placeholder="输入模型FO"
@@ -432,7 +434,7 @@ export default function NightlyCasesPanel() {
       dataIndex: 'pl',
       width: 130,
       fixed: 'right',
-      render: (_, row) => (
+      render: (_, row) => !can('ci.nightly.assign') ? row.pl || '—' : (
         <InlineEditableCell
           value={row.pl || ''}
           placeholder="输入PL"
@@ -532,7 +534,7 @@ export default function NightlyCasesPanel() {
               同步时间：{formatTimezone(data.synced_at, 'YYYY-MM-DD HH:mm:ss')}
             </Typography.Text>
           ) : null,
-          <Upload
+          can('ci.nightly.import') && <Upload
             key="import"
             accept=".xlsx,.csv"
             showUploadList={false}
@@ -550,7 +552,7 @@ export default function NightlyCasesPanel() {
               导入
             </Button>
           </Upload>,
-          <Button
+          can('ci.nightly.export') && <Button
             key="export"
             size="small"
             icon={<DownloadOutlined />}
@@ -560,7 +562,7 @@ export default function NightlyCasesPanel() {
           >
             导出
           </Button>,
-          <Button
+          can('ci.nightly.sync') && <Button
             key="sync"
             size="small"
             icon={<SyncOutlined />}

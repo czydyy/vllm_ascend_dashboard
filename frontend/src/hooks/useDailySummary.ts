@@ -199,11 +199,11 @@ export const useUpdateSystemPromptConfig = () => {
 /**
  * 获取指定日期的每日数据（PR、Issue、Commit）
  */
-export const useDailyData = (project: string, date: string) => {
+export const useDailyData = (project: string, date: string, enabled = true) => {
   return useQuery({
     queryKey: ['daily-data', project, date],
     queryFn: () => api.getDailyData(project, date),
-    enabled: !!project && !!date,
+    enabled: enabled && !!project && !!date,
     placeholderData: keepPreviousData,
   })
 }

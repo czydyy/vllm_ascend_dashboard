@@ -18,7 +18,7 @@ from workflow_actions.function_params import (
     resolve_function_meta,
     save_quick_config,
 )
-from workflow_actions.permissions import has_actions_permission
+from workflow_actions.permissions import has_actions_permission, require_function_user
 
 router = APIRouter()
 
@@ -26,6 +26,13 @@ router = APIRouter()
 async def operator(db: DbSession, current_user: CurrentUser):
     if not await has_actions_permission(db, current_user):
         raise HTTPException(403, "需要 Actions 模块操作权限")
+
+
+async def _check_schedule_access(db, user):
+    try:
+        await require_function_user(db, user.id, scheduled=True)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
 
 
 class Definition(BaseModel):
@@ -159,6 +166,8 @@ async def get_function(function_id: int, db: DbSession, current_user: CurrentUse
 
 @router.post("", status_code=201, dependencies=[Depends(operator)])
 async def create(request: Definition, db: DbSession, current_user: CurrentUser):
+    if request.cron:
+        await _check_schedule_access(db, current_user)
     try:
         clean_params = normalize_params(request.params)
     except ValueError as exc:
@@ -166,6 +175,7 @@ async def create(request: Definition, db: DbSession, current_user: CurrentUser):
     item = PythonFunction(
         **request.model_dump(exclude={"quick", "description", "params"}),
         updated_by=current_user.username,
+        setter_user_id=current_user.id,
     )
     if item.enabled:
         item.next_run_at = next_occurrence(item.cron, datetime.now(UTC))
@@ -190,6 +200,9 @@ async def update(function_id: int, request: Definition, db: DbSession, current_u
     item = await find_function(db, function_id, lock=True)
     cron = request.cron if "cron" in request.model_fields_set else item.cron
     enabled = request.enabled if "enabled" in request.model_fields_set else item.enabled
+    if item.cron or cron:
+        await _check_schedule_access(db, current_user)
+    item.setter_user_id = current_user.id
     set_schedule(item, cron, enabled)
     item.name, item.source, item.updated_by = request.name, request.source, current_user.username
     if request.model_fields_set & {"quick", "description", "params"}:
@@ -222,8 +235,11 @@ async def update(function_id: int, request: Definition, db: DbSession, current_u
 async def set_enabled(function_id: int, request: EnabledUpdate, db: DbSession, current_user: CurrentUser):
     item = await find_function(db, function_id, lock=True)
     if item.enabled != request.enabled:
+        if item.cron:
+            await _check_schedule_access(db, current_user)
         set_schedule(item, item.cron, request.enabled)
         item.updated_by = current_user.username
+        item.setter_user_id = current_user.id
         log(db, current_user, "启用函数" if request.enabled else "禁用函数", item.name)
     await db.commit()
     return {"enabled": item.enabled}
@@ -250,7 +266,8 @@ async def invoke(function_id: int, request: Invocation, db: DbSession, current_u
         event = build_event(params, request.event)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    run = FunctionRun(username=current_user.username, source=item.source, event=event, status="queued")
+    run = FunctionRun(user_id=current_user.id, username=current_user.username, source=item.source,
+                      event=event, status="queued", is_scheduled=False)
     db.add(run)
     await db.flush()
     log(db, current_user, "运行函数", f"{item.name}{event_summary(params, event)} (#{run.id})")
@@ -261,6 +278,6 @@ async def invoke(function_id: int, request: Invocation, db: DbSession, current_u
 @router.get("/runs/{run_id}")
 async def result(run_id: int, db: DbSession, current_user: CurrentUser):
     run = await db.get(FunctionRun, run_id)
-    if run is None or run.username != current_user.username:
+    if run is None or run.user_id != current_user.id:
         raise HTTPException(404, "运行记录不存在")
     return {"id": run.id, "status": run.status, "output": run.output}

@@ -48,6 +48,7 @@ from contracts.schemas.contributor_board import (
     UpdateScoringWeightsRequest,
 )
 from contributor_board.service import get_contributor_board_service
+from iam.shares import ShareOptions, issue_share, resolve_share, revoke_shares
 from infrastructure.persistence.models import ContributorSyncRecord
 
 logger = logging.getLogger(__name__)
@@ -1024,6 +1025,16 @@ async def export_ai_report_pdf(
     )
 
 
+@router.post("/settings/reports/ai/{report_id}/share")
+async def share_contributor_report(report_id: int, options: ShareOptions, db: DbSession, actor: CurrentSuperAdminUser):
+    return await issue_share(db, actor, "contributor", report_id, options)
+
+
+@router.delete("/settings/reports/ai/{report_id}/share")
+async def revoke_contributor_report(report_id: int, db: DbSession, actor: CurrentSuperAdminUser):
+    return await revoke_shares(db, actor, "contributor", report_id)
+
+
 @router.get("/public/contributor-reports/{token}", response_model=AIReportDetailResponse)
 async def get_public_contributor_report(
     token: str,
@@ -1033,9 +1044,11 @@ async def get_public_contributor_report(
     from fastapi import HTTPException
 
     svc = _get_ai_report_service()
-    report = await svc.get_report_by_share_token(db, token)
+    report_id, allow_download = await resolve_share(db, "contributor", token)
+    report = await svc.get_report(db, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
+    report.allow_download = allow_download
     return report
 
 
@@ -1049,7 +1062,8 @@ async def export_public_contributor_report_pdf(
     from fastapi.responses import StreamingResponse
 
     svc = _get_ai_report_service()
-    report = await svc.get_report_by_share_token(db, token)
+    report_id, _ = await resolve_share(db, "contributor", token, download=True)
+    report = await svc.get_report(db, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="分享链接不存在或已失效")
     result = await svc.export_report_pdf(db, report.id)

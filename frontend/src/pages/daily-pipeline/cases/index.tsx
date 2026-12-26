@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Button, ConfigProvider, Modal, Space, Switch, Tag, Tooltip, Typography, message, theme } from 'antd'
@@ -155,6 +156,9 @@ function getMutationError(error: unknown, fallback: string) {
 }
 
 function DailyPipelineCases() {
+  const can = usePermissions()
+  const canEdit = can('daily.case.edit')
+  const canRemove = can('daily.case.remove')
   const navigate = useNavigate()
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([])
   const [pendingStatusId, setPendingStatusId] = useState<string | null>(null)
@@ -226,7 +230,7 @@ function DailyPipelineCases() {
 
   const columns = getDailyCaseColumns(filterOptions, {
     pendingId: pendingStatusId,
-    disabled: busy,
+    disabled: !canEdit || busy,
     onChange: (record, checked) => { void handleStatusChange(record, checked) },
   })
 
@@ -279,20 +283,20 @@ function DailyPipelineCases() {
       size={16}
       style={{ width: '100%' }}
     >
-      <div className="daily-cases-toolbar">
+      {(canEdit || canRemove) && <div className="daily-cases-toolbar">
         <ConfigProvider theme={{
           token: { controlHeight: 28, fontSize: 13 },
           components: { Button: { fontWeight: 400, primaryShadow: 'none' } },
         }}>
           <Space className="daily-cases-actions" size={8} wrap>
-            <Button color="primary" variant="outlined" icon={<SettingOutlined />} onClick={handleConfigure} disabled={busy}>配置</Button>
-            <Button color="cyan" variant="outlined" icon={<EditOutlined />} onClick={handleEdit} disabled={selectedRowKeys.length !== 1 || busy}>编辑</Button>
-            <Button color="danger" variant="outlined" icon={<DeleteOutlined />} onClick={handleDelete} disabled={!selectedRowKeys.length || casesQuery.isPlaceholderData || busy} loading={deleteCases.isPending}>删除</Button>
-            <Button color="green" variant="outlined" icon={<CheckCircleOutlined />} onClick={() => void handleBatchStatusChange('启用')} disabled={!selectedRowKeys.length || casesQuery.isPlaceholderData || busy} loading={updateStatuses.isPending && updateStatuses.variables?.status === '启用'}>启用</Button>
-            <Button color="orange" variant="outlined" icon={<StopOutlined />} onClick={() => void handleBatchStatusChange('禁用')} disabled={!selectedRowKeys.length || casesQuery.isPlaceholderData || busy} loading={updateStatuses.isPending && updateStatuses.variables?.status === '禁用'}>禁用</Button>
+            {canEdit && <Button color="primary" variant="outlined" icon={<SettingOutlined />} onClick={handleConfigure} disabled={busy}>配置</Button>}
+            {canEdit && <Button color="cyan" variant="outlined" icon={<EditOutlined />} onClick={handleEdit} disabled={selectedRowKeys.length !== 1 || busy}>编辑</Button>}
+            {canRemove && <Button color="danger" variant="outlined" icon={<DeleteOutlined />} onClick={handleDelete} disabled={!selectedRowKeys.length || casesQuery.isPlaceholderData || busy} loading={deleteCases.isPending}>删除</Button>}
+            {canEdit && <Button color="green" variant="outlined" icon={<CheckCircleOutlined />} onClick={() => void handleBatchStatusChange('启用')} disabled={!selectedRowKeys.length || casesQuery.isPlaceholderData || busy} loading={updateStatuses.isPending && updateStatuses.variables?.status === '启用'}>启用</Button>}
+            {canEdit && <Button color="orange" variant="outlined" icon={<StopOutlined />} onClick={() => void handleBatchStatusChange('禁用')} disabled={!selectedRowKeys.length || casesQuery.isPlaceholderData || busy} loading={updateStatuses.isPending && updateStatuses.variables?.status === '禁用'}>禁用</Button>}
           </Space>
         </ConfigProvider>
-      </div>
+      </div>}
       {contextHolder}
       <ConfigProvider theme={{
         token: {
@@ -368,14 +372,14 @@ function DailyPipelineCases() {
           rowKey="id"
           columns={columns}
           dataSource={cases}
-          rowSelection={{
+          rowSelection={canEdit || canRemove ? {
             type: 'checkbox',
             columnWidth: 48,
             fixed: true,
             selectedRowKeys,
             preserveSelectedRowKeys: true,
             onChange: (keys) => setSelectedRowKeys(keys.map(String)),
-          }}
+          } : undefined}
 
           scroll={{ x: 1380, y: 'var(--daily-case-body-height)' }}
         />

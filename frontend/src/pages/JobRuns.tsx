@@ -15,7 +15,7 @@ import api from '../services/api'
 import { formatDuration, renderStatusTag, renderConclusionTag } from '../utils/ciRenderers'
 import { formatTimezone, fromTimezoneNow } from '../utils/timezone'
 import { useFailureAnalysisList, useAnalyzeFailedJob } from '../hooks/useFailureAnalysis'
-import { useCurrentUser } from '../hooks/useCurrentUser'
+import { usePermissions } from '../hooks/usePermissions'
 import { PROBLEM_CATEGORY_MAP } from '../services/failureAnalysis'
 import { FailureAnalysisDetailModal } from '../components/FailureAnalysisDetailModal'
 
@@ -78,7 +78,9 @@ function JobRuns() {
     enabled: !!workflowName && !!jobName,
   })
 
+  const can = usePermissions()
   const { data: jobOwners } = useQuery<Array<{ workflow_name: string; job_name: string; owner: string; display_name: string | null; email: string | null }>>({
+    enabled: can('config.ci.read'),
     queryKey: ['job-owners', { workflow_name: workflowName }],
     queryFn: async () => {
       const response = await api.get('/job-owners', {
@@ -91,11 +93,9 @@ function JobRuns() {
   const { data: analysisData } = useFailureAnalysisList({
     workflow_name: workflowName || undefined,
     days_back: daysFilter === 'all' ? 90 : (daysFilter as number),
-  })
+  }, can('ci.failure.report'))
 
   const analyzeMutation = useAnalyzeFailedJob()
-  const { data: currentUser } = useCurrentUser()
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'super_admin'
 
   const jobOwner = jobOwners?.find(
     (jo) => jo.workflow_name === workflowName && jo.job_name === jobName
@@ -225,7 +225,7 @@ function JobRuns() {
                 >
                   查看分析
                 </Button>
-              ) : isAdmin ? (
+              ) : can('ci.failure.analyze') ? (
                 <Button
                   type="link"
                   icon={<RobotOutlined />}

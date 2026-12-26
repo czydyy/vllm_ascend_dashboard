@@ -1,3 +1,4 @@
+import { usePermissions } from '../../hooks/usePermissions'
 import { errorText, responseErrorText } from '../../utils/requestError'
 import { useCallback, useEffect, useState } from 'react'
 import {
@@ -31,6 +32,7 @@ function splitPhones(text: string): string[] {
 }
 
 export default function SmsPanel() {
+  const can = usePermissions()
   const { data, isLoading, refetch } = useSmsConfig()
   const updateConfig = useUpdateSmsConfig()
   const testSms = useTestSms()
@@ -182,9 +184,9 @@ export default function SmsPanel() {
         description="critical 告警优先短信触达，失败后自动降级邮件。"
         actions={
           <>
-            <Button icon={<ExperimentOutlined />} onClick={() => { setTestOpen(true); setTestResult(null) }}>
+            {can('notify.test') && (<Button icon={<ExperimentOutlined />} onClick={() => { setTestOpen(true); setTestResult(null) }}>
               测试短信
-            </Button>
+            </Button>)}
             <Button type="primary" icon={<SaveOutlined />} loading={updateConfig.isPending} onClick={save}>
               保存配置
             </Button>

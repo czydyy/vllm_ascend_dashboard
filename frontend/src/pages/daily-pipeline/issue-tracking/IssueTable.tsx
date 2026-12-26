@@ -1,3 +1,4 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Modal, Space, Tag, message } from 'antd'
 import { CheckCircleOutlined, DeleteOutlined } from '@ant-design/icons'
@@ -40,6 +41,9 @@ const columns: ProColumns<DailyIssueItem>[] = [
 ]
 
 function IssueTable({ active }: { active: boolean }) {
+  const can = usePermissions()
+  const canClose = can('daily.issue.close') && can('daily.issue.external_write')
+  const hasActions = canClose || can('daily.issue.delete')
   const [selectedNumbers, setSelectedNumbers] = useState<number[]>([])
   const [issueStateMap, setIssueStateMap] = useState<Record<number, DailyIssueItem['state']>>({})
   const [currentPage, setCurrentPage] = useState(1)
@@ -175,12 +179,12 @@ function IssueTable({ active }: { active: boolean }) {
         }
         applyFilters({}, true)
       }}
-      headerTitle={<Space className="daily-cases-actions" size={8}>
-        <Button color="danger" variant="outlined" icon={<DeleteOutlined />} disabled={!selectedNumbers.length || loading || busy} loading={deleteIssues.isPending} onClick={handleDelete}>删除</Button>
-        <Button color="danger" variant="solid" icon={<CheckCircleOutlined />} disabled={!openNumbers.length || loading || busy} loading={closeIssues.isPending} onClick={() => void handleClose()}>关闭</Button>
+      headerTitle={hasActions && <Space className="daily-cases-actions" size={8}>
+        {can('daily.issue.delete') && <Button color="danger" variant="outlined" icon={<DeleteOutlined />} disabled={!selectedNumbers.length || loading || busy} loading={deleteIssues.isPending} onClick={handleDelete}>删除</Button>}
+        {canClose && <Button color="danger" variant="solid" icon={<CheckCircleOutlined />} disabled={!openNumbers.length || loading || busy} loading={closeIssues.isPending} onClick={() => void handleClose()}>关闭</Button>}
       </Space>}
-      rowSelection={{ columnWidth: 48, selectedRowKeys: selectedNumbers, preserveSelectedRowKeys: true,
-        onChange: (keys) => setSelectedNumbers(keys.map(Number)), getCheckboxProps: () => ({ disabled: busy }) }}
+      rowSelection={hasActions ? { columnWidth: 48, selectedRowKeys: selectedNumbers, preserveSelectedRowKeys: true,
+        onChange: (keys) => setSelectedNumbers(keys.map(Number)), getCheckboxProps: () => ({ disabled: busy }) } : undefined}
       columns={columns} dataSource={data}
       {...dailyTableRefresh(refetch, loading || busy, {
         current: currentPage,

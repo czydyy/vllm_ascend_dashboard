@@ -9,7 +9,7 @@ import DailyCasePage from './daily-pipeline/cases/DailyCasePage'
 import CollectionDuration from './daily-pipeline/collection/CollectionDuration'
 import { collectionGithubLink, executionResult, formatCollectionTime } from './daily-pipeline/collection/collectionDisplay'
 import { useDailyRefreshFeedback } from './daily-pipeline/shared/useDailyRefreshFeedback'
-import { useHasAdminRole } from '../hooks/useRoles'
+import { usePermissions } from '../hooks/usePermissions'
 import {
   getImageBuildCollectionRun,
   getImageBuildCollectionRuns,
@@ -49,7 +49,7 @@ function detailQueryKey(runId: number) {
 
 function useImageBuildRerun() {
   const queryClient = useQueryClient()
-  const canManage = useHasAdminRole()
+  const canManage = usePermissions()('image.build.rerun')
   const [rerunTarget, setRerunTarget] = useState<ImageBuildCollectionRun>()
   const [notifications, notificationHolder] = message.useMessage()
   const rerun = useMutation({
@@ -71,7 +71,7 @@ function useImageBuildRerun() {
       {notificationHolder}
       <Modal
         className="daily-cases-actions"
-        open={Boolean(rerunTarget)}
+        open={canManage && Boolean(rerunTarget)}
         title="重跑"
         okText="重跑"
         cancelText="取消"
@@ -246,6 +246,7 @@ function PublicationInfo({ publication }: { publication: ImageBuildPublication }
 }
 
 export function ImageBuildCollectionDetail() {
+  const canSync = usePermissions()('image.build.sync')
   const params = useParams<{ runId: string }>()
   const runId = Number(params.runId)
   const validRunId = Number.isSafeInteger(runId) && runId > 0
@@ -262,7 +263,7 @@ export function ImageBuildCollectionDetail() {
   })
   const run = detail.data
   const refresh = useDailyRefreshFeedback(async () => {
-    if (!validRunId) return
+    if (!canSync || !validRunId) return
     try {
       const latest = await refreshImageBuildCollectionRun(runId)
       queryClient.setQueryData(detailQueryKey(runId), latest)
@@ -316,7 +317,7 @@ export function ImageBuildCollectionDetail() {
             : []),
         ]} />
         <Space className="daily-cases-actions" size={8} style={{ marginTop: 12 }}>
-          <Button size="small" icon={<ReloadOutlined />} loading={refresh.pending} onClick={refresh.run}>刷新</Button>
+          <Button disabled={!canSync} size="small" icon={<ReloadOutlined />} loading={refresh.pending} onClick={refresh.run}>刷新</Button>
           {canManage && (run.result === '失败' || (run.runAttempt ?? 0) > 1) && <Button
             size="small"
             icon={<RedoOutlined />}

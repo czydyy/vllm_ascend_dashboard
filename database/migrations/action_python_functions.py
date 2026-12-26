@@ -16,6 +16,14 @@ async def run() -> None:
             await conn.execute(text("ALTER TABLE action_python_functions ADD COLUMN cron VARCHAR(100) NULL"))
         if "next_run_at" not in columns:
             await conn.execute(text("ALTER TABLE action_python_functions ADD COLUMN next_run_at DATETIME NULL"))
+        # No name-based backfill: renamed/deleted accounts may have been recycled.
+        if "setter_user_id" not in columns:
+            await conn.execute(text("ALTER TABLE action_python_functions ADD COLUMN setter_user_id INT NULL"))
+        run_columns = await conn.run_sync(lambda c: {col["name"] for col in inspect(c).get_columns("action_python_runs")})
+        if "user_id" not in run_columns:
+            await conn.execute(text("ALTER TABLE action_python_runs ADD COLUMN user_id INT NULL"))
+        if "is_scheduled" not in run_columns:
+            await conn.execute(text("ALTER TABLE action_python_runs ADD COLUMN is_scheduled BOOLEAN NOT NULL DEFAULT FALSE"))
         indexes = await conn.run_sync(lambda c: inspect(c).get_indexes("action_python_functions"))
         if not any(idx["column_names"] == ["next_run_at"] for idx in indexes):
             await conn.execute(text("CREATE INDEX ix_action_python_functions_next_run_at ON action_python_functions (next_run_at)"))

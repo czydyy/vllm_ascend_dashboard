@@ -19,6 +19,8 @@ const fixtures: DailyCollectionRun[] = [
 
 it('shows Run ID in record cells and keeps it as the internal row key', () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const current = { is_active: true, permissions: ['daily.collection.read'] }
+  client.setQueryData(['current-user'], current)
   client.setQueryData(
     ['daily-pipeline', 'collection-runs', 'page', { results: undefined, page: 1, pageSize: 10 }],
     { items: fixtures, total: fixtures.length, page: 1, pageSize: 10 },
@@ -29,7 +31,15 @@ it('shows Run ID in record cells and keeps it as the internal row key', () => {
     originalError(message, ...args)
   })
   try {
-    const html = renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter><DailyPipelineCollection /></MemoryRouter></QueryClientProvider>)
+    const render = () => renderToStaticMarkup(<QueryClientProvider client={client}><MemoryRouter><DailyPipelineCollection /></MemoryRouter></QueryClientProvider>)
+    const readOnly = render()
+    expect(readOnly).not.toContain('触发日志')
+    expect(readOnly).not.toContain('删除')
+    expect(readOnly).not.toContain('type="checkbox"')
+    client.setQueryData(['current-user'], { ...current, permissions: [
+      ...current.permissions, 'daily.config.read', 'daily.issue.read', 'daily.collection.delete',
+    ] })
+    const html = render()
     const text = html.replace(/<[^>]*>/g, '')
     expect(text).toContain('流水线结果')
     expect(text).not.toContain('采集记录')

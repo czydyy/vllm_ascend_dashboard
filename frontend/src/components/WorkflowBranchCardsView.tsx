@@ -1,3 +1,4 @@
+import { usePermissions } from '../hooks/usePermissions'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -212,6 +213,7 @@ function RunQuickActions({
   onRerunFailedJobs: (run: WorkflowStatusRun) => void
   extra?: React.ReactNode
 }) {
+  const canRefresh = usePermissions()('ci.workflow.refresh')
   const isSucceeded = run.status === 'completed' && run.conclusion === 'success'
   const hasFailures = (run.cases?.failure ?? 0) > 0
     || run.conclusion === 'failure'
@@ -219,7 +221,7 @@ function RunQuickActions({
     || run.conclusion === 'cancelled'
   const canRerun = canOperateActions && run.status === 'completed' && hasFailures
   const rerunDisabledReason = !canOperateActions
-    ? '需要 Actions 模块操作权限'
+    ? '需要重跑权限和 Actions 专项授权'
     : run.status !== 'completed'
       ? '运行中，暂不可重跑'
       : !hasFailures
@@ -230,7 +232,7 @@ function RunQuickActions({
     <Space size={4} wrap onClick={(e) => e.stopPropagation()}>
       <Button
         size="small"
-        disabled={isSucceeded}
+        disabled={!canRefresh || isSucceeded}
         loading={refreshingRunId === run.run_id}
         onClick={() => onRefreshRun(run)}
       >
@@ -487,6 +489,7 @@ export default function WorkflowBranchCardsView({
   onRefreshRun,
   onRerunFailedJobs,
 }: WorkflowBranchCardsViewProps) {
+  const canArchive = usePermissions()('ci.workflow.archive')
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set())
   const [expandedOfflinedBranches, setExpandedOfflinedBranches] = useState<Set<string>>(() => new Set())
   const [overrides, setOverrides] = useState<BranchWorkflowOverrideMap>(() => loadBranchOverrides())
@@ -615,7 +618,7 @@ export default function WorkflowBranchCardsView({
   }
 
   const handleConfirmArchive = async () => {
-    if (!archivingCard) return
+    if (!canArchive || !archivingCard) return
     try {
       await createArchiveMutation.mutateAsync({
         branch: archivingCard.branch,
@@ -751,7 +754,7 @@ export default function WorkflowBranchCardsView({
                   {counts.running_workflows > 0 && (
                     <Tag color="processing" style={{ marginInlineEnd: 0 }}>↻ {counts.running_workflows}</Tag>
                   )}
-                  <Tooltip title="将当前卡片展示的条目归档保存到历史记录">
+                  {canArchive && <Tooltip title="将当前卡片展示的条目归档保存到历史记录">
                     <Button
                       size="small"
                       icon={<InboxOutlined />}
@@ -760,7 +763,7 @@ export default function WorkflowBranchCardsView({
                     >
                       归档
                     </Button>
-                  </Tooltip>
+                  </Tooltip>}
                 </Space>
               </div>
 
@@ -832,7 +835,7 @@ export default function WorkflowBranchCardsView({
 
       <Modal
         title="归档分支卡片快照"
-        open={archivingCard !== null}
+        open={canArchive && archivingCard !== null}
         okText="确认归档"
         cancelText="取消"
         confirmLoading={createArchiveMutation.isPending}

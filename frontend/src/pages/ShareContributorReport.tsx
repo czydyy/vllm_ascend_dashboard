@@ -25,6 +25,8 @@ export default function ShareContributorReport() {
   const load = useCallback(async () => {
     if (!token) return
     setLoading(true)
+    setError('')
+    setReport(null)
     try {
       const resp = await fetch(`/api/v1/contributor-board/public/contributor-reports/${token}`)
       if (!resp.ok) throw new Error('分享链接不存在或已失效')
@@ -54,9 +56,9 @@ export default function ShareContributorReport() {
           <Text type="secondary">vLLM Ascend 贡献者 AI 综合分析报告</Text>
         </Space>
         <Space>
-          <Button icon={<DownloadOutlined />} onClick={() => { window.location.href = `/api/v1/contributor-board/public/contributor-reports/${token}/pdf` }}>
+          {report.allow_download === true && <Button icon={<DownloadOutlined />} onClick={() => { window.location.href = `/api/v1/contributor-board/public/contributor-reports/${token}/pdf` }}>
             下载 PDF
-          </Button>
+          </Button>}
           <Button icon={<ShareAltOutlined />} onClick={() => void navigator.clipboard.writeText(window.location.href)}>
             复制链接
           </Button>

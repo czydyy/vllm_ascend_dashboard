@@ -171,9 +171,21 @@ async def test_scheduler_analysis_rechecks_persisted_workflow_and_watermark_befo
     # Manual runs skip the workflow/watermark probe and only load the
     # persisted analysis row after analysis completes.
     db.scalar.side_effect = [None]
-    await runner._run_failure_analysis(ctx, {"job_id": 456, "triggered_by": "manual"})
+    db.get = AsyncMock(return_value=SimpleNamespace(id=17))
+    permission = AsyncMock(return_value=True)
+    monkeypatch.setattr("iam.guard.can_execute", permission)
+    await runner._run_failure_analysis(ctx, {"job_id": 456, "triggered_by": "manual", "actor_id": 17})
+    permission.assert_awaited_once_with(db, db.get.return_value, "ci.failure.analyze")
     analyze.assert_awaited_once()
     db.scalar.assert_awaited_once()
+
+    db.execute = AsyncMock()
+    db.commit = AsyncMock()
+    permission.return_value = False
+    await runner._run_failure_analysis(ctx, {"job_id": 457, "actor_id": 17, "batch": True})
+    assert permission.await_args.args[2] == "ci.failure.analyze_batch"
+    db.commit.assert_awaited_once()
+    analyze.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,5 @@
 import React from 'react'
-import { Alert, App, Button, Form, Input, Modal, Radio } from 'antd'
+import { Alert, App, Button, Form, Input, Modal } from 'antd'
 import { CopyOutlined, KeyOutlined } from '@ant-design/icons'
 import { useCreateUser } from '../hooks/useUsers'
 import type { User, UserCreate } from '../services/users'
@@ -7,7 +7,6 @@ import { responseErrorText } from '../utils/requestError'
 import {
   evaluatePasswordStrength,
   generateStrongPassword,
-  ROLE_OPTIONS,
   USERNAME_REGEX,
 } from '../pages/userManagementUtils'
 import './Modal.css'
@@ -15,7 +14,6 @@ import '../pages/UserManagement.css'
 
 interface CreateUserModalProps {
   open: boolean
-  canAssignSuperAdmin: boolean
   onClose: () => void
   onCreated?: (user: User) => void
 }
@@ -24,7 +22,6 @@ interface CreateUserFormValues {
   username: string
   email?: string
   password: string
-  role: string
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -54,7 +51,6 @@ async function copyText(text: string): Promise<boolean> {
 
 const CreateUserModal: React.FC<CreateUserModalProps> = ({
   open,
-  canAssignSuperAdmin,
   onClose,
   onCreated,
 }) => {
@@ -64,7 +60,6 @@ const CreateUserModal: React.FC<CreateUserModalProps> = ({
 
   const watchedUsername = Form.useWatch('username', form) ?? ''
   const watchedPassword = Form.useWatch('password', form) ?? ''
-  const watchedRole = Form.useWatch('role', form) ?? 'user'
   const strength = evaluatePasswordStrength(watchedPassword)
 
   const handleGeneratePassword = () => {
@@ -93,7 +88,6 @@ const CreateUserModal: React.FC<CreateUserModalProps> = ({
     const payload: UserCreate = {
       username: values.username.trim(),
       password: values.password,
-      role: values.role,
       ...(trimmedEmail ? { email: trimmedEmail } : {}),
     }
 
@@ -135,7 +129,6 @@ const CreateUserModal: React.FC<CreateUserModalProps> = ({
         form={form}
         layout="vertical"
         onFinish={handleFinish}
-        initialValues={{ role: 'user' }}
         autoComplete="off"
         requiredMark="optional"
       >
@@ -234,48 +227,7 @@ const CreateUserModal: React.FC<CreateUserModalProps> = ({
           </div>
         )}
 
-        <Form.Item<CreateUserFormValues>
-          label="角色"
-          name="role"
-          rules={[{ required: true, message: '请选择角色' }]}
-          style={{ marginBottom: watchedRole === 'super_admin' ? 12 : 0 }}
-        >
-          <Radio.Group className="um-role-cards" disabled={pending}>
-            {ROLE_OPTIONS.map((option) => {
-              const disabled = option.value === 'super_admin' && !canAssignSuperAdmin
-              const selected = watchedRole === option.value
-              return (
-                <label
-                  key={option.value}
-                  className={`um-role-card${selected ? ' is-selected' : ''}${
-                    disabled ? ' is-disabled' : ''
-                  }`}
-                >
-                  <Radio
-                    value={option.value}
-                    disabled={disabled}
-                    className="um-role-card__radio"
-                  />
-                  <span className="um-role-card__body">
-                    <span className="um-role-card__head">
-                      <span className="um-role-card__title">{option.label}</span>
-                      <span className={`um-pill um-pill--${option.tone}`}>{option.shortLabel}</span>
-                    </span>
-                    <span className="um-role-card__summary">{option.summary}</span>
-                  </span>
-                </label>
-              )
-            })}
-          </Radio.Group>
-        </Form.Item>
-
-        {watchedRole === 'super_admin' && (
-          <Alert
-            type="warning"
-            showIcon
-            message="超级管理员拥有全站系统配置与成员管理权限，请仅授予核心管理员。"
-          />
-        )}
+        <Alert type="info" showIcon message="新账号默认为社区成员。需要更多权限时，请在权限中心分配角色。" />
       </Form>
     </Modal>
   )

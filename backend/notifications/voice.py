@@ -56,7 +56,6 @@ _GLOBAL_FIELDS = {
     "test_phones",
     "play_times",
     "ivr_enabled",
-    "callback_token",
     "ivr_actions",
     "ivr_allowed_sources",
     "ivr_allowed_phones",
@@ -85,6 +84,12 @@ async def get_voice_config(db) -> dict[str, Any]:
     ).scalar_one_or_none()
     stored = dict(row.config_value) if (row and row.config_value) else {}
     config = {**DEFAULT_VOICE_CONFIG, **stored}
+    encrypted_token = config.pop("callback_token_encrypted", "")
+    if encrypted_token:
+        token = decrypt_api_key(encrypted_token)
+        # The shared legacy decrypt helper returns its input on failure.
+        # Ciphertext is never itself a valid callback credential.
+        config["callback_token"] = token if token != encrypted_token else ""
     providers = stored.get("providers") or []
     if not providers:
         legacy = _legacy_provider(stored)
@@ -126,6 +131,7 @@ async def get_public_voice_config(db) -> dict[str, Any]:
             }
         )
     public = {key: config.get(key) for key in _GLOBAL_FIELDS}
+    public["callback_token_set"] = bool(config.get("callback_token"))
     public["providers"] = providers
     if not public.get("active_provider_id"):
         public["active_provider_id"] = providers[0]["id"]
@@ -173,6 +179,11 @@ async def save_voice_config(db, payload: dict[str, Any]) -> dict[str, Any]:
     for key in _GLOBAL_FIELDS - {"active_provider_id"}:
         if key in payload:
             stored[key] = payload[key]
+    # Existing callbacks keep their token until explicitly rotated.
+    callback_token = (payload.get("callback_token") or "").strip()
+    if callback_token:
+        stored["callback_token_encrypted"] = encrypt_api_key(callback_token)
+        stored.pop("callback_token", None)
     if payload.get("active_provider_id"):
         stored["active_provider_id"] = payload["active_provider_id"]
     stored.pop("access_key_secret", None)

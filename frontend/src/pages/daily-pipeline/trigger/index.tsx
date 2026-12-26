@@ -1,5 +1,6 @@
+import { usePermissions } from '../../../hooks/usePermissions'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Alert, Button, ConfigProvider, Form, Input, Modal, Space, Spin, Tooltip, message } from 'antd'
+import { Alert, Button, ConfigProvider, Form, Input, Modal, Space, Spin, message } from 'antd'
 import { isAxiosError } from 'axios'
 import { ApiOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons'
 import { useDailyCases, useDailySchedulePreview, useDailyTriggerConfig, useSaveDailyTriggerConfig, useSyncDailyTriggerWorkflow, useTestDailyTriggerConnection, useTriggerDailyPipeline } from '../../../hooks/useDailyPipeline'
@@ -13,9 +14,13 @@ import DailyWorkflowFields from './DailyWorkflowFields'
 import './Trigger.css'
 
 function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: boolean }) {
+  const can = usePermissions()
+  const canSeeCases = can('daily.case.read')
+  const canSetToken = can('daily.config.credential')
+  const canTrigger = can('daily.config.trigger')
   const { data, isFetching, isError, error, refetch } = useDailyTriggerConfig(active)
-  const casesQuery = useDailyCases(true, { enabled: active, staleTime: 0 })
-  useDailyQueryError(casesQuery, 'Daily 用例加载失败', active)
+  const casesQuery = useDailyCases(true, { enabled: active && canSeeCases, staleTime: 0 })
+  useDailyQueryError(casesQuery, 'Daily 用例加载失败', active && canSeeCases)
   const saveConfig = useSaveDailyTriggerConfig()
   const testConnection = useTestDailyTriggerConnection()
   const syncWorkflow = useSyncDailyTriggerWorkflow()
@@ -67,7 +72,7 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
       return
     }
     try {
-      const token = form.getFieldValue('githubToken')?.trim() || undefined
+      const token = canSetToken ? form.getFieldValue('githubToken')?.trim() || undefined : undefined
       if (!token && !data?.githubTokenConfigured) {
         form.setFields([{ name: 'githubToken', errors: ['请输入 GitHub Token'] }])
         return
@@ -81,7 +86,7 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
     }
   }
   const refresh = useDailyRefreshFeedback(async () => {
-    const [refreshed] = await Promise.all([refetch(), casesQuery.refetch()])
+    const [refreshed] = await Promise.all([refetch(), canSeeCases ? casesQuery.refetch() : undefined])
     if (refreshed.isError) {
       void message.error('刷新失败，请稍后重试')
       return
@@ -94,19 +99,19 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
     }
   })
   const loading = active && (isFetching || casesQuery.isFetching || refresh.pending || saveConfig.isPending || syncWorkflow.isPending)
-  const triggerDisabled = !canEdit || !active || loading || (isError && !data) || saveConfig.isPending || testConnection.isPending || triggerPipeline.isPending
+  const triggerDisabled = !canTrigger || !active || loading || (isError && !data) || saveConfig.isPending || testConnection.isPending || triggerPipeline.isPending
   const saveDisabled = !canEdit || (isError && !data) || triggerPipeline.isPending || testConnection.isPending || (hasCron && (preview.isPending || preview.isError))
-  const readOnlyTooltip = !canEdit ? '仅管理员可修改或手动触发' : undefined
   const controls = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (controls.current) controls.current.inert = !active || loading
   }, [active, loading])
   const handleSave = async ({ cron, githubToken, workflowInputs }: DailyTriggerConfigInput) => {
+    if (saveDisabled) return
     try {
       const saved = await saveConfig.mutateAsync({
         cron: cron?.trim() ?? '',
         ...(data?.workflow ? { workflowInputs } : {}),
-        ...(githubToken?.trim() ? { githubToken: githubToken.trim() } : {}),
+        ...(canSetToken && githubToken?.trim() ? { githubToken: githubToken.trim() } : {}),
       })
       dirtyRef.current = false
       form.setFieldsValue({ cron: saved.cron ?? '', githubToken: '' })
@@ -165,7 +170,7 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
             onValuesChange={() => { dirtyRef.current = true }}
             onFinish={handleSave}
           >
-            <Form.Item
+            {canSetToken ? <Form.Item
               name="githubToken"
               label="GitHub Token"
               rules={[{ required: hasCron && !data?.githubTokenConfigured, whitespace: true, message: '请输入 GitHub Token' }]}
@@ -175,7 +180,9 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
                 placeholder={data?.githubTokenConfigured ? '••••••••••••••••' : '请输入 GitHub Token'}
                 maxLength={4096}
               />
-            </Form.Item>
+            </Form.Item> : <Form.Item label="GitHub Token">
+              {data?.githubTokenConfigured ? '已配置' : '未配置，请联系超级管理员'}
+            </Form.Item>}
             <Form.Item
               name="cron"
               label="Cron 表达式"
@@ -190,39 +197,31 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
             >
               <CronExpressionInput allowClear placeholder="留空并保存可取消定时触发" maxLength={120} />
             </Form.Item>
-            <DailyWorkflowFields workflow={data?.workflow} canEdit={canEdit} syncing={syncWorkflow.isPending} onSync={() => void handleSyncWorkflow()} />
+            <DailyWorkflowFields workflow={data?.workflow} canEdit={can('daily.config.sync')} syncing={syncWorkflow.isPending} onSync={() => void handleSyncWorkflow()} />
           </Form>
-          <div className="daily-cases-actions daily-trigger-manual-action">
-            <Tooltip title={readOnlyTooltip}>
-              <span style={{ display: 'inline-block' }}>
-                <Button
-                  color="orange"
-                  variant="solid"
-                  icon={<PlayCircleOutlined />}
-                  loading={triggerPipeline.isPending}
-                  disabled={triggerDisabled}
-                  onClick={() => setTriggerConfirmOpen(true)}
-                >手动触发</Button>
-              </span>
-            </Tooltip>
-          </div>
+          {canTrigger && <div className="daily-cases-actions daily-trigger-manual-action">
+            <Button
+              color="orange"
+              variant="solid"
+              icon={<PlayCircleOutlined />}
+              loading={triggerPipeline.isPending}
+              disabled={triggerDisabled}
+              onClick={() => setTriggerConfirmOpen(true)}
+            >手动触发</Button>
+          </div>}
           <div className="daily-trigger-history-entry">
             <Button type="link" className="daily-trigger-history-link" onClick={() => setHistoryOpen(true)}>查看历史记录</Button>
           </div>
-          <DailyTriggerPreview cases={casesQuery.data ?? []} />
+          {canSeeCases && <DailyTriggerPreview cases={casesQuery.data ?? []} />}
           <Space className="daily-cases-actions daily-trigger-actions">
-            <Tooltip title={readOnlyTooltip}>
-              <span style={{ display: 'inline-block' }}>
-                <Button
-                  type="primary"
-                  htmlType="submit"
-                  form="daily-trigger-config"
-                  icon={<SaveOutlined />}
-                  loading={saveConfig.isPending}
-                  disabled={saveDisabled}
-                >保存</Button>
-              </span>
-            </Tooltip>
+            {canEdit && <Button
+              type="primary"
+              htmlType="submit"
+              form="daily-trigger-config"
+              icon={<SaveOutlined />}
+              loading={saveConfig.isPending}
+              disabled={saveDisabled}
+            >保存</Button>}
             <Button
               className="daily-trigger-refresh"
               icon={<ReloadOutlined />}
@@ -230,13 +229,13 @@ function DailyTriggerSettings({ active, canEdit }: { active: boolean; canEdit: b
               loading={refresh.pending}
               onClick={() => void refresh.run()}
             >刷新</Button>
-            <Button
+            {can('daily.config.test') && <Button
               className="daily-trigger-test"
               icon={<ApiOutlined />}
               loading={testConnection.isPending}
               disabled={saveConfig.isPending || triggerPipeline.isPending}
               onClick={() => void handleTestConnection()}
-            >连通性测试</Button>
+            >连通性测试</Button>}
           </Space>
         </div>
         {active && ((isFetching && !data) || casesQuery.isLoading) && <div className="daily-trigger-settings-mask" role="status" aria-label="正在加载流水线配置">
