@@ -40,21 +40,12 @@ export function changedFailureFields(job: DailyFailureJob, draft: DailyFailureUp
   }))
 }
 
-export type FailureDetailFilter = {
-  title: string
-  field?: keyof DailyFailureJob
-  value?: string
-  date?: string
-}
-
 export type DailyFailurePreferences = {
   dateFilterMode?: DateFilterMode
   dateRange?: { start: string | null; end: string | null } | null
   workflowFilter?: string | null
   statusFilter?: string | null
   notesSearch?: string | null
-  displayMode?: 'list' | 'analysis'
-  breakdownDimension?: 'workflow' | 'owner'
 }
 
 export interface ExportColumnFilter {

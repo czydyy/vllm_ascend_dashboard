@@ -11,7 +11,6 @@ import {
   Tooltip,
   Typography,
   type MenuProps,
-  type TableColumnsType,
 } from 'antd'
 import {
   CloseCircleOutlined,
@@ -816,20 +815,3 @@ export function buildJobColumns(
     },
   ]
 }
-
-export const failureTimingColumns: TableColumnsType<DailyFailureJob> = [
-  {
-    title: '处理时间',
-    dataIndex: 'processing_time',
-    key: 'processing_time',
-    width: 155,
-    render: (value: string | null) => value ? formatTimezone(value, 'YYYY-MM-DD HH:mm') : <Text type="secondary">-</Text>,
-  },
-  {
-    title: '闭环时间',
-    dataIndex: 'closure_time',
-    key: 'closure_time',
-    width: 155,
-    render: (value: string | null) => value ? formatTimezone(value, 'YYYY-MM-DD HH:mm') : <Text type="secondary">-</Text>,
-  },
-]
