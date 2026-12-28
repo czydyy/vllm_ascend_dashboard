@@ -396,7 +396,7 @@ class VersionQualityService:
                 CIResult.conclusion,
                 func.count(CIResult.id).label("cnt"),
             )
-            .where(CIResult.started_at >= since)
+            .where(CIResult.started_at >= since, CIResult.deleted_at.is_(None))
             .group_by(CIResult.workflow_name, CIResult.conclusion)
         )
         result = await self.db.execute(stmt)

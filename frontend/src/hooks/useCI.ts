@@ -168,7 +168,7 @@ export const useRerunWorkflowFailedJobs = () => {
 }
 
 /**
- * 批量删除 Workflow Status 运行记录
+ * 批量标记删除 Workflow Status 运行记录（软删除）
  */
 export const useDeleteWorkflowStatusRuns = () => {
   const queryClient = useQueryClient()
@@ -177,8 +177,50 @@ export const useDeleteWorkflowStatusRuns = () => {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status'] })
       void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status-branch-cards'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status-deleted'] })
       void queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
       void queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-deleted'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-stats'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-trends'] })
+    },
+  })
+}
+
+/**
+ * 分页查询已标记删除的 Workflow Status 运行记录
+ */
+export const useDeletedWorkflowStatusRuns = (
+  params?: { keyword?: string; page?: number; page_size?: number },
+  enabled = true,
+) => {
+  return useQuery({
+    queryKey: ['ci-workflow-status-deleted', params],
+    queryFn: () => ciApi.getDeletedWorkflowStatusRuns(params),
+    enabled,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/**
+ * 恢复已标记删除的 Workflow Status 运行记录
+ */
+export const useRestoreWorkflowStatusRuns = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ runIds, restoreFailures = true }: { runIds: number[]; restoreFailures?: boolean }) =>
+      ciApi.restoreWorkflowStatusRuns(runIds, restoreFailures),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status-branch-cards'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-workflow-status-deleted'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-deleted'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-stats'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-trends'] })
     },
   })
 }
@@ -368,8 +410,35 @@ export const useDeleteDailyFailures = () => {
   return useMutation({
     mutationFn: (ids: number[]) => ciApi.deleteDailyFailures(ids),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
-      queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-deleted'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
+    },
+  })
+}
+
+export const useDeletedDailyFailures = (
+  params?: { keyword?: string; page?: number; page_size?: number },
+  enabled = true,
+) => {
+  return useQuery({
+    queryKey: ['daily-failures-deleted', params],
+    queryFn: () => ciApi.getDeletedDailyFailures(params),
+    enabled,
+    placeholderData: keepPreviousData,
+  })
+}
+
+export const useRestoreDailyFailures = () => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: number[]) => ciApi.restoreDailyFailures(ids),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['daily-failures-deleted'] })
+      void queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
     },
   })
 }

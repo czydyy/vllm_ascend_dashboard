@@ -671,8 +671,9 @@ class CICollector:
             existing_states: dict[
                 int, tuple[str | None, str | None, datetime | None, int | None]
             ] = {}
+            deleted_skip_ids: set[int] = set()
             completed_non_success_ids: list[int] = []
-            if not force_full_refresh and page_run_ids and hasattr(self.db, "execute"):
+            if page_run_ids and hasattr(self.db, "execute"):
                 state_rows = (
                     await self.db.execute(
                         select(
@@ -681,14 +682,19 @@ class CICollector:
                             CIResult.conclusion,
                             CIResult.completed_at,
                             CIResult.data,
+                            CIResult.deleted_at,
                         ).where(CIResult.run_id.in_(page_run_ids))
                     )
                 ).all()
-                for rid, st, concl, comp_at, raw_data in state_rows:
+                for rid, st, concl, comp_at, raw_data, del_at in state_rows:
                     rid_i = int(rid)
-                    existing_states[rid_i] = (st, concl, comp_at, extract_run_attempt(raw_data))
-                    if (st or "").lower() == "completed" and not is_run_succeeded(st, concl):
-                        completed_non_success_ids.append(rid_i)
+                    if del_at is not None:
+                        deleted_skip_ids.add(rid_i)
+                        continue
+                    if not force_full_refresh:
+                        existing_states[rid_i] = (st, concl, comp_at, extract_run_attempt(raw_data))
+                        if (st or "").lower() == "completed" and not is_run_succeeded(st, concl):
+                            completed_non_success_ids.append(rid_i)
 
             runs_with_jobs: set[int] = set()
             if completed_non_success_ids and hasattr(self.db, "execute"):
@@ -753,6 +759,9 @@ class CICollector:
             for run in page_candidates:
                 run_id = run.get("id")
                 rid_int = int(run_id) if run_id else None
+                if rid_int is not None and rid_int in deleted_skip_ids:
+                    logger.debug("Run %s is soft-deleted; skipping re-collection", run_id)
+                    continue
                 if rid_int is not None and rid_int in succeeded_skip_ids:
                     logger.debug("Run %s already completed and unchanged; skipping re-fetch", run_id)
                     continue
@@ -1030,7 +1039,12 @@ class CICollector:
                     await self.db.flush()
                     if hasattr(self.db, "execute"):
                         persisted_run = (
-                            await self.db.execute(select(CIResult).where(CIResult.run_id == run_id))
+                            await self.db.execute(
+                                select(CIResult).where(
+                                    CIResult.run_id == run_id,
+                                    CIResult.deleted_at.is_(None),
+                                )
+                            )
                         ).scalar_one_or_none()
                         if persisted_run is not None:
                             persisted_jobs = list(
@@ -1105,6 +1119,9 @@ class CICollector:
         existing = result.scalar_one_or_none()
 
         if existing:
+            if getattr(existing, "deleted_at", None) is not None:
+                logger.debug("Run %s is soft-deleted; skipping save", run_id)
+                return False
             # 更新现有记录
             return await self._update_ci_result(existing, run, hardware, renamed_branch=renamed_branch)
         else:

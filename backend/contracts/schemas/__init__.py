@@ -20,6 +20,8 @@ __all__ = [
     # CI
     "CIResultBase", "CIResultResponse", "CIJobResponse", "CIJobDetailResponse", "CIStats",
     "WorkflowCaseStats", "WorkflowStatusRun", "WorkflowLatestResult", "WorkflowLatestRun",
+    "WorkflowStatusDeleteRequest", "WorkflowStatusRestoreRequest", "WorkflowStatusDeletedPageResponse",
+    "DailyFailureRestoreRequest", "DailyFailureDeletedPageResponse",
     # Model
     "ModelConfigBase", "ModelConfigCreate", "ModelConfigUpdate", "ModelConfigResponse",
     "ModelReportResponse", "ModelReportCreate", "ModelReportUpdate", "ModelLatestResult",
@@ -435,6 +437,8 @@ class WorkflowStatusRun(BaseModel):
     created_at: datetime | None = None
     html_url: str | None = None
     cases: WorkflowCaseStats | None = None
+    deleted_at: datetime | None = None
+    deleted_by: str | None = None
 
 
 class WorkflowStatusSummary(BaseModel):
@@ -504,6 +508,8 @@ class WorkflowBranchArchiveItem(BaseModel):
     created_at: datetime | None = None
     html_url: str | None = None
     cases: WorkflowCaseStats | None = None
+    deleted_at: datetime | None = None
+    deleted_by: str | None = None
     is_replaced: bool = False
 
 
@@ -546,6 +552,18 @@ class WorkflowBranchArchiveListResponse(BaseModel):
 
 class WorkflowStatusDeleteRequest(BaseModel):
     run_ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class WorkflowStatusRestoreRequest(BaseModel):
+    run_ids: list[int] = Field(..., min_length=1, max_length=500)
+    restore_failures: bool = True
+
+
+class WorkflowStatusDeletedPageResponse(BaseModel):
+    items: list[WorkflowStatusRun]
+    total: int
+    page: int
+    page_size: int
 
 
 class CIJobBase(BaseModel):
@@ -656,6 +674,9 @@ class DailyFailureJob(BaseModel):
     updated_by: str | None = None
     status_updated_at: datetime | None = None
     github_job_url: str | None = None
+    deleted_at: datetime | None = None
+    deleted_by: str | None = None
+    run_deleted: bool = False
 
 
 class DailyFailureStats(BaseModel):
@@ -722,6 +743,18 @@ class DailyFailurePageResponse(BaseModel):
     page: int
     page_size: int
     filter_options: DailyFailureFilterOptions = Field(default_factory=DailyFailureFilterOptions)
+
+
+class DailyFailureRestoreRequest(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+
+
+class DailyFailureDeletedPageResponse(BaseModel):
+    """每日失败追踪已删除记录分页响应"""
+    items: list[DailyFailureJob]
+    total: int
+    page: int
+    page_size: int
 
 
 # ============ Nightly Test Case Schemas ============

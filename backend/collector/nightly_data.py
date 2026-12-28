@@ -289,7 +289,10 @@ class NightlyDataCollector:
                     CIResult.branch,
                     CIResult.data,
                     CIResult.event,
-                ).where(CIResult.run_id.in_(run_ids))
+                ).where(
+                    CIResult.run_id.in_(run_ids),
+                    CIResult.deleted_at.is_(None),
+                )
             )
             for run_id, workflow_name, completed_at, started_at, branch, run_data, event in workflow_result.all():
                 workflow_names[run_id] = workflow_name
@@ -488,6 +491,9 @@ class NightlyDataCollector:
             )
 
             if existing is not None:
+                # Never resurrect or mutate a soft-deleted failure record during sync.
+                if getattr(existing, "deleted_at", None) is not None:
+                    continue
                 # Keep one daily row per configured test, but a completed test
                 # failure is more actionable than an earlier cancellation of
                 # the same test on the same reporting day.

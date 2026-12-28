@@ -11,6 +11,7 @@ import {
   DeleteOutlined,
   EditOutlined,
   DownloadOutlined,
+  RestOutlined,
   RobotOutlined,
 } from '@ant-design/icons'
 import type { ProFormInstance } from '@ant-design/pro-components'
@@ -46,6 +47,7 @@ import { DailyFailureFilterBar } from './DailyFailureFilterBar'
 import { QueryFailure } from '../components/QueryFailure'
 import {
   DailyFailureBatchEditModal,
+  DailyFailureDeletedDrawer,
   DailyFailureExportModal,
   DailyFailureSingleEditModal,
 } from './DailyFailureModals'
@@ -105,6 +107,8 @@ function DailyFailureTracking() {
   const [editClosureTime, setEditClosureTime] = useState<Dayjs | null>(null)
   const can = usePermissions()
   const canExport = can('ci.failure.export')
+  const canDelete = can('ci.failure.delete')
+  const [deletedDrawerOpen, setDeletedDrawerOpen] = useState(false)
   const [exportRequested, setExportModalOpen] = useState(false)
   const exportModalOpen = canExport && exportRequested
   const [reuseTableColumns, setReuseTableColumns] = useState<boolean>(readStoredReuseTableCols)
@@ -670,13 +674,13 @@ function DailyFailureTracking() {
   }
 
   const handleBatchDelete = () => {
-    if (!can('ci.failure.delete')) return
+    if (!canDelete) return
     const ids = selectedRowKeys.map(Number)
     if (ids.length === 0) return
     Modal.confirm({
-      title: `确认删除选中的 ${ids.length} 条失败记录？`,
-      content: '删除后将从每日失败追踪数据库中永久移除。',
-      okText: '确认删除',
+      title: `确认标记删除选中的 ${ids.length} 条失败记录？`,
+      content: '标记删除后将从列表和综合报告统计中排除（数据库保留原始记录，重新同步不会恢复），可在「已删除」中随时恢复。',
+      okText: '标记删除',
       cancelText: '取消',
       okButtonProps: { danger: true },
       onOk: () => handleDeleteRows(ids),
@@ -1059,11 +1063,18 @@ function DailyFailureTracking() {
               </Button>
             )}
           </div>
-          {canExport && (
+          {(canExport || canDelete) && (
             <div className="ws-command-bar__end">
-              <Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
-                导出 Excel
-              </Button>
+              {canExport && (
+                <Button size="small" icon={<DownloadOutlined />} onClick={openExportModal}>
+                  导出 Excel
+                </Button>
+              )}
+              {canDelete && (
+                <Button size="small" icon={<RestOutlined />} onClick={() => setDeletedDrawerOpen(true)}>
+                  已删除
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -1216,6 +1227,13 @@ function DailyFailureTracking() {
         editNotes={editNotes}
         setEditNotes={setEditNotes}
       />
+
+      {canDelete && (
+        <DailyFailureDeletedDrawer
+          open={deletedDrawerOpen}
+          onClose={() => setDeletedDrawerOpen(false)}
+        />
+      )}
 
       <CIAnalysisDrawer
         open={analysisModalState.open}

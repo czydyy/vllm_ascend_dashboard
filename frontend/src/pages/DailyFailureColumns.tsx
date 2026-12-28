@@ -745,8 +745,9 @@ export function buildJobColumns(
             )}
             {can('ci.failure.delete') ? (
               <Popconfirm
-                title="确认删除这条失败记录？"
-                okText="删除"
+                title="确认标记删除这条失败记录？"
+                description="将从列表和综合报告统计中排除，可在「已删除」中恢复。"
+                okText="标记删除"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
                 onConfirm={(e) => {

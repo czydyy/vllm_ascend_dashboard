@@ -32,6 +32,7 @@ from database.migrations.ci_workflow_watch_config import run as migrate_ci_workf
 from database.migrations.add_daily_failure_is_ci_issue import (
     run as migrate_add_daily_failure_is_ci_issue,
 )
+from database.migrations.ci_soft_delete import run as migrate_ci_soft_delete
 from database.migrations.add_nightly_case_pl import (
     run as migrate_add_nightly_case_pl,
 )
@@ -286,6 +287,7 @@ async def migrate() -> None:
     await migrate_workflow_action_schedules()
     await migrate_python_functions()
     await migrate_ci_workflow_watch_config()
+    await migrate_ci_soft_delete()
     await migrate_ci_analysis_evaluations()
     notifications_result = await migrate_notifications()
     await migrate_user_oauth_accounts()

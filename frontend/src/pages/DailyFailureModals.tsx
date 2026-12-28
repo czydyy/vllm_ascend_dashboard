@@ -1,30 +1,45 @@
+import { useState } from 'react'
 import {
   Button,
   Checkbox,
   Col,
   DatePicker,
+  Drawer,
+  Empty,
   Input,
   Modal,
+  Popconfirm,
   Radio,
   Row,
   Select,
   Space,
+  Table,
   Tag,
+  Tooltip,
   Typography,
+  message as antdMessage,
 } from 'antd'
 import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
   PlusOutlined,
+  ReloadOutlined,
+  RollbackOutlined,
 } from '@ant-design/icons'
+import type { ColumnsType } from 'antd/es/table'
 import type { Dayjs } from 'dayjs'
+import { QueryFailure } from '../components/QueryFailure'
+import { useDeletedDailyFailures, useRestoreDailyFailures } from '../hooks/useCI'
 import type { DailyFailureJob } from '../services/ci'
+import { responseErrorText } from '../utils/requestError'
 import { formatTimezone } from '../utils/timezone'
 import { STATUS_CONFIG } from './DailyFailureColumns'
 import {
   EXPORT_COLUMNS,
   PROBLEM_CATEGORIES,
+  resolveBranch,
+  resolveModelName,
   type ExportColumnFilter,
 } from './dailyFailureHelpers'
 
@@ -555,5 +570,261 @@ export function DailyFailureSingleEditModal({
         </Space>
       )}
     </Modal>
+  )
+}
+
+export function DailyFailureDeletedDrawer({
+  open,
+  onClose,
+}: {
+  open: boolean
+  onClose: () => void
+}) {
+  const [message, messageContext] = antdMessage.useMessage()
+  const [keyword, setKeyword] = useState('')
+  const [submittedKeyword, setSubmittedKeyword] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+
+  const query = useDeletedDailyFailures(
+    { keyword: submittedKeyword || undefined, page, page_size: pageSize },
+    open,
+  )
+  const restoreMutation = useRestoreDailyFailures()
+
+  const items = query.data?.items || []
+  const total = query.data?.total ?? 0
+
+  const handleRestore = async (ids: number[]) => {
+    if (ids.length === 0) return
+    try {
+      const res = await restoreMutation.mutateAsync(ids)
+      const restoredSet = new Set(ids)
+      setSelectedIds((prev) => prev.filter((id) => !restoredSet.has(id)))
+      if (res.skipped_deleted_run > 0 && res.restored === 0) {
+        message.warning(res.message)
+      } else if (res.skipped_deleted_run > 0) {
+        message.warning(res.message)
+      } else {
+        message.success(res.message || `已恢复 ${res.restored} 条记录`)
+      }
+    } catch (error) {
+      message.error(responseErrorText(error) || '恢复失败')
+    }
+  }
+
+  const columns: ColumnsType<DailyFailureJob> = [
+    {
+      title: '日期',
+      dataIndex: 'report_date',
+      key: 'report_date',
+      width: 108,
+      render: (val: string | null | undefined) => val ? <span className="ci-num">{val}</span> : <Text type="secondary">—</Text>,
+    },
+    {
+      title: '分支',
+      key: 'branch',
+      width: 136,
+      ellipsis: true,
+      render: (_: unknown, record) => {
+        const br = resolveBranch(record) || record.source_branch
+        return br ? <Tag style={{ marginInlineEnd: 0 }}>{br}</Tag> : <Text type="secondary">—</Text>
+      },
+    },
+    {
+      title: 'Run ID',
+      dataIndex: 'run_id',
+      key: 'run_id',
+      width: 144,
+      render: (runId: number, record) => (
+        <Space direction="vertical" size={2}>
+          <span className="ci-num">{runId}</span>
+          {record.run_deleted && (
+            <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+              所属 Workflow 已删除
+            </Tag>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: '用例名称',
+      key: 'case_name',
+      width: 240,
+      ellipsis: true,
+      render: (_: unknown, record) => {
+        const name = resolveModelName(record) || record.display_name || record.job_name
+        return <Text title={name}>{name}</Text>
+      },
+    },
+    {
+      title: '删除人',
+      dataIndex: 'deleted_by',
+      key: 'deleted_by',
+      width: 104,
+      render: (val: string | null | undefined) => val || <Text type="secondary">—</Text>,
+    },
+    {
+      title: '删除时间',
+      dataIndex: 'deleted_at',
+      key: 'deleted_at',
+      width: 168,
+      render: (val: string | null | undefined) => (
+        val ? <span className="ci-num">{formatTimezone(val, 'YYYY-MM-DD HH:mm:ss')}</span> : <Text type="secondary">—</Text>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 88,
+      fixed: 'right',
+      render: (_: unknown, record) => (
+        record.run_deleted ? (
+          <Tooltip title="请先在「Workflow 状态 → 已删除」中恢复对应 Run">
+            <Button
+              type="link"
+              size="small"
+              icon={<RollbackOutlined />}
+              disabled
+              style={{ paddingInline: 4 }}
+            >
+              恢复
+            </Button>
+          </Tooltip>
+        ) : (
+          <Popconfirm
+            title="确认恢复这条失败记录？"
+            description="恢复后将重新出现在每日失败追踪列表并参与综合报告统计。"
+            okText="恢复"
+            cancelText="取消"
+            onConfirm={() => void handleRestore([record.id])}
+          >
+            <Button
+              type="link"
+              size="small"
+              icon={<RollbackOutlined />}
+              loading={restoreMutation.isPending}
+              style={{ paddingInline: 4 }}
+            >
+              恢复
+            </Button>
+          </Popconfirm>
+        )
+      ),
+    },
+  ]
+
+  return (
+    <Drawer
+      title={`已删除失败记录（${total}）`}
+      open={open}
+      onClose={onClose}
+      width="min(1080px, 92vw)"
+      destroyOnHidden={false}
+    >
+      {messageContext}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          已标记删除的失败记录不会出现在列表及综合报告统计中，重新同步也不会自动恢复；点击「恢复」可重新纳入追踪与统计。
+        </Text>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <Input.Search
+            size="small"
+            allowClear
+            placeholder="搜索用例名称 / Run ID / 分支 / 删除人"
+            value={keyword}
+            onChange={(e) => {
+              setKeyword(e.target.value)
+              if (!e.target.value) {
+                setPage(1)
+                setSubmittedKeyword('')
+              }
+            }}
+            onSearch={(val) => {
+              setPage(1)
+              setSubmittedKeyword(val.trim())
+            }}
+            style={{ width: 300 }}
+          />
+          <Space size={8}>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              刷新
+            </Button>
+            <Popconfirm
+              title={`确认恢复选中的 ${selectedIds.length} 条失败记录？`}
+              okText="恢复"
+              cancelText="取消"
+              disabled={selectedIds.length === 0}
+              onConfirm={() => void handleRestore(selectedIds)}
+            >
+              <Button
+                type="primary"
+                size="small"
+                icon={<RollbackOutlined />}
+                disabled={selectedIds.length === 0}
+                loading={restoreMutation.isPending}
+              >
+                批量恢复{selectedIds.length > 0 ? `（${selectedIds.length}）` : ''}
+              </Button>
+            </Popconfirm>
+          </Space>
+        </div>
+
+        {query.isError && (
+          <QueryFailure
+            subject="已删除失败记录"
+            error={query.error}
+            hasData={!!query.data}
+            retrying={query.isFetching}
+            onRetry={query.refetch}
+          />
+        )}
+
+        <Table<DailyFailureJob>
+          rowKey="id"
+          size="small"
+          columns={columns}
+          dataSource={items}
+          loading={query.isLoading}
+          locale={{
+            emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已标记删除的失败记录" />,
+          }}
+          rowSelection={{
+            selectedRowKeys: selectedIds,
+            onChange: (keys) => setSelectedIds(keys.map(Number)),
+            getCheckboxProps: (record) => ({
+              disabled: Boolean(record.run_deleted),
+            }),
+          }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: ['10', '20', '50', '100'],
+            showTotal: (t) => `共 ${t} 条`,
+            onChange: (nextPage, nextSize) => {
+              setPage(nextSize === pageSize ? nextPage : 1)
+              setPageSize(nextSize)
+            },
+          }}
+          scroll={{ x: 'max-content' }}
+        />
+      </div>
+    </Drawer>
   )
 }

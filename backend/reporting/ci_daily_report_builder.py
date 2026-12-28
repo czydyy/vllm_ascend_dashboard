@@ -580,17 +580,70 @@ class CIDailyReportBuilder:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def _query_deleted_scope(
+        self,
+    ) -> tuple[set[int], set[tuple[int, int]], set[tuple[int, str]]]:
+        """Load soft-deleted CIResult run_ids and DailyFailureRecord keys so every report
+        section (runs, failures, case stats, trends, evaluations) excludes them uniformly."""
+        deleted_runs_rows = (
+            await self.db.execute(
+                select(CIResult.run_id).where(CIResult.deleted_at.isnot(None))
+            )
+        ).scalars().all()
+        deleted_run_ids = {int(rid) for rid in deleted_runs_rows if rid is not None}
+
+        deleted_failure_rows = (
+            await self.db.execute(
+                select(
+                    DailyFailureRecord.run_id,
+                    DailyFailureRecord.job_id,
+                    DailyFailureRecord.job_name,
+                ).where(DailyFailureRecord.deleted_at.isnot(None))
+            )
+        ).all()
+        deleted_job_ids: set[tuple[int, int]] = set()
+        deleted_job_names: set[tuple[int, str]] = set()
+        for rid, jid, jname in deleted_failure_rows:
+            if rid is None:
+                continue
+            rid_int = int(rid)
+            if jid is not None:
+                deleted_job_ids.add((rid_int, int(jid)))
+            if jname:
+                deleted_job_names.add((rid_int, str(jname)))
+        return deleted_run_ids, deleted_job_ids, deleted_job_names
+
+    @staticmethod
+    def _is_job_soft_deleted(
+        job: CIJob,
+        deleted_run_ids: set[int],
+        deleted_job_ids: set[tuple[int, int]],
+        deleted_job_names: set[tuple[int, str]],
+    ) -> bool:
+        if job.run_id in deleted_run_ids:
+            return True
+        if job.job_id is not None and (job.run_id, int(job.job_id)) in deleted_job_ids:
+            return True
+        if job.job_name and (job.run_id, str(job.job_name)) in deleted_job_names:
+            return True
+        return False
+
     async def build_report(self, request: ReportRequest) -> dict[str, Any]:
         start, end = request.start_utc, request.end_utc
 
+        deleted_run_ids, deleted_job_ids, deleted_job_names = await self._query_deleted_scope()
         runs = await self._query_runs(request)
-        raw_failure_records = await self._query_failure_records(request)
+        raw_failure_records = await self._query_failure_records(
+            request,
+            deleted_run_ids=deleted_run_ids,
+        )
         tracked_branch_map = await self._resolve_tracked_branch_map(runs, stats_only=True)
         tracked_run_ids = set(tracked_branch_map.keys())
         failure_records = await self._filter_failure_records_for_stats(
             raw_failure_records,
             runs,
             tracked_branch_map,
+            deleted_run_ids=deleted_run_ids,
         )
         run_by_id = {r.run_id: r for r in runs}
         attempt_by_run = {rid: extract_run_attempt(run.data) for rid, run in run_by_id.items()}
@@ -625,6 +678,8 @@ class CIDailyReportBuilder:
             if rec_run and rec_run.branch:
                 rerun_keys.add((rec.workflow_name, rec.job_name, rec_run.branch))
         for job in jobs:
+            if self._is_job_soft_deleted(job, deleted_run_ids, deleted_job_ids, deleted_job_names):
+                continue
             if _classify_conclusion(job.conclusion) != "failed" or _is_infra_job_name(job.job_name):
                 continue
             if job.run_id not in tracked_run_ids:
@@ -653,7 +708,10 @@ class CIDailyReportBuilder:
         if missing_rerun_run_ids:
             extra_runs.extend(
                 (await self.db.execute(
-                    select(CIResult).where(CIResult.run_id.in_(list(missing_rerun_run_ids)))
+                    select(CIResult).where(
+                        CIResult.run_id.in_(list(missing_rerun_run_ids)),
+                        CIResult.deleted_at.is_(None),
+                    )
                 )).scalars().all()
             )
         all_runs = runs + extra_runs
@@ -662,7 +720,8 @@ class CIDailyReportBuilder:
         failed_non_infra_jobs = [
             j
             for j in all_jobs
-            if _classify_conclusion(j.conclusion) == "failed"
+            if not self._is_job_soft_deleted(j, deleted_run_ids, deleted_job_ids, deleted_job_names)
+            and _classify_conclusion(j.conclusion) == "failed"
             and not _is_infra_job_name(j.job_name)
         ]
         analysis_job_ids = {rec.job_id for rec in failure_records if rec.job_id} | {
@@ -691,6 +750,9 @@ class CIDailyReportBuilder:
             rerun_map,
             tracked_branch_map=tracked_branch_map,
             job_attempts=job_attempts,
+            deleted_run_ids=deleted_run_ids,
+            deleted_job_ids=deleted_job_ids,
+            deleted_job_names=deleted_job_names,
         )
         case_stats = self._compute_case_stats(
             runs,
@@ -698,8 +760,15 @@ class CIDailyReportBuilder:
             case_runs,
             tracked_run_ids,
             job_attempts=job_attempts,
+            deleted_run_ids=deleted_run_ids,
+            deleted_job_ids=deleted_job_ids,
+            deleted_job_names=deleted_job_names,
         )
-        evaluation_summary = await self._query_evaluation_summary(request)
+        evaluation_summary = await self._query_evaluation_summary(
+            request,
+            deleted_run_ids=deleted_run_ids,
+            deleted_job_ids=deleted_job_ids,
+        )
         summary = self._build_summary(
             runs_data,
             failures_data,
@@ -718,6 +787,9 @@ class CIDailyReportBuilder:
             window_job_attempts=job_attempts,
             window_failures_data=failures_data,
             window_analyses=analyses,
+            deleted_run_ids=deleted_run_ids,
+            deleted_job_ids=deleted_job_ids,
+            deleted_job_names=deleted_job_names,
         )
 
         if request.all_time:
@@ -766,7 +838,7 @@ class CIDailyReportBuilder:
             watch_config_has_custom_tracking_branches,
         )
 
-        stmt = select(CIResult)
+        stmt = select(CIResult).where(CIResult.deleted_at.is_(None))
         if not request.all_time:
             stmt = stmt.where(
                 CIResult.started_at >= request.start_utc,
@@ -903,8 +975,13 @@ class CIDailyReportBuilder:
                 job_attempts_out[job.job_id] = _parse_attempt_scalar(raw_attempt)
         return jobs
 
-    async def _query_failure_records(self, request: ReportRequest) -> list[DailyFailureRecord]:
-        stmt = select(DailyFailureRecord)
+    async def _query_failure_records(
+        self,
+        request: ReportRequest,
+        *,
+        deleted_run_ids: set[int] | None = None,
+    ) -> list[DailyFailureRecord]:
+        stmt = select(DailyFailureRecord).where(DailyFailureRecord.deleted_at.is_(None))
         if not request.all_time:
             start_utc, end_utc = request.start_utc, request.end_utc
             # 宽泛日期范围（覆盖跨午夜窗口），再用时间戳二次过滤
@@ -918,6 +995,8 @@ class CIDailyReportBuilder:
         if request.branch and request.branch != "all":
             stmt = stmt.where(DailyFailureRecord.source_branch.like(f"{request.branch}%"))
         records = list((await self.db.execute(stmt)).scalars().all())
+        if deleted_run_ids:
+            records = [rec for rec in records if rec.run_id not in deleted_run_ids]
 
         # 按 (run_id, workflow_name, job_name) 去重，与「每日失败追踪」口径保持一致
         latest_by_key: dict[tuple[int, str, str], DailyFailureRecord] = {}
@@ -941,7 +1020,10 @@ class CIDailyReportBuilder:
         if run_ids:
             run_hw = dict(
                 (await self.db.execute(
-                    select(CIResult.run_id, CIResult.hardware).where(CIResult.run_id.in_(list(run_ids)))
+                    select(CIResult.run_id, CIResult.hardware).where(
+                        CIResult.run_id.in_(list(run_ids)),
+                        CIResult.deleted_at.is_(None),
+                    )
                 )).all()
             )
 
@@ -1039,6 +1121,7 @@ class CIDailyReportBuilder:
             )
             .join(CIResult, CIResult.run_id == CIJob.run_id)
             .where(
+                CIResult.deleted_at.is_(None),
                 CIJob.workflow_name.in_(list(wf_names)),
                 CIJob.job_name.in_(list(job_names)),
                 CIJob.conclusion.in_(executed_conclusions),
@@ -1271,16 +1354,23 @@ class CIDailyReportBuilder:
         rerun_map: dict[tuple[str, str, str], list[CIJob]] | None = None,
         tracked_branch_map: dict[int, str | None] | None = None,
         job_attempts: dict[int, int | None] | None = None,
+        deleted_run_ids: set[int] | None = None,
+        deleted_job_ids: set[tuple[int, int]] | None = None,
+        deleted_job_names: set[tuple[int, str]] | None = None,
     ) -> list[dict[str, Any]]:
         from services.ci_run_sync import _extract_case_name_from_job
         from tooling.model_fo_mapping import lookup_case_model_fo
 
+        del_runs = deleted_run_ids or set()
+        del_jids = deleted_job_ids or set()
+        del_jnames = deleted_job_names or set()
         run_by_id = {r.run_id: r for r in runs}
         job_by_key = {(j.run_id, j.job_id): j for j in jobs if j.job_id}
         failed_jobs = [
             job
             for job in jobs
-            if _classify_conclusion(job.conclusion) == "failed"
+            if not self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames)
+            and _classify_conclusion(job.conclusion) == "failed"
             and not _is_infra_job_name(job.job_name)
             and (tracked_branch_map is None or job.run_id in tracked_branch_map)
         ]
@@ -2249,6 +2339,8 @@ class CIDailyReportBuilder:
         failure_records: list[DailyFailureRecord],
         runs: list[CIResult],
         stats_branch_map: dict[int, str | None],
+        *,
+        deleted_run_ids: set[int] | None = None,
     ) -> list[DailyFailureRecord]:
         """Exclude failure records from rules with ``participateStats=False`` in comprehensive stats.
 
@@ -2257,6 +2349,10 @@ class CIDailyReportBuilder:
         """
         if not failure_records:
             return []
+        if deleted_run_ids:
+            failure_records = [rec for rec in failure_records if rec.run_id not in deleted_run_ids]
+            if not failure_records:
+                return []
         from services.ci_run_sync import resolve_tracked_branch_map_for_watch_config
         from services.ci_workflow_watch import get_watch_config, load_or_fetch_run_inputs
 
@@ -2280,7 +2376,10 @@ class CIDailyReportBuilder:
             extra_runs = list(
                 (
                     await self.db.execute(
-                        select(CIResult).where(CIResult.run_id.in_(missing_run_ids))
+                        select(CIResult).where(
+                            CIResult.run_id.in_(missing_run_ids),
+                            CIResult.deleted_at.is_(None),
+                        )
                     )
                 ).scalars().all()
             )
@@ -2335,15 +2434,23 @@ class CIDailyReportBuilder:
         tracked_run_ids: set[int] | None = None,
         *,
         job_attempts: dict[int, int | None] | None = None,
+        deleted_run_ids: set[int] | None = None,
+        deleted_job_ids: set[tuple[int, int]] | None = None,
+        deleted_job_names: set[tuple[int, str]] | None = None,
     ) -> dict[str, Any]:
         """Compute case pass rate strictly from tracked pipelines' succeeded + failed jobs.
 
         跳过（skipped/neutral）与未开启失败跟踪的流水线（如镜像构建）均不参与统计。
         """
+        del_runs = deleted_run_ids or set()
+        del_jids = deleted_job_ids or set()
+        del_jnames = deleted_job_names or set()
         run_by_id = {
             r.run_id: r
             for r in runs
-            if r.run_id and (tracked_run_ids is None or r.run_id in tracked_run_ids)
+            if r.run_id
+            and r.run_id not in del_runs
+            and (tracked_run_ids is None or r.run_id in tracked_run_ids)
         }
         attempt_by_run = {rid: extract_run_attempt(run.data) for rid, run in run_by_id.items()}
 
@@ -2351,6 +2458,8 @@ class CIDailyReportBuilder:
         failed = 0
         for job in jobs:
             if job.run_id not in run_by_id:
+                continue
+            if self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames):
                 continue
             if _is_infra_job_name(job.job_name):
                 continue
@@ -2375,7 +2484,13 @@ class CIDailyReportBuilder:
             "pass_rate": round(passed / executed * 100, 1) if executed else 0.0,
         }
 
-    async def _query_evaluation_summary(self, request: ReportRequest) -> dict[str, Any]:
+    async def _query_evaluation_summary(
+        self,
+        request: ReportRequest,
+        *,
+        deleted_run_ids: set[int] | None = None,
+        deleted_job_ids: set[tuple[int, int]] | None = None,
+    ) -> dict[str, Any]:
         from services.ci_agent_evaluation import summarize_ci_evaluations
 
         stmt = select(CIAnalysisEvaluation)
@@ -2389,13 +2504,41 @@ class CIDailyReportBuilder:
         if request.branch and request.branch != "all":
             stmt = stmt.where(CIAnalysisEvaluation.branch.like(f"{request.branch}%"))
         rows = list((await self.db.execute(stmt)).scalars().all())
+        if deleted_run_ids or deleted_job_ids:
+            del_runs = deleted_run_ids or set()
+            del_jids = deleted_job_ids or set()
+            rows = [
+                row
+                for row in rows
+                if row.run_id not in del_runs and (row.run_id, row.job_id) not in del_jids
+            ]
         return summarize_ci_evaluations(rows)
 
     async def _query_filter_options(self) -> dict[str, list[str]]:
-        run_hws = (await self.db.execute(select(CIResult.hardware).distinct())).scalars().all()
-        rec_hws = (await self.db.execute(select(DailyFailureRecord.hardware).distinct())).scalars().all()
-        run_brs = (await self.db.execute(select(CIResult.branch).distinct())).scalars().all()
-        rec_brs = (await self.db.execute(select(DailyFailureRecord.source_branch).distinct())).scalars().all()
+        run_hws = (
+            await self.db.execute(
+                select(CIResult.hardware).where(CIResult.deleted_at.is_(None)).distinct()
+            )
+        ).scalars().all()
+        rec_hws = (
+            await self.db.execute(
+                select(DailyFailureRecord.hardware)
+                .where(DailyFailureRecord.deleted_at.is_(None))
+                .distinct()
+            )
+        ).scalars().all()
+        run_brs = (
+            await self.db.execute(
+                select(CIResult.branch).where(CIResult.deleted_at.is_(None)).distinct()
+            )
+        ).scalars().all()
+        rec_brs = (
+            await self.db.execute(
+                select(DailyFailureRecord.source_branch)
+                .where(DailyFailureRecord.deleted_at.is_(None))
+                .distinct()
+            )
+        ).scalars().all()
 
         hardwares = sorted({str(h).strip() for h in [*run_hws, *rec_hws] if h and str(h).strip()})
         branches = sorted({str(b).strip() for b in [*run_brs, *rec_brs] if b and str(b).strip()})
@@ -2671,8 +2814,14 @@ class CIDailyReportBuilder:
         window_job_attempts: dict[int, int | None] | None = None,
         window_failures_data: list[dict[str, Any]] | None = None,
         window_analyses: dict[int, JobFailureAnalysis] | None = None,
+        deleted_run_ids: set[int] | None = None,
+        deleted_job_ids: set[tuple[int, int]] | None = None,
+        deleted_job_names: set[tuple[int, str]] | None = None,
     ) -> list[dict[str, Any]]:
         """Daily run success rate & failure/closure trend over at least 7 days (up to 30 days)."""
+        del_runs = deleted_run_ids or set()
+        del_jids = deleted_job_ids or set()
+        del_jnames = deleted_job_names or set()
         now_bj = _now_shanghai()
         today_bj = now_bj.date()
         now_utc = _to_utc(now_bj)
@@ -2735,7 +2884,10 @@ class CIDailyReportBuilder:
                     all_time=False,
                 )
                 trend_runs = await self._query_runs(trend_req)
-                raw_trend_failures = await self._query_failure_records(trend_req)
+                raw_trend_failures = await self._query_failure_records(
+                    trend_req,
+                    deleted_run_ids=del_runs,
+                )
                 trend_stats_branch_map = await self._resolve_tracked_branch_map(
                     trend_runs, stats_only=True
                 )
@@ -2743,6 +2895,7 @@ class CIDailyReportBuilder:
                     raw_trend_failures,
                     trend_runs,
                     trend_stats_branch_map,
+                    deleted_run_ids=del_runs,
                 )
 
         by_date: dict[str, dict[str, int]] = {}
@@ -2850,6 +3003,8 @@ class CIDailyReportBuilder:
                 run = trend_tracked_run_by_id.get(job.run_id)
                 if run is None or _is_infra_job_name(job.job_name):
                     continue
+                if self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames):
+                    continue
                 if not self._is_job_current_attempt(
                     job,
                     trend_attempt_by_run.get(job.run_id),
@@ -2886,6 +3041,8 @@ class CIDailyReportBuilder:
             seen_run: set[int] = {rec.run_id for rec in trend_failures if rec.run_id}
             candidate_fallback_jobs: list[CIJob] = []
             for job in trend_jobs:
+                if self._is_job_soft_deleted(job, del_runs, del_jids, del_jnames):
+                    continue
                 if _classify_conclusion(job.conclusion) != "failed" or _is_infra_job_name(job.job_name):
                     continue
                 if job.job_id and (job.run_id, job.job_id) in seen_run_job:

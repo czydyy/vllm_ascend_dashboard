@@ -264,6 +264,8 @@ class CIResult(Base):
     duration_seconds = Column(Integer)
     hardware = Column(String(20), index=True)  # A2, A3
     data = Column(Text().with_variant(mysql.MEDIUMTEXT(), "mysql"))  # 完整的 workflow run 数据
+    deleted_at = Column(TIMESTAMP, nullable=True, index=True)  # 软删除时间（非空表示已标记删除）
+    deleted_by = Column(String(50), nullable=True)  # 标记删除操作人
     created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), index=True)
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
@@ -398,6 +400,8 @@ class DailyFailureRecord(Base):
     status_updated_at = Column(TIMESTAMP)
     # GitHub 链接快照
     github_job_url = Column(String(500))
+    deleted_at = Column(TIMESTAMP, nullable=True, index=True)  # 软删除时间（非空表示已标记删除）
+    deleted_by = Column(String(50), nullable=True)  # 标记删除操作人
     created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 

@@ -81,6 +81,15 @@ export interface WorkflowStatusRun {
   created_at: string | null
   html_url: string | null
   cases: WorkflowCaseStats | null
+  deleted_at?: string | null
+  deleted_by?: string | null
+}
+
+export interface WorkflowStatusDeletedPageResponse {
+  items: WorkflowStatusRun[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface WorkflowStatusSummary {
@@ -508,7 +517,7 @@ export const refreshActiveWorkflowRuns = async (limit = 20): Promise<ActiveRunsR
 }
 
 /**
- * 批量删除 Workflow Status 运行记录（级联清理关联 Jobs 与失败追踪）
+ * 批量标记删除 Workflow Status 运行记录（软删除，并级联标记关联失败追踪）
  */
 export const deleteWorkflowStatusRuns = async (runIds: number[]): Promise<{
   deleted_runs: number
@@ -524,7 +533,41 @@ export const deleteWorkflowStatusRuns = async (runIds: number[]): Promise<{
 }
 
 /**
- * 批量删除每日失败追踪记录（需管理员权限）
+ * 分页查询已标记删除的 Workflow Status 运行记录（回收站）
+ */
+export const getDeletedWorkflowStatusRuns = async (params?: {
+  keyword?: string
+  page?: number
+  page_size?: number
+}): Promise<WorkflowStatusDeletedPageResponse> => {
+  const response = await api.get<WorkflowStatusDeletedPageResponse>('/ci/workflow-status/deleted', {
+    params,
+  })
+  return response.data
+}
+
+/**
+ * 恢复已标记删除的 Workflow Status 运行记录
+ */
+export const restoreWorkflowStatusRuns = async (
+  runIds: number[],
+  restoreFailures = true,
+): Promise<{
+  restored_runs: number
+  restored_failures: number
+}> => {
+  const response = await api.post<{
+    restored_runs: number
+    restored_failures: number
+  }>('/ci/workflow-status/restore', {
+    run_ids: runIds,
+    restore_failures: restoreFailures,
+  })
+  return response.data
+}
+
+/**
+ * 批量标记删除每日失败追踪记录（软删除，需管理员权限）
  */
 export const deleteDailyFailures = async (ids: number[]): Promise<{
   deleted: number
@@ -534,6 +577,36 @@ export const deleteDailyFailures = async (ids: number[]): Promise<{
     deleted: number
     message: string
   }>('/ci/daily-failures/delete', { ids })
+  return response.data
+}
+
+/**
+ * 分页查询已标记删除的每日失败追踪记录（回收站）
+ */
+export const getDeletedDailyFailures = async (params?: {
+  keyword?: string
+  page?: number
+  page_size?: number
+}): Promise<DailyFailureDeletedPageResponse> => {
+  const response = await api.get<DailyFailureDeletedPageResponse>('/ci/daily-failures/deleted', {
+    params,
+  })
+  return response.data
+}
+
+/**
+ * 恢复已标记删除的每日失败追踪记录
+ */
+export const restoreDailyFailures = async (ids: number[]): Promise<{
+  restored: number
+  skipped_deleted_run: number
+  message: string
+}> => {
+  const response = await api.post<{
+    restored: number
+    skipped_deleted_run: number
+    message: string
+  }>('/ci/daily-failures/restore', { ids })
   return response.data
 }
 
@@ -709,6 +782,16 @@ export interface DailyFailureJob {
   consecutive_failure_days?: number | null
   introduced_pr?: string | null
   fixed_pr?: string | null
+  deleted_at?: string | null
+  deleted_by?: string | null
+  run_deleted?: boolean
+}
+
+export interface DailyFailureDeletedPageResponse {
+  items: DailyFailureJob[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface DailyFailureStats {

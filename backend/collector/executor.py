@@ -394,6 +394,8 @@ class CollectorRunner:
             .outerjoin(JobFailureAnalysis, JobFailureAnalysis.job_id == DailyFailureRecord.job_id)
             .where(
                 CIJob.conclusion.in_(AUTO_FAILURE_ANALYSIS_CONCLUSIONS),
+                CIResult.deleted_at.is_(None),
+                DailyFailureRecord.deleted_at.is_(None),
                 DailyFailureRecord.job_id.isnot(None),
                 or_(
                     DailyFailureRecord.notes.is_(None),
@@ -515,6 +517,8 @@ class CollectorRunner:
                 eligibility_filters = [
                     CIJob.job_id == job_id,
                     CIJob.conclusion.in_(AUTO_FAILURE_ANALYSIS_CONCLUSIONS),
+                    CIResult.deleted_at.is_(None),
+                    DailyFailureRecord.deleted_at.is_(None),
                     or_(
                         DailyFailureRecord.notes.is_(None),
                         ~DailyFailureRecord.notes.contains(RERUN_SUCCESS_NOTE),

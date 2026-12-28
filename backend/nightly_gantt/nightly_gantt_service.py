@@ -209,6 +209,7 @@ class NightlyGanttService:
                 stmt = select(CIResult).where(
                     CIResult.workflow_name == workflow_display,
                     CIResult.run_number == run_number,
+                    CIResult.deleted_at.is_(None),
                 )
                 result = await self.db.execute(stmt)
                 ci_result = result.scalar_one_or_none()

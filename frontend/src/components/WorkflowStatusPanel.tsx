@@ -9,6 +9,7 @@ import {
   HistoryOutlined,
   RedoOutlined,
   ReloadOutlined,
+  RestOutlined,
   SettingOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons'
@@ -50,6 +51,7 @@ import { formatTimezone } from '../utils/timezone'
 import type { CIDatePreset } from './CIDateRefreshBar'
 import WorkflowBranchArchivesDrawer from './WorkflowBranchArchivesDrawer'
 import WorkflowBranchCardsView from './WorkflowBranchCardsView'
+import WorkflowDeletedDrawer from './WorkflowDeletedDrawer'
 import { RefreshButton, RefreshLayout } from '../pages/daily-pipeline/shared/DailyTableRefreshLayout'
 
 const { Text } = Typography
@@ -224,6 +226,7 @@ export default function WorkflowStatusPanel() {
   const [syncing, setSyncing] = useState(false)
   const [syncTaskId, setSyncTaskId] = useState<number | null>(null)
   const [archivesOpen, setArchivesOpen] = useState(false)
+  const [deletedDrawerOpen, setDeletedDrawerOpen] = useState(false)
   const syncStartedAtRef = useRef<number>(0)
   const [modal, modalHolder] = Modal.useModal()
   const can = usePermissions()
@@ -466,7 +469,8 @@ export default function WorkflowStatusPanel() {
       const res = await deleteMutation.mutateAsync(runIds)
       const deletedSet = new Set(runIds)
       setSelectedRunIds((prev) => prev.filter((id) => !deletedSet.has(id)))
-      message.success(`已删除 ${res.deleted_runs} 条记录`)
+      const failureSuffix = res.deleted_failures > 0 ? `（含 ${res.deleted_failures} 条关联失败追踪）` : ''
+      message.success(`已标记删除 ${res.deleted_runs} 条记录${failureSuffix}，已从列表及综合报告统计中排除`)
     } catch (error) {
       const detail = (error as { response?: { data?: { detail?: string } } }).response?.data?.detail
       message.error(detail || '删除失败')
@@ -476,9 +480,9 @@ export default function WorkflowStatusPanel() {
   const confirmBatchDelete = () => {
     if (!canDelete || selectedRunIds.length === 0) return
     modal.confirm({
-      title: `确定删除选中的 ${selectedRunIds.length} 条 Workflow 记录？`,
-      content: '关联的 Job 与失败追踪记录将同步清理。',
-      okText: '删除',
+      title: `确定标记删除选中的 ${selectedRunIds.length} 条 Workflow 记录？`,
+      content: '标记删除后将从 Workflow 状态、每日失败追踪及综合报告统计中排除（数据库保留原始记录，重新同步不会恢复），可在「已删除」中随时恢复。',
+      okText: '标记删除',
       cancelText: '取消',
       okButtonProps: { danger: true },
       onOk: () => handleDeleteRuns(selectedRunIds),
@@ -707,8 +711,9 @@ export default function WorkflowStatusPanel() {
             )}
             {canDelete ? (
               <Popconfirm
-                title={`确定删除 Run #${run.run_id}？`}
-                okText="删除"
+                title={`确定标记删除 Run #${run.run_id}？`}
+                description="将从列表、失败追踪及综合报告统计中排除，可在「已删除」中恢复。"
+                okText="标记删除"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
                 onConfirm={() => void handleDeleteRuns([run.run_id])}
@@ -846,6 +851,15 @@ export default function WorkflowStatusPanel() {
             {can('ci.config.read') && can('ci.workflow.watch_view') && <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('/ci/config?tab=rules')}>
               关注配置
             </Button>}
+            {canDelete && (
+              <Button
+                size="small"
+                icon={<RestOutlined />}
+                onClick={() => setDeletedDrawerOpen(true)}
+              >
+                已删除
+              </Button>
+            )}
             {viewMode === 'branch' && (
               <>
                 <Button
@@ -1057,6 +1071,13 @@ export default function WorkflowStatusPanel() {
         open={archivesOpen}
         onClose={() => setArchivesOpen(false)}
       />
+
+      {canDelete && (
+        <WorkflowDeletedDrawer
+          open={deletedDrawerOpen}
+          onClose={() => setDeletedDrawerOpen(false)}
+        />
+      )}
     </div>
   )
 }

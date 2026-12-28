@@ -447,14 +447,17 @@ async def sync_run_failure_records(
     materialized_job_ids: set[int] | None = None,
 ) -> dict[str, int]:
     """Option B realtime failure sync: insert/update failed jobs immediately; keep rows and mark '重跑成功' in notes when rerun succeeds."""
-    if not track_failures:
+    if not track_failures or getattr(run, "deleted_at", None) is not None:
         return {"inserted": 0, "updated": 0, "deleted": 0}
 
     # If the entire run succeeded (e.g. after re-run), keep tracked failure rows and fill '重跑成功' in progress (notes).
     if is_run_succeeded(run.status, run.conclusion):
         existing_rows = (
             await db.execute(
-                select(DailyFailureRecord).where(DailyFailureRecord.run_id == run.run_id)
+                select(DailyFailureRecord).where(
+                    DailyFailureRecord.run_id == run.run_id,
+                    DailyFailureRecord.deleted_at.is_(None),
+                )
             )
         ).scalars().all()
         updated = 0
@@ -482,6 +485,7 @@ async def sync_run_failure_records(
                 select(DailyFailureRecord).where(
                     DailyFailureRecord.run_id == run.run_id,
                     DailyFailureRecord.job_name.in_(list(succeeded_names)),
+                    DailyFailureRecord.deleted_at.is_(None),
                 )
             )
         ).scalars().all()
@@ -589,6 +593,9 @@ async def sync_run_failure_records(
             ).scalar_one_or_none()
 
         if existing is not None:
+            # Never resurrect or mutate a soft-deleted failure record during sync.
+            if getattr(existing, "deleted_at", None) is not None:
+                continue
             target_report_date = (
                 report_date
                 if (not is_rerun_attempt and existing.report_date != report_date)
@@ -685,7 +692,11 @@ async def sync_run_failure_records(
     run_report_date = None if is_rerun_attempt else _to_beijing_date(batch_ts)
     if run_report_date is not None:
         for row in existing_rows:
-            if row.run_id != run.run_id or row.job_name in succeeded_names:
+            if (
+                getattr(row, "deleted_at", None) is not None
+                or row.run_id != run.run_id
+                or row.job_name in succeeded_names
+            ):
                 continue
             if row.report_date == run_report_date:
                 continue
@@ -970,6 +981,8 @@ async def refresh_single_run_from_github(
     run = (await db.execute(select(CIResult).where(CIResult.run_id == run_id))).scalar_one_or_none()
     if run is None:
         raise LookupError(f"Run {run_id} 不存在")
+    if getattr(run, "deleted_at", None) is not None:
+        raise LookupError(f"Run {run_id} 已标记删除，请先在已删除记录中恢复后再刷新")
 
     if is_run_succeeded(run.status, run.conclusion):
         existing_jobs = list(
@@ -1101,7 +1114,10 @@ async def refresh_active_runs_from_github(
         recent_cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=24)
         in_progress_stmt = (
             select(CIResult)
-            .where(or_(CIResult.status.is_(None), CIResult.status != "completed"))
+            .where(
+                CIResult.deleted_at.is_(None),
+                or_(CIResult.status.is_(None), CIResult.status != "completed"),
+            )
             .order_by(CIResult.started_at.desc(), CIResult.id.desc())
             .limit(limit)
         )
@@ -1113,6 +1129,7 @@ async def refresh_active_runs_from_github(
             recent_non_success_stmt = (
                 select(CIResult)
                 .where(
+                    CIResult.deleted_at.is_(None),
                     CIResult.status == "completed",
                     or_(CIResult.conclusion.is_(None), CIResult.conclusion != "success"),
                     or_(CIResult.completed_at >= recent_cutoff, CIResult.started_at >= recent_cutoff),

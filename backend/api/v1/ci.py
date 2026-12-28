@@ -20,7 +20,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
-from sqlalchemy import String, case, cast, delete, false, func, or_, select, text, tuple_
+from sqlalchemy import String, case, cast, delete, false, func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import CurrentAdminUser, CurrentSuperAdminUser, CurrentUser, DbSession
@@ -33,10 +33,12 @@ from contracts.schemas import (
     CISyncResponse,
     CITrend,
     DailyFailureBatchUpdateRequest,
+    DailyFailureDeletedPageResponse,
     DailyFailureFilterOptions,
     DailyFailureJob,
     DailyFailureListResponse,
     DailyFailurePageResponse,
+    DailyFailureRestoreRequest,
     DailyFailureStats,
     DailyFailureUpdateRequest,
     FailureAnalysisKnowledgeGraphResponse,
@@ -63,8 +65,10 @@ from contracts.schemas import (
     WorkflowLatestResult,
     WorkflowLatestRun,
     WorkflowStatusBranchCardsResponse,
+    WorkflowStatusDeletedPageResponse,
     WorkflowStatusDeleteRequest,
     WorkflowStatusPageResponse,
+    WorkflowStatusRestoreRequest,
     WorkflowStatusRun,
     WorkflowStatusSummary,
 )
@@ -1056,7 +1060,7 @@ async def list_workflows(
     db: DbSession
 ):
     """获取 workflow 列表"""
-    stmt = select(CIResult.workflow_name).distinct()
+    stmt = select(CIResult.workflow_name).where(CIResult.deleted_at.is_(None)).distinct()
     result = await db.execute(stmt)
     workflows = result.all()
     return [w[0] for w in workflows]
@@ -1073,7 +1077,10 @@ async def get_workflows_latest_results(
     # 按运行时间而非完成时间排序，避免上一轮已完成的运行盖过正在执行的运行。
     latest_id = (
         select(CIResult.id)
-        .where(CIResult.workflow_name == WorkflowConfig.workflow_name)
+        .where(
+            CIResult.workflow_name == WorkflowConfig.workflow_name,
+            CIResult.deleted_at.is_(None),
+        )
         .order_by(func.coalesce(CIResult.started_at, CIResult.created_at).desc(), CIResult.run_id.desc())
         .limit(1)
         .correlate(WorkflowConfig)
@@ -1140,7 +1147,10 @@ async def list_runs(
     # 看板展示启用的 Workflow 的全部已采集运行；统计时间窗口只用于
     # 过滤 push/pull_request 等非 Nightly 运行（在采集阶段完成），
     # 不再在查询阶段隐藏 schedule / workflow_dispatch 运行。
-    stmt = select(CIResult).where(CIResult.workflow_name.in_(enabled_workflows))
+    stmt = select(CIResult).where(
+        CIResult.workflow_name.in_(enabled_workflows),
+        CIResult.deleted_at.is_(None),
+    )
 
     if workflow_name:
         stmt = stmt.where(CIResult.workflow_name == workflow_name)
@@ -1404,6 +1414,8 @@ def _build_workflow_status_run(
         created_at=_workflow_run_created_at(run),
         html_url=_github_run_url(run.run_id),
         cases=cases,
+        deleted_at=getattr(run, "deleted_at", None),
+        deleted_by=getattr(run, "deleted_by", None),
     )
 
 
@@ -1526,7 +1538,7 @@ async def list_workflow_status_runs(
     need_input_rules = rules_need_inputs(active_rules) if (apply_watch_filter or tracked_only) else False
 
     belonging_time = func.coalesce(CIResult.started_at, CIResult.created_at)
-    base_conditions = []
+    base_conditions: list[Any] = [CIResult.deleted_at.is_(None)]
     if start_time:
         base_conditions.append(belonging_time >= start_time)
     if end_time:
@@ -1917,7 +1929,7 @@ async def list_workflow_status_branch_cards(
         )
 
     belonging_time = func.coalesce(CIResult.started_at, CIResult.created_at)
-    base_conditions = []
+    base_conditions: list[Any] = [CIResult.deleted_at.is_(None)]
     if start_time:
         base_conditions.append(belonging_time >= start_time)
     if end_time:
@@ -2601,26 +2613,147 @@ async def refresh_active_workflow_runs(
 async def delete_workflow_status_runs(
     payload: WorkflowStatusDeleteRequest,
     db: DbSession,
-    _: CurrentAdminUser,
+    current_user: CurrentAdminUser,
 ):
-    """批量删除指定的 Workflow Run 及关联的 Job、Inputs 缓存和失败追踪记录（需管理员）。"""
-    from infrastructure.persistence.models import CINpuJobFact, CIRunInputsCache
-
+    """批量标记删除指定的 Workflow Run（软删除），同步标记其关联失败追踪记录，从列表/失败追踪/综合报告中排除（需管理员）。"""
     unique_ids = sorted({int(rid) for rid in payload.run_ids if rid})
     if not unique_ids:
         return {"deleted_runs": 0, "deleted_jobs": 0, "deleted_failures": 0}
 
-    fr = await db.execute(delete(DailyFailureRecord).where(DailyFailureRecord.run_id.in_(unique_ids)))
-    await db.execute(delete(JobFailureAnalysis).where(JobFailureAnalysis.run_id.in_(unique_ids)))
-    await db.execute(delete(CINpuJobFact).where(CINpuJobFact.run_id.in_(unique_ids)))
-    await db.execute(delete(CIRunInputsCache).where(CIRunInputsCache.run_id.in_(unique_ids)))
-    jr = await db.execute(delete(CIJob).where(CIJob.run_id.in_(unique_ids)))
-    rr = await db.execute(delete(CIResult).where(CIResult.run_id.in_(unique_ids)))
+    now = datetime.now(UTC).replace(tzinfo=None)
+    actor = getattr(current_user, "username", None)
+    rr = await db.execute(
+        update(CIResult)
+        .where(CIResult.run_id.in_(unique_ids), CIResult.deleted_at.is_(None))
+        .values(deleted_at=now, deleted_by=actor)
+        .execution_options(synchronize_session="fetch")
+    )
+    fr = await db.execute(
+        update(DailyFailureRecord)
+        .where(DailyFailureRecord.run_id.in_(unique_ids), DailyFailureRecord.deleted_at.is_(None))
+        .values(deleted_at=now, deleted_by=actor)
+        .execution_options(synchronize_session="fetch")
+    )
     await db.commit()
     return {
-        "deleted_runs": int(rr.rowcount or 0),
-        "deleted_jobs": int(jr.rowcount or 0),
-        "deleted_failures": int(fr.rowcount or 0),
+        "deleted_runs": int(getattr(rr, "rowcount", 0) or 0),
+        "deleted_jobs": 0,
+        "deleted_failures": int(getattr(fr, "rowcount", 0) or 0),
+    }
+
+
+@router.get("/workflow-status/deleted", response_model=WorkflowStatusDeletedPageResponse)
+async def list_deleted_workflow_status_runs(
+    db: DbSession,
+    _: CurrentAdminUser,
+    keyword: str | None = Query(None, description="按 Run ID / Workflow / 分支筛选"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+):
+    """查询已标记删除的 Workflow Run 分页列表（回收站，仅管理员可见）。"""
+    conditions: list[Any] = [CIResult.deleted_at.isnot(None)]
+    kw = (keyword or "").strip().lower()
+    if kw:
+        conditions.append(
+            or_(
+                cast(CIResult.run_id, String).contains(kw, autoescape=True),
+                func.lower(func.coalesce(CIResult.workflow_name, "")).contains(kw, autoescape=True),
+                func.lower(func.coalesce(CIResult.branch, "")).contains(kw, autoescape=True),
+                func.lower(func.coalesce(CIResult.deleted_by, "")).contains(kw, autoescape=True),
+            )
+        )
+
+    total = int(
+        (await db.execute(select(func.count(CIResult.id)).where(*conditions))).scalar_one() or 0
+    )
+    offset = (page - 1) * page_size
+    rows = list(
+        (
+            await db.execute(
+                select(CIResult)
+                .where(*conditions)
+                .order_by(CIResult.deleted_at.desc(), CIResult.id.desc())
+                .offset(offset)
+                .limit(page_size)
+            )
+        ).scalars().all()
+    )
+    items = [
+        _build_workflow_status_run(
+            run,
+            display_name=_workflow_run_display_name(run),
+            cases=None,
+        )
+        for run in rows
+    ]
+    return WorkflowStatusDeletedPageResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post("/workflow-status/restore")
+async def restore_workflow_status_runs(
+    payload: WorkflowStatusRestoreRequest,
+    db: DbSession,
+    _: CurrentAdminUser,
+):
+    """恢复已标记删除的 Workflow Run，默认同步恢复随该 Run 一同级联删除的失败追踪记录。"""
+    unique_ids = sorted({int(rid) for rid in payload.run_ids if rid})
+    if not unique_ids:
+        return {"restored_runs": 0, "restored_failures": 0}
+
+    deleted_runs = list(
+        (
+            await db.execute(
+                select(CIResult).where(
+                    CIResult.run_id.in_(unique_ids),
+                    CIResult.deleted_at.isnot(None),
+                )
+            )
+        ).scalars().all()
+    )
+    if not deleted_runs:
+        return {"restored_runs": 0, "restored_failures": 0}
+
+    deleted_at_by_run: dict[int, datetime | None] = {}
+    for run in deleted_runs:
+        deleted_at_by_run[int(run.run_id)] = run.deleted_at
+        run.deleted_at = None
+        run.deleted_by = None
+
+    restored_failures = 0
+    if payload.restore_failures:
+        candidate_failures = list(
+            (
+                await db.execute(
+                    select(DailyFailureRecord).where(
+                        DailyFailureRecord.run_id.in_(list(deleted_at_by_run.keys())),
+                        DailyFailureRecord.deleted_at.isnot(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        for rec in candidate_failures:
+            run_del = deleted_at_by_run.get(int(rec.run_id))
+            rec_del = rec.deleted_at
+            # 仅自动恢复随该 Workflow 级联删除的失败记录（同次操作时间戳相差 <= 2s）；
+            # 若此前已单独标记删除某条失败记录，则仍保留在每日失败追踪回收站中。
+            if run_del is None or rec_del is None:
+                continue
+            r_naive = run_del.replace(tzinfo=None) if run_del.tzinfo else run_del
+            f_naive = rec_del.replace(tzinfo=None) if rec_del.tzinfo else rec_del
+            if abs((f_naive - r_naive).total_seconds()) <= 2:
+                rec.deleted_at = None
+                rec.deleted_by = None
+                restored_failures += 1
+
+    await db.commit()
+    return {
+        "restored_runs": len(deleted_runs),
+        "restored_failures": restored_failures,
     }
 
 
@@ -2780,7 +2913,10 @@ async def get_ci_stats(
 
     # All aggregates use the same conditions.  Keeping them in one list avoids
     # silently dropping one filter when workflow_name and hardware are combined.
-    base_conditions = [CIResult.workflow_name.in_(enabled_workflows)]
+    base_conditions = [
+        CIResult.workflow_name.in_(enabled_workflows),
+        CIResult.deleted_at.is_(None),
+    ]
     if workflow_name:
         base_conditions.append(CIResult.workflow_name == workflow_name)
     if hardware:
@@ -2900,6 +3036,7 @@ async def get_ci_trends(
         run_belonging_time >= start_date,
         run_belonging_time <= end_date,
         CIResult.workflow_name.in_(enabled_workflows),
+        CIResult.deleted_at.is_(None),
     )
 
     if workflow_name:
@@ -4449,7 +4586,10 @@ async def batch_analyze_daily_failures(
         )
 
     result = await db.execute(
-        select(DailyFailureRecord).where(DailyFailureRecord.id.in_(unique_ids))
+        select(DailyFailureRecord).where(
+            DailyFailureRecord.id.in_(unique_ids),
+            DailyFailureRecord.deleted_at.is_(None),
+        )
     )
     records = result.scalars().all()
     if len(records) != len(unique_ids):
@@ -4968,7 +5108,11 @@ def _daily_failure_query(
     notes_search: str | None,
 ):
     """Build the shared filtered query used by the page and CSV export."""
-    stmt = select(DailyFailureRecord)
+    deleted_runs_subq = select(CIResult.run_id).where(CIResult.deleted_at.isnot(None))
+    stmt = select(DailyFailureRecord).where(
+        DailyFailureRecord.deleted_at.is_(None),
+        ~DailyFailureRecord.run_id.in_(deleted_runs_subq),
+    )
     if start_date:
         try:
             parsed_start_date = datetime.strptime(start_date, "%Y-%m-%d").date()
@@ -5223,6 +5367,8 @@ def _serialize_daily_failure_job(
     live_fos: dict[int, str | None],
     live_pls: dict[int, str | None] | None = None,
     run_created_at_map: dict[int, datetime | None] | None = None,
+    *,
+    run_deleted: bool = False,
 ) -> DailyFailureJob:
     raw_source_branch = getattr(rec, "source_branch", None)
     resolved_branch = _resolve_daily_failure_branch(rec) or raw_source_branch or "main"
@@ -5264,6 +5410,9 @@ def _serialize_daily_failure_job(
         updated_by=rec.updated_by,
         status_updated_at=rec.status_updated_at,
         github_job_url=rec.github_job_url,
+        deleted_at=getattr(rec, "deleted_at", None),
+        deleted_by=getattr(rec, "deleted_by", None),
+        run_deleted=run_deleted,
     )
 
 
@@ -5306,7 +5455,11 @@ async def list_daily_failures_paginated(
     from services.ci_run_sync import _extract_case_name_from_job
     from tooling.model_fo_mapping import load_model_fo_mappings, lookup_case_model_fo
 
-    date_conditions: list[Any] = []
+    deleted_runs_subq = select(CIResult.run_id).where(CIResult.deleted_at.isnot(None))
+    date_conditions: list[Any] = [
+        DailyFailureRecord.deleted_at.is_(None),
+        ~DailyFailureRecord.run_id.in_(deleted_runs_subq),
+    ]
     if start_date:
         try:
             parsed_start_date = datetime.strptime(start_date, "%Y-%m-%d").date()
@@ -5721,7 +5874,14 @@ async def update_failure_status(
     db: DbSession,
 ):
     """单条更新处理信息。非本人负责的记录需额外授权，转派权限独立校验。"""
-    stmt = select(DailyFailureRecord).where(DailyFailureRecord.id == record_id).with_for_update()
+    stmt = (
+        select(DailyFailureRecord)
+        .where(
+            DailyFailureRecord.id == record_id,
+            DailyFailureRecord.deleted_at.is_(None),
+        )
+        .with_for_update()
+    )
     result = await db.execute(stmt)
     rec = result.scalar_one_or_none()
 
@@ -5787,7 +5947,14 @@ async def batch_update_failure_status(
 
     if "owner" in update_fields:
         _require_failure_assignment(request, current_user)
-    stmt = select(DailyFailureRecord).where(DailyFailureRecord.id.in_(ids)).with_for_update()
+    stmt = (
+        select(DailyFailureRecord)
+        .where(
+            DailyFailureRecord.id.in_(ids),
+            DailyFailureRecord.deleted_at.is_(None),
+        )
+        .with_for_update()
+    )
     result = await db.execute(stmt)
     records = result.scalars().all()
 
@@ -5831,18 +5998,160 @@ class DailyFailureDeleteRequest(BaseModel):
 async def delete_daily_failure_records(
     payload: DailyFailureDeleteRequest,
     db: DbSession,
-    _: CurrentAdminUser,
+    current_user: CurrentAdminUser,
 ):
-    """批量删除指定的每日失败追踪记录（需管理员）。"""
+    """批量标记删除指定的每日失败追踪记录（软删除，不参与列表与综合报告统计，需管理员）。"""
     unique_ids = sorted({int(rid) for rid in payload.ids if rid and int(rid) > 0})
     if not unique_ids:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    actor = getattr(current_user, "username", None)
     res = await db.execute(
-        delete(DailyFailureRecord).where(DailyFailureRecord.id.in_(unique_ids))
+        update(DailyFailureRecord)
+        .where(
+            DailyFailureRecord.id.in_(unique_ids),
+            DailyFailureRecord.deleted_at.is_(None),
+        )
+        .values(deleted_at=now, deleted_by=actor)
+        .execution_options(synchronize_session="fetch")
     )
     await db.commit()
     deleted = int(getattr(res, "rowcount", 0) or 0)
-    return {"deleted": deleted, "message": f"已删除 {deleted} 条记录"}
+    return {"deleted": deleted, "message": f"已标记删除 {deleted} 条记录"}
+
+
+@router.get("/daily-failures/deleted", response_model=DailyFailureDeletedPageResponse)
+async def list_deleted_daily_failure_records(
+    db: DbSession,
+    _: CurrentAdminUser,
+    keyword: str | None = Query(None, description="按用例名称 / Run ID / 分支 / 删除人筛选"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+):
+    """查询已标记删除的每日失败追踪记录（回收站，仅管理员可见）。"""
+    conditions: list[Any] = [DailyFailureRecord.deleted_at.isnot(None)]
+    kw = (keyword or "").strip().lower()
+    if kw:
+        conditions.append(
+            or_(
+                cast(DailyFailureRecord.run_id, String).contains(kw, autoescape=True),
+                func.lower(func.coalesce(DailyFailureRecord.job_name, "")).contains(kw, autoescape=True),
+                func.lower(func.coalesce(DailyFailureRecord.display_name, "")).contains(kw, autoescape=True),
+                func.lower(func.coalesce(DailyFailureRecord.source_branch, "")).contains(kw, autoescape=True),
+                func.lower(func.coalesce(DailyFailureRecord.workflow_name, "")).contains(kw, autoescape=True),
+                func.lower(func.coalesce(DailyFailureRecord.deleted_by, "")).contains(kw, autoescape=True),
+            )
+        )
+
+    total = int(
+        (
+            await db.execute(select(func.count(DailyFailureRecord.id)).where(*conditions))
+        ).scalar_one()
+        or 0
+    )
+    offset = (page - 1) * page_size
+    rows = list(
+        (
+            await db.execute(
+                select(DailyFailureRecord)
+                .where(*conditions)
+                .order_by(DailyFailureRecord.deleted_at.desc(), DailyFailureRecord.id.desc())
+                .offset(offset)
+                .limit(page_size)
+            )
+        ).scalars().all()
+    )
+    live_fos, live_pls = await _resolve_live_daily_failure_metadata(db, rows)
+    run_created_at_map = await _resolve_run_created_at_map(db, rows)
+    page_run_ids = sorted({int(r.run_id) for r in rows if r.run_id})
+    deleted_parent_run_ids: set[int] = set()
+    if page_run_ids:
+        del_parent_rows = (
+            await db.execute(
+                select(CIResult.run_id).where(
+                    CIResult.run_id.in_(page_run_ids),
+                    CIResult.deleted_at.isnot(None),
+                )
+            )
+        ).scalars().all()
+        deleted_parent_run_ids = {int(rid) for rid in del_parent_rows if rid is not None}
+
+    return DailyFailureDeletedPageResponse(
+        items=[
+            _serialize_daily_failure_job(
+                rec,
+                live_fos,
+                live_pls,
+                run_created_at_map,
+                run_deleted=int(rec.run_id) in deleted_parent_run_ids,
+            )
+            for rec in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post("/daily-failures/restore")
+async def restore_daily_failure_records(
+    payload: DailyFailureRestoreRequest,
+    db: DbSession,
+    _: CurrentAdminUser,
+):
+    """恢复已标记删除的每日失败追踪记录（所属 Workflow Run 仍处于已删除状态的记录会跳过并提示）。"""
+    unique_ids = sorted({int(rid) for rid in payload.ids if rid and int(rid) > 0})
+    if not unique_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
+
+    records = list(
+        (
+            await db.execute(
+                select(DailyFailureRecord).where(
+                    DailyFailureRecord.id.in_(unique_ids),
+                    DailyFailureRecord.deleted_at.isnot(None),
+                )
+            )
+        ).scalars().all()
+    )
+    if not records:
+        return {"restored": 0, "skipped_deleted_run": 0, "message": "没有可恢复的已删除记录"}
+
+    run_ids = sorted({int(r.run_id) for r in records if r.run_id})
+    deleted_parent_run_ids: set[int] = set()
+    if run_ids:
+        del_parent_rows = (
+            await db.execute(
+                select(CIResult.run_id).where(
+                    CIResult.run_id.in_(run_ids),
+                    CIResult.deleted_at.isnot(None),
+                )
+            )
+        ).scalars().all()
+        deleted_parent_run_ids = {int(rid) for rid in del_parent_rows if rid is not None}
+
+    restored = 0
+    skipped_deleted_run = 0
+    for rec in records:
+        if int(rec.run_id) in deleted_parent_run_ids:
+            skipped_deleted_run += 1
+            continue
+        rec.deleted_at = None
+        rec.deleted_by = None
+        restored += 1
+
+    await db.commit()
+    if skipped_deleted_run > 0 and restored > 0:
+        msg = f"已恢复 {restored} 条记录（另有 {skipped_deleted_run} 条所属 Workflow 已删除，请先在 Workflow 状态回收站恢复对应 Run）"
+    elif skipped_deleted_run > 0:
+        msg = f"所选 {skipped_deleted_run} 条记录的所属 Workflow 仍处于已删除状态，请先在 Workflow 状态回收站恢复对应 Run"
+    else:
+        msg = f"已恢复 {restored} 条记录"
+    return {
+        "restored": restored,
+        "skipped_deleted_run": skipped_deleted_run,
+        "message": msg,
+    }
 
 
 # ============ Nightly Gantt ============
@@ -6132,7 +6441,10 @@ async def export_nightly_test_case_runs(
         jobs_stmt = (
             select(CIJob, CIResult)
             .join(CIResult, CIResult.run_id == CIJob.run_id)
-            .where(CIJob.workflow_name.in_(workflows))
+            .where(
+                CIJob.workflow_name.in_(workflows),
+                CIResult.deleted_at.is_(None),
+            )
             # Keep the capped export useful: the old ascending order only ever
             # reached the oldest Jobs and omitted current Nightly executions.
             .order_by(CIResult.started_at.desc(), CIJob.started_at.desc(), CIJob.id.desc())
