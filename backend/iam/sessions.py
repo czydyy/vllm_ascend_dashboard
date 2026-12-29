@@ -62,9 +62,19 @@ async def session_user(db, payload: dict) -> User:
 
 async def session_user_checked(db, payload: dict) -> User:
     """Validate active session, active user, and token blacklist in one SQL round-trip."""
-    if type(payload.get("user_id")) is not int or not payload.get("sid"):
-        raise HTTPException(401, "会话已失效，请重新登录")
     jti = payload.get("jti")
+    if type(payload.get("user_id")) is not int or not payload.get("sid"):
+        if jti:
+            revoked = (
+                await db.execute(select(TokenBlacklist.id).where(TokenBlacklist.token_jti == jti))
+            ).scalar_one_or_none()
+            if revoked is not None:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token 已被撤销",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        raise HTTPException(401, "会话已失效，请重新登录")
     revoked_expr = (
         select(TokenBlacklist.id).where(TokenBlacklist.token_jti == jti).exists()
         if jti
