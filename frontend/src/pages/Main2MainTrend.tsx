@@ -374,8 +374,8 @@ export default function Main2MainTrend({ kind, rows, focus, guides, onGuidesChan
               x1={g.x} y1={bottom} x2={right} y2={g.y} stroke={`var(--m2m-c${i})`}
               strokeWidth={1.6} strokeDasharray={g.dash} />)}
             <g strokeWidth={2.9}>
-              <line x1={left - dx} y1={bottom - dy} x2={right - dx} y2={top - dy} stroke="var(--m2m-blue)" />
-              <line x1={left + dx} y1={bottom + dy} x2={right + dx} y2={top + dy} stroke="var(--m2m-gold)" />
+              <line x1={left - dx} y1={bottom - dy} x2={right - dx} y2={top - dy} stroke="var(--m2m-gold)" />
+              <line x1={left + dx} y1={bottom + dy} x2={right + dx} y2={top + dy} stroke="var(--m2m-blue)" />
               <polyline fill="none" stroke="var(--m2m-red)" strokeLinecap="round" strokeLinejoin="round"
                 points={chart.points.map(p => `${p.down},${p.y}`).join(' ')} />
             </g>
@@ -408,9 +408,9 @@ export default function Main2MainTrend({ kind, rows, focus, guides, onGuidesChan
                     tapped.current = null
                   }}>
                   <g pointerEvents="none">
-                    <circle cx={x} cy={y} r={radius} fill={upstream ? 'var(--m2m-blue)' : 'var(--m2m-red)'}
+                    <circle cx={x} cy={y} r={radius} fill={upstream ? 'var(--m2m-gold)' : 'var(--m2m-red)'}
                       stroke="var(--m2m-paper)" strokeWidth={1.4} />
-                    {upstream && <path d={`M${x - r},${y}a${r},${r} 0 0 0 ${2 * r},0Z`} fill="var(--m2m-gold)" />}
+                    {upstream && <path d={`M${x - r},${y}a${r},${r} 0 0 0 ${2 * r},0Z`} fill="var(--m2m-blue)" />}
                   </g>
                   <polygon points={zone} fill="transparent" />
                 </a>
