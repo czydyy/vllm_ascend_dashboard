@@ -9,10 +9,11 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd'
-import { ReloadOutlined, RollbackOutlined } from '@ant-design/icons'
+import { InfoCircleOutlined, ReloadOutlined, RollbackOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import {
   useDeletedWorkflowStatusRuns,
@@ -149,18 +150,35 @@ export default function WorkflowDeletedDrawer({ open, onClose }: WorkflowDeleted
     },
   ]
 
+  const deletedHint =
+    '已标记删除的 Workflow 不会出现在列表、失败追踪及综合报告中，重新同步也不会自动恢复；点击「恢复」可重新纳入展示与统计。'
+
   return (
     <Drawer
-      title={`已删除 Workflow（${total}）`}
+      title={(
+        <Space size={4} align="center">
+          <span>{`已删除 Workflow（${total}）`}</span>
+          <Tooltip
+            title={deletedHint}
+            trigger={['hover', 'focus', 'click']}
+            placement="bottomLeft"
+          >
+            <button
+              type="button"
+              className="ws-toolbar-info-trigger"
+              aria-label="查看已删除 Workflow 说明"
+            >
+              <InfoCircleOutlined aria-hidden="true" />
+            </button>
+          </Tooltip>
+        </Space>
+      )}
       open={open}
       onClose={onClose}
       width="min(1040px, 92vw)"
       destroyOnHidden={false}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          已标记删除的 Workflow 不会出现在列表、失败追踪及综合报告中，重新同步也不会自动恢复；点击「恢复」可重新纳入展示与统计。
-        </Text>
         <div
           style={{
             display: 'flex',
