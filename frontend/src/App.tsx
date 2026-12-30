@@ -13,6 +13,7 @@ import { LoadingRing, LoadingState } from './components/LoadingFeedback'
 import { clearSession, credentialsRejected, serviceUnavailable } from './services/api'
 import { appBasePath } from './utils/basePath'
 import { prPipelineViews } from './utils/prPipelineViews'
+import { contributorViews } from './utils/contributorViews'
 
 // Route-level code splitting: keeps the initial JS payload lean while preserving every route.
 const Layout = lazy(() => import('./components/Layout'))
@@ -438,7 +439,9 @@ function App() {
                     <Route path="bugfix" element={<Main2MainBugfix />} />
                   </Route>
                   {/* Contributor Board */}
-                  <Route path="contributor-board" element={<ContributorBoard />} />
+                  {contributorViews.map(view => (
+                    <Route key={view.id} path={view.path} element={<ContributorBoard view={view} />} />
+                  ))}
                   <Route path="contributor-board/detail/:login" element={<ContributorDetailPage />} />
                   {/* 模型管理页面 */}
                   <Route path="models" element={<Models />} />
@@ -464,6 +467,7 @@ function App() {
                   {/* GitHub 动态详情页面 */}
                   <Route path="github-activity/:project" element={<GitHubActivityDetail />} />
                   <Route path="github-activity/:project/commits/:sha" element={<CommitAnalysisDetail />} />
+                  <Route path="pr-pipeline/contributors" element={<Navigate replace to="/pr-pipeline/metrics?tab=collaboration" />} />
                   {prPipelineViews.map(view => (
                     <Route key={view.id} path={view.path} element={<PRPipelineBoard view={view} />} />
                   ))}

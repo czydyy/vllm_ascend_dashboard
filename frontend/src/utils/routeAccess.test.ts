@@ -22,7 +22,8 @@ describe('workspace authorization', () => {
     expect(menu['/image-build']).toBe('image.build.read')
     const shared: Record<string, string[]> = {
       'image.monitor.read': ['/image-build-overview', '/image-build-monitor'],
-      'pr.read': ['/pr-pipeline', '/pr-pipeline/kanban', '/pr-pipeline/list', '/pr-pipeline/metrics', '/pr-pipeline/contributors'],
+      'pr.read': ['/pr-pipeline', '/pr-pipeline/kanban', '/pr-pipeline/list', '/pr-pipeline/metrics'],
+      'contributor.read': ['/contributor-board', '/contributor-board/ranking', '/contributor-board/reports', '/contributor-board/sync', '/contributor-board/settings'],
     }
     const primary = new Map<string, string>()
     for (const [path, code] of Object.entries(menu)) if (!primary.has(code)) primary.set(code, path)
@@ -46,7 +47,11 @@ describe('workspace authorization', () => {
       expect(canVisit('/pr-pipeline/' + suffix, summary)).toBe(false)
     }
     expect(canVisit('/pr-pipeline/unknown', permissionCheck(['pr.read']))).toBe(false)
+    expect(canVisit('/pr-pipeline/contributors', permissionCheck(['pr.read']))).toBe(true)
     expect(canVisit('/pr-pipeline/42/extra', () => true)).toBe(false)
+    for (const suffix of ['ranking', 'reports', 'sync', 'settings', 'detail/sample']) {
+      expect(canVisit('/contributor-board/' + suffix, permissionCheck(['contributor.summary', 'pr.read']))).toBe(false)
+    }
   })
 
   it('never substitutes role names, missing grants or path prefixes for explicit permissions', () => {

@@ -37,9 +37,13 @@ def test_every_registered_api_has_an_explicit_policy():
     assert menus.pop("/main2main/bugfix") == "session.authenticated"
     assert {path for path, permission in menus.items() if permission == "pr.read"} == {
         "/pr-pipeline", "/pr-pipeline/kanban", "/pr-pipeline/list",
-        "/pr-pipeline/metrics", "/pr-pipeline/contributors",
+        "/pr-pipeline/metrics",
     }
-    assert len(menus) == 48
+    assert {path for path, permission in menus.items() if permission == "contributor.read"} == {
+        "/contributor-board", "/contributor-board/ranking", "/contributor-board/reports",
+        "/contributor-board/sync", "/contributor-board/settings",
+    }
+    assert len(menus) == 51
     assert len(set(menus.values())) == 43
     assert all(code.endswith(".read") and code in builtin_permissions("super_admin") for code in menus.values())
     paths = create_app().openapi()["paths"]
@@ -47,7 +51,11 @@ def test_every_registered_api_has_an_explicit_policy():
     actual = {f"{m.upper()} {path}" for path, spec in paths.items() for m in spec if m in methods}
     assert actual == set(ROUTE_PERMISSIONS)
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/branches"] == "pr.read"
-    for view in ("overview", "kanban", "list", "metrics", "contributors", "trends"):
+    assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/activity"] == "pr.read"
+    assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/work-queue"] == "pr.read"
+    work_params = paths["/api/v1/pr-pipeline/work-queue"]["get"]["parameters"]
+    assert {p["name"] for p in work_params if p["in"] == "query"} == {"base_branch", "reason", "page", "page_size"}
+    for view in ("overview", "activity", "kanban", "list", "metrics", "contributors", "trends"):
         query = paths[f"/api/v1/pr-pipeline/{view}"]["get"]["parameters"]
         assert {"base_branch", "start_date", "end_date", "all_time"} <= {param["name"] for param in query}
     assert not builtin_permissions("invalid")
@@ -57,6 +65,42 @@ def test_every_registered_api_has_an_explicit_policy():
     assert "iam.role.assign" not in builtin_permissions("admin")
     assert "iam.user.reset" not in builtin_permissions("admin")
     assert "ci.failure.analyze" not in builtin_permissions("admin")
+
+
+def test_pr_activity_and_queue_require_full_pr_access(monkeypatch):
+    from api.v1 import pr_pipeline
+
+    app = create_app()
+    actor = SimpleNamespace(id=7, role="user", username="viewer", is_active=True)
+    access = {"permissions": ["pr.summary", "contributor.read"], "authorization_version": "v1"}
+    app.dependency_overrides[get_db] = lambda: SimpleNamespace()
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    activity = AsyncMock(return_value={"created": 1, "merged": 0, "closed": 0})
+    queue = AsyncMock(return_value={"open_count": 0, "draft_count": 0, "total": 0, "matched": 0, "counts": {}, "items": []})
+    monkeypatch.setattr(pr_pipeline.PRPipelineService, "get_activity", activity)
+    monkeypatch.setattr(pr_pipeline, "get_work_queue", queue)
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    for path in ("activity", "work-queue"):
+        assert client.get(f"/api/v1/pr-pipeline/{path}").status_code == 403
+    activity.assert_not_awaited()
+    queue.assert_not_awaited()
+    access["permissions"] = ["pr.read"]
+    assert client.get("/api/v1/pr-pipeline/activity?all_time=true").json()["created"] == 1
+    assert client.get("/api/v1/pr-pipeline/work-queue?reason=ci_failed&base_branch=main").json()["total"] == 0
+    assert queue.await_args.args[3:5] == (["main"], "ci_failed")
+    assert client.get("/api/v1/pr-pipeline/work-queue?reason=unsupported").status_code == 422
+    assert client.get("/api/v1/pr-pipeline/list?date_basis=unsupported").status_code == 422
+    assert client.get("/api/v1/pr-pipeline/activity?start_date=2026-01-01").status_code == 422
+    contributors = AsyncMock(return_value={"total": 1, "items": [{
+        "username": "example", "type": "author", "open_count": 1,
+        "emails": ["example@example.invalid"], "primary_email": "example@example.invalid",
+    }]})
+    monkeypatch.setattr(pr_pipeline.PRPipelineService, "get_contributors", contributors)
+    item = client.get("/api/v1/pr-pipeline/contributors?type=author").json()["items"][0]
+    assert item["open_count"] == 1 and "emails" not in item and "primary_email" not in item
+    assert contributors.await_args.kwargs["include_emails"] is False
 
 
 def test_page_grants_are_self_contained_and_only_include_reads():

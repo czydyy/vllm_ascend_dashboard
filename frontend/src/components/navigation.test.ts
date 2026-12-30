@@ -51,7 +51,7 @@ describe('workspace navigation', () => {
       const drawer = getDrawerItems(items)
       expect(drawer.map(item => item?.key)).toEqual(items.map(item => item.key))
       expect(items.some(item => item.key === 'management')).toBe(can !== standard)
-      expect(items.some(item => item.children?.some(child => child.key === '/contributor-board')))
+      expect(items.some(item => item.children?.some(child => child.key === 'contributor-board')))
         .toBe(can === all)
     }
   })
@@ -61,12 +61,12 @@ describe('workspace navigation', () => {
     const [group] = getSectionMenu(items, 'delivery')
     expect(group.key).toBe('pr-pipeline')
     expect(group.children?.map(child => child.name)).toEqual([
-      '流水线概览', '阶段看板', 'PR 列表', '效能指标', '作者与评审人',
+      '流水线概览', '待办看板', 'PR 列表', '效能分析',
     ])
     expect(getFirstLeafPath(group)).toBe('/pr-pipeline')
     expect(getPageContext(items, '/pr-pipeline/metrics')).toMatchObject({
       key: '/pr-pipeline/metrics', parents: ['pr-pipeline'], isDetail: false,
-      titles: ['研发交付', 'PR 流水线', '效能指标'],
+      titles: ['研发交付', 'PR 流水线', '效能分析'],
     })
     expect(getPageContext(items, '/pr-pipeline/42')).toMatchObject({
       key: '/pr-pipeline/list', parents: ['pr-pipeline'], isDetail: true,
@@ -74,6 +74,23 @@ describe('workspace navigation', () => {
     })
     expect(getPageContext(items, '/pr-pipeline/42', 'kanban').key).toBe('/pr-pipeline/kanban')
     expect(getPageContext(items, '/pr-pipeline/42', 'metrics').key).toBe('/pr-pipeline/metrics')
+    expect(getPageContext(items, '/pr-pipeline/42', 'overview').key).toBe('/pr-pipeline')
+  })
+
+  it('keeps contributor analytics beside PR delivery and preserves only the selected repo between views', () => {
+    const items = getNavigation(permissionCheck(['pr.read', 'contributor.read']))
+    const delivery = getSectionMenu(items, 'delivery')
+    expect(delivery.map(group => group.name)).toEqual(['PR 流水线', '贡献者分析'])
+    expect(delivery[1].children?.map(entry => entry.name)).toEqual([
+      '贡献分布', '贡献排行', '综合报告', '数据同步', '分析设置',
+    ])
+    expect(getPageContext(items, '/contributor-board/detail/demo', 'ranking')).toMatchObject({
+      key: '/contributor-board/ranking', parents: ['contributor-board'], isDetail: true,
+    })
+    const current = { pathname: '/contributor-board/ranking', search: '?repo=demo%2Ftest&page=3', hash: '' }
+    expect(getMenuDestination('/contributor-board/reports', current, appUrl(current.pathname)))
+      .toBe('/contributor-board/reports?repo=demo%2Ftest')
+    expect(getMenuDestination('/pr-pipeline', current, appUrl(current.pathname))).toBe('/pr-pipeline')
   })
 
   it('places Main2Main immediately after Runner management under delivery for authorized readers', () => {

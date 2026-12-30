@@ -2,9 +2,36 @@
 PR Pipeline Kanban 相关的 Pydantic Schemas
 """
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+PRDateBasis = Literal["created", "merged", "closed"]
+PRWorkReason = Literal["first_review", "reviewing", "changes", "ci_failed", "ci_running", "ci_unknown", "verify"]
+
+
+class PRActivity(BaseModel):
+    created: int
+    merged: int
+    closed: int
+
+
+class PRWorkItem(BaseModel):
+    pr_number: int
+    title: str
+    author: str
+    base_branch: str | None
+    created_at: datetime
+    reasons: list[PRWorkReason]
+
+
+class PRWorkQueue(BaseModel):
+    open_count: int
+    draft_count: int
+    total: int
+    matched: int
+    counts: dict[PRWorkReason, int]
+    items: list[PRWorkItem]
 
 
 class PullRequestBase(BaseModel):
@@ -16,7 +43,7 @@ class PullRequestBase(BaseModel):
     author_avatar_url: str | None = None
     html_url: str | None = None
     state: str
-    is_draft: bool = False
+    is_draft: bool | None = False
     labels: list[str] = []
     head_branch: str | None = None
     head_sha: str | None = None
@@ -151,6 +178,7 @@ class PRPipelineContributor(BaseModel):
     lines_removed: int = 0
     avg_first_response_hours: float | None = None
     merged_count: int = 0
+    open_count: int = 0
 
 
 class PRPipelineContributorsResponse(BaseModel):

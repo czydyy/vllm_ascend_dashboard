@@ -82,7 +82,7 @@ const PRDetail = () => {
   const navigate = useNavigate()
   const { state } = useLocation()
   const returnToPipeline = () => {
-    if (['kanban', 'list', 'metrics'].includes(state?.prOrigin)) {
+    if (['overview', 'kanban', 'list', 'metrics'].includes(state?.prOrigin)) {
       navigate(-1)
     } else {
       navigate('/pr-pipeline')

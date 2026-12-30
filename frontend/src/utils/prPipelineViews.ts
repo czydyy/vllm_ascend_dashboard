@@ -1,10 +1,9 @@
 // Keep the original URL as the overview so pinned links and the community summary still work.
 export const prPipelineViews = [
   { id: 'overview', path: '/pr-pipeline', name: '流水线概览' },
-  { id: 'kanban', path: '/pr-pipeline/kanban', name: '阶段看板' },
+  { id: 'kanban', path: '/pr-pipeline/kanban', name: '待办看板' },
   { id: 'list', path: '/pr-pipeline/list', name: 'PR 列表' },
-  { id: 'metrics', path: '/pr-pipeline/metrics', name: '效能指标' },
-  { id: 'contributors', path: '/pr-pipeline/contributors', name: '作者与评审人' },
+  { id: 'metrics', path: '/pr-pipeline/metrics', name: '效能分析' },
 ] as const
 
 export type PRPipelineView = (typeof prPipelineViews)[number]

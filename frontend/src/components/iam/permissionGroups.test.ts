@@ -48,9 +48,13 @@ describe('permission center grouping', () => {
   it('groups the PR views under one grant while counting only the overview for summary access', () => {
     const pages = groupPermissions([item('pr.read', 'PR 流水线'), item('pr.summary', 'PR 流水线')])
     expect(pages).toHaveLength(1)
-    expect(pages[0].label).toBe('PR 流水线 / 流水线概览、阶段看板、PR 列表、效能指标、作者与评审人')
-    expect(moduleCoverage(pages, new Set(['pr.read'])).get('delivery')?.count).toBe(5)
+    expect(pages[0].label).toBe('PR 流水线 / 流水线概览、待办看板、PR 列表、效能分析')
+    expect(moduleCoverage(pages, new Set(['pr.read'])).get('delivery')?.count).toBe(4)
     expect(moduleCoverage(pages, new Set(['pr.summary'])).get('delivery')?.count).toBe(1)
+    const people = groupPermissions([item('contributor.read', '贡献者分析'), item('contributor.summary', '贡献者分析')])
+    expect(people[0].label).toBe('贡献者分析 / 贡献分布、贡献排行、综合报告、数据同步、分析设置')
+    expect(moduleCoverage(people, new Set(['contributor.read'])).get('delivery')?.count).toBe(5)
+    expect(moduleCoverage(people, new Set(['contributor.summary'])).get('delivery')?.count).toBe(1)
   })
 
   it('lists image pages in sidebar order without duplicating the shared monitor grant', () => {

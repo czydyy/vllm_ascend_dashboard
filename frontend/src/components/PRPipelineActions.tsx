@@ -1,5 +1,5 @@
 import { ReloadOutlined } from '@ant-design/icons'
-import { Button, ConfigProvider, DatePicker, Select, message } from 'antd'
+import { Button, ConfigProvider, DatePicker, Segmented, Select, message } from 'antd'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshPRView } from '../hooks/usePRPipeline'
 import { PR_PRESETS, type PRFilters } from '../utils/prPipelineFilters'
@@ -9,10 +9,9 @@ import { RefreshProgress } from './LoadingFeedback'
 import type { Dayjs } from 'dayjs'
 
 const controlTheme = { token: { controlHeight: 32, fontSize: 13 } }
-const periods = [7, 30, 90, 365].map(value => ({ value, label: `${value} 天` }))
 
 interface RefreshProps {
-  view: PRPipelineView['id']
+  view: PRPipelineView['id'] | 'contributors'
   disabled?: boolean
   onDayChange?: () => boolean
 }
@@ -58,13 +57,33 @@ export function PRRefreshButton({ view, disabled, onDayChange }: RefreshProps) {
   )
 }
 
-export function PRContributorActions({ period, onChange }: { period: number; onChange: (days: number) => void }) {
+interface BranchProps {
+  branches: string[]
+  value: string[]
+  legacy?: boolean
+  loading?: boolean
+  onChange: (branches: string[]) => void
+}
+
+export function PRBranchSelect({ branches, value, legacy, loading, onChange }: BranchProps) {
   return (
     <ConfigProvider theme={controlTheme}>
-      <div className="pr-period-controls">
-        <Select aria-label="统计周期" value={period} onChange={onChange} options={periods} />
-        <PRRefreshButton view="contributors" />
-      </div>
+      <Select<string[]>
+        className="pr-target-branch"
+        aria-label="按 PR 目标分支筛选"
+        mode={legacy ? 'tags' : 'multiple'}
+        allowClear
+        showSearch
+        loading={loading}
+        optionFilterProp="label"
+        maxTagCount="responsive"
+        popupMatchSelectWidth={false}
+        placeholder="全部分支"
+        options={buildReportBranchOptions(branches, [], value)}
+        value={value}
+        onChange={values => onChange(legacy ? values.slice(-1) : values)}
+        notFoundContent={loading ? '正在读取分支' : '没有匹配的目标分支'}
+      />
     </ConfigProvider>
   )
 }
@@ -76,18 +95,29 @@ interface Props {
   branches: string[]
   legacy: boolean
   loading: boolean
+  collaboration: boolean
+  onCollaborationChange: (value: boolean) => void
   onChange: (filters: PRFilters) => void
   syncDay: () => boolean
 }
 
-export default function PRPipelineActions({ view, filters, range, branches, legacy, loading, onChange, syncDay }: Props) {
-  const options = buildReportBranchOptions(branches, [], filters.branches)
+export default function PRPipelineActions({
+  view, filters, range, branches, legacy, loading, onChange, syncDay, collaboration, onCollaborationChange,
+}: Props) {
   return (
     <ConfigProvider theme={controlTheme}>
       <header className="pr-heading" aria-label={view.name}>
+        {view.id === 'metrics' && !legacy && (
+          <Segmented
+            aria-label="效能分析视图"
+            value={collaboration ? 'collaboration' : 'delivery'}
+            options={[{ label: '交付耗时', value: 'delivery' }, { label: '评审协作', value: 'collaboration' }]}
+            onChange={value => onCollaborationChange(value === 'collaboration')}
+          />
+        )}
         <DatePicker.RangePicker
           className="pr-date-filter"
-          aria-label="PR 创建日期（北京时间）"
+          aria-label={view.id === 'overview' ? 'PR 统计日期（北京时间）' : 'PR 创建日期（北京时间）'}
           allowClear
           format="YYYY-MM-DD"
           value={range}
@@ -95,7 +125,7 @@ export default function PRPipelineActions({ view, filters, range, branches, lega
             ? { preset: 'custom', range: [dates[0], dates[1]], branches: filters.branches }
             : { preset: 'all', branches: filters.branches })}
         />
-        <div className="pr-date-presets" role="group" aria-label="创建日期快捷筛选">
+        <div className="pr-date-presets" role="group" aria-label="日期快捷筛选">
           {PR_PRESETS.map(([preset, label]) => (
             <Button
               key={preset}
@@ -110,24 +140,15 @@ export default function PRPipelineActions({ view, filters, range, branches, lega
             </Button>
           ))}
         </div>
-        <Select<string[]>
-          className="pr-target-branch"
-          aria-label="按 PR 目标分支筛选"
-          mode={legacy ? 'tags' : 'multiple'}
-          allowClear
-          showSearch
+        <PRBranchSelect
+          branches={branches}
+          legacy={legacy}
           loading={loading}
-          optionFilterProp="label"
-          maxTagCount="responsive"
-          popupMatchSelectWidth={false}
-          placeholder="全部分支"
-          options={options}
           value={filters.branches}
-          onChange={values => onChange({ ...filters, branches: legacy ? values.slice(-1) : values })}
-          notFoundContent={loading ? '正在读取分支' : '没有匹配的目标分支'}
+          onChange={branches => onChange({ ...filters, branches })}
         />
         <PRRefreshButton
-          view={view.id}
+          view={collaboration ? 'contributors' : view.id}
           disabled={loading}
           onDayChange={() => syncDay() && filters.preset !== 'custom' && filters.preset !== 'all'}
         />

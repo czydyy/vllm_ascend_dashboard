@@ -2,20 +2,18 @@ import ContributorReportShareDialog from '../components/ContributorReportShareDi
 import { usePermissions } from '../hooks/usePermissions'
 import { isAxiosError } from 'axios'
 import { responseErrorText } from '../utils/requestError'
-import {memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState} from 'react'
+import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import * as echarts from 'echarts'
-import {useNavigate, useParams} from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
+import type { ContributorView } from '../utils/contributorViews'
+import {
+  changeRanking, contributorDetailPath, contributorPath, defaultRanking, distributionAxis,
+  isSyncActive, legacyContributorLocation, rankingRequest, syncPollInterval, syncRetryRequest,
+  type DistributionAxis, type RankingFilters, type SortRule,
+} from '../utils/contributorBoardState'
 import './ContributorBoard.css'
-
-/** 保存当前 tab/repo 到 sessionStorage 以便详情页返回时恢复，然后导航到详情页 */
-function navigateToDetail(navigate: ReturnType<typeof useNavigate>, login: string, tab: string, repo: string | undefined) {
-  try {
-    sessionStorage.setItem('cb_last_tab', tab)
-    if (repo) sessionStorage.setItem('cb_last_repo', repo)
-  } catch { /* ignore */ }
-  navigate(`/contributor-board/detail/${login}`)
-}
 import {
   Alert,
   App,
@@ -27,6 +25,7 @@ import {
   Descriptions,
   Empty,
   Form,
+  Grid,
   Input,
   InputNumber,
   Modal,
@@ -64,12 +63,10 @@ import {
   ReloadOutlined,
   RocketOutlined,
   SearchOutlined,
-  SettingOutlined,
   ShareAltOutlined,
   SortAscendingOutlined,
   StarOutlined,
   StopOutlined,
-  ToolOutlined,
   TrophyOutlined,
   WarningOutlined,
 } from '@ant-design/icons'
@@ -92,9 +89,7 @@ import {
   getReposList,
   getRoleStats,
   PolicyResult,
-  type QuadrantData,
   type RankingItem,
-  type RoleStats,
   getContributorBoardSettings,
   type ContributorBoardSettings as SettingsType,
   recalculateScores,
@@ -103,6 +98,7 @@ import {
   listScoreSnapshots,
   listScoreAuditLogs,
   createScoringVersion,
+  applyScoringVersion,
   rollbackScoringVersion,
   compareScoringVersions,
   calculateAutoWeights,
@@ -115,7 +111,6 @@ import {
   exportComprehensivePdf,
   generateScoreSnapshot,
   type AIReportListItem,
-  type AIReportDetail as AIReportDetailType,
   type AIAnalysisDimension,
   type AITopContributor,
   type ScoringVersion,
@@ -129,10 +124,8 @@ import {
   type AutoWeightsResult,
   getSyncSchedule,
   updateSyncSchedule,
-  type ContributorSyncScheduleConfig,
   syncContributors,
   type SyncRecord,
-  type SyncSummary,
   getSyncStatus,
   getSyncHistory,
   getSyncSummary,
@@ -140,7 +133,7 @@ import {
   clearSyncData,
   triggerDailyBackfill,
 } from '../services/contributorBoard'
-import { getLLMProviders, type LLMProvider } from '../services/dailySummary'
+import { getLLMProviders } from '../services/dailySummary'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { BulletTrack, SegmentedRatioBar, type BulletTone } from '../components/charts/primitives'
 import { useChartPalette, type ChartPalette } from '../utils/chartPalette'
@@ -201,20 +194,65 @@ const ECHARTS_TOOLTIP_EXTRA_CSS = 'border-radius: 8px; box-shadow: var(--shadow-
 
 const EMPTY_LOGIN_SET = new Set<string>()
 
-const inFlightCbRequests = new Map<string, Promise<unknown>>()
+function useContributorRepo() {
+  return new URLSearchParams(useLocation().search).get('repo') || undefined
+}
 
-function dedupCbFetch<T>(key: string, fetcher: () => Promise<T>, force = false): Promise<T> {
-  if (!force) {
-    const existing = inFlightCbRequests.get(key)
-    if (existing) return existing as Promise<T>
-  }
-  const promise = fetcher().finally(() => {
-    if (inFlightCbRequests.get(key) === promise) {
-      inFlightCbRequests.delete(key)
-    }
+function ContributorRepoSelect({ disabled = false }: { disabled?: boolean }) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const repo = useContributorRepo()
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['contributor-board', 'repos'],
+    queryFn: getReposList,
+    retry: false,
   })
-  inFlightCbRequests.set(key, promise)
-  return promise
+  const repos = data?.repos ?? []
+
+  return (
+    <>
+      <Select
+        showSearch
+        allowClear
+        aria-label="选择仓库"
+        placeholder="全部仓库"
+        className="cb-repo-select"
+        disabled={disabled}
+        value={repo}
+        loading={isLoading}
+        options={repos.map(value => ({ label: value, value }))}
+        notFoundContent={isLoading ? '加载中…' : isError ? '仓库加载失败' : '暂无仓库'}
+        onChange={value => {
+          const query = new URLSearchParams(location.search)
+          if (value) query.set('repo', value)
+          else query.delete('repo')
+          const ranking = location.state?.contributorRanking
+          navigate({ search: query.toString() }, {
+            replace: true,
+            state: ranking ? { contributorRanking: changeRanking(ranking, { repo: value }) } : null,
+          })
+        }}
+      />
+      {isError && <Button size="small" onClick={() => void refetch()}>重试加载仓库</Button>}
+    </>
+  )
+}
+
+function ContributorStat({ title, value, dot }: { title: string; value?: number; dot?: string }) {
+  return (
+    <div className="ws-kpi-item ws-kpi-item--quiet">
+      <span className="ws-kpi-label">{dot && <span className="ws-kpi-dot" style={{ backgroundColor: dot }} />}{title}</span>
+      <strong className="ws-kpi-value">{value?.toLocaleString() ?? '—'}</strong>
+    </div>
+  )
+}
+
+function useOpenQuadrantDetail() {
+  const navigate = useNavigate()
+  const repo = useContributorRepo()
+  const open = useRef((login: string) => navigate(contributorDetailPath(login, repo), { state: { contributorFrom: 'quadrant' } }))
+  open.current = login => navigate(contributorDetailPath(login, repo), { state: { contributorFrom: 'quadrant' } })
+  return open
 }
 
 function useEChartsInstance(
@@ -299,13 +337,6 @@ const quadrantLabels: Record<string, string> = {
   REPLACE: '观察区',
 }
 
-const distributionLabels: Record<string, string> = {
-  INCENTIVE: '高贡献高协作',
-  IMPROVE: '高贡献低协作',
-  ENCOURAGE: '低贡献高协作',
-  REPLACE: '低贡献低协作',
-}
-
 const quadrantCssColors: Record<string, string> = {
   INCENTIVE: 'var(--status-success)',
   IMPROVE: 'var(--status-warning)',
@@ -363,24 +394,6 @@ type ScatterDataPoint = {
   z: number
   login: string
   quadrant: string
-}
-
-const baseAxisOptions = [
-  { label: '检视参与率', value: 'review_ratio' },
-  { label: '出错评分', value: 'error_score' },
-  { label: '检视次数', value: 'review_count' },
-  { label: 'PR 合并数', value: 'merged_pr_count' },
-  { label: '代码行数', value: 'code_additions' },
-]
-
-const axisLabels: Record<string, string> = {
-  review_ratio: '检视参与率',
-  review_rate: '检视参与率',
-  error_score: '出错评分',
-  review_count: '检视次数',
-  merged_pr_count: 'PR 合并数',
-  code_additions: '代码行数',
-  low_activity_score: '低活跃度分',
 }
 
 type ViewMode = 'single' | 'quad'
@@ -593,8 +606,7 @@ function isScatterDatum(data: unknown): data is {
 
 function buildScatterOption(
   data: ScatterDataPoint[],
-  yLabel: string,
-  yMetricKey: string,
+  axis: DistributionAxis,
   highlightedLogins: Set<string>,
   palette: ChartPalette,
   options?: {
@@ -605,6 +617,7 @@ function buildScatterOption(
     quadY?: number
   },
 ): ScatterOptionResult {
+  const { key: yMetricKey, label: yLabel, labels: distributionLabels } = axis
   const quadFilter = options?.quadFilter
   const disabledQuads = options?.disabledQuads
   const showXAxisName = options?.showXAxisName ?? !quadFilter
@@ -616,7 +629,9 @@ function buildScatterOption(
   if (highlightedLogins.size > 0) {
     filtered = filtered.filter(pt => highlightedLogins.has(pt.login))
   } else if (disabledQuads && disabledQuads.size > 0 && !quadFilter) {
-    filtered = filtered.filter(pt => !disabledQuads.has(pt.quadrant))
+    const visible = filtered.filter(pt => !disabledQuads.has(pt.quadrant))
+    // Keep the legend available even if the remaining categories contain no points.
+    if (visible.length > 0) filtered = visible
   }
 
   if (filtered.length === 0) {
@@ -753,7 +768,11 @@ function buildScatterOption(
       },
     },
     legend: quadFilter ? undefined : {
+      type: 'scroll',
       orient: 'horizontal',
+      pageTextStyle: { color: palette.textSecondary },
+      pageIconColor: palette.textSecondary,
+      pageIconInactiveColor: palette.axis,
       bottom: 0,
       data: quadOrder.map(q => ({
         name: distributionLabels[q],
@@ -822,46 +841,38 @@ function buildScatterOption(
 
 function SingleChart({
   data,
-  yLabel,
-  yMetricKey,
+  axis,
   highlightedLogins,
   quadX,
   quadY,
   height = 400,
-  sourceTab = 'quadrant',
 }: {
   data: ScatterDataPoint[];
-  yLabel: string;
-  yMetricKey: string;
+  axis: DistributionAxis;
   highlightedLogins: Set<string>;
   quadX?: number;
   quadY?: number;
   height?: number;
-  sourceTab?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const navigate = useNavigate()
-  const navigateRef = useRef(navigate)
-  navigateRef.current = navigate
-  const sourceTabRef = useRef(sourceTab)
-  sourceTabRef.current = sourceTab
+  const openDetail = useOpenQuadrantDetail()
   const [disabledQuads, setDisabledQuads] = useState<Set<string>>(() => new Set())
   const p = useChartPalette()
 
   const { option, clampedCount } = useMemo(
-    () => buildScatterOption(data, yLabel, yMetricKey, highlightedLogins, p, {
+    () => buildScatterOption(data, axis, highlightedLogins, p, {
       disabledQuads,
       showXAxisName: true,
       quadX,
       quadY,
     }),
-    [data, yLabel, yMetricKey, highlightedLogins, p, disabledQuads, quadX, quadY],
+    [data, axis, highlightedLogins, p, disabledQuads, quadX, quadY],
   )
 
   const instRef = useEChartsInstance(containerRef, (inst) => {
     inst.on('click', (params) => {
       if (isScatterDatum(params.data) && params.data.login) {
-        navigateToDetail(navigateRef.current, params.data.login, sourceTabRef.current, undefined)
+        openDetail.current(params.data.login)
       }
     })
 
@@ -870,9 +881,14 @@ function SingleChart({
       const selected = new Map(Object.entries(params.selected))
       const newDisabled = new Set<string>()
       for (const q of quadOrder) {
-        if (!selected.get(distributionLabels[q])) {
+        if (selected.get(axis.labels[q]) === false) {
           newDisabled.add(q)
         }
+      }
+      if (newDisabled.size === quadOrder.length) {
+        inst.dispatchAction({ type: 'legendAllSelect' })
+        setDisabledQuads(new Set())
+        return
       }
       setDisabledQuads((prev) => {
         if (prev.size === newDisabled.size && Array.from(prev).every(q => newDisabled.has(q))) {
@@ -918,16 +934,12 @@ function QuadSubChart({
   height?: number;
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const navigate = useNavigate()
-  const navigateRef = useRef(navigate)
-  navigateRef.current = navigate
-  const titleRef = useRef(title)
-  titleRef.current = title
+  const openDetail = useOpenQuadrantDetail()
 
   const instRef = useEChartsInstance(containerRef, (inst) => {
     inst.on('click', (params) => {
       if (isScatterDatum(params.data) && params.data.login) {
-        navigateToDetail(navigateRef.current, params.data.login, titleRef.current.toLowerCase(), undefined)
+        openDetail.current(params.data.login)
       }
     })
   })
@@ -954,17 +966,19 @@ function QuadSubChart({
   )
 }
 
-const QuadrantTab = memo(function QuadrantTab({ refreshKey, selectedRepo }: { refreshKey?: number; selectedRepo?: string }) {
+const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?: string }) {
   const { message } = App.useApp()
+  const can = usePermissions()
   const p = useChartPalette()
   const [searchLogin, setSearchLogin] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [quadrantData, setQuadrantData] = useState<QuadrantData | null>(null)
-  const [quadrantLoading, setQuadrantLoading] = useState(true)
-  const [quadrantHasLoaded, setQuadrantHasLoaded] = useState(false)
-  const [quadrantError, setQuadrantError] = useState<string | null>(null)
-  const [yAxisType, setYAxisType] = useState('review_ratio')
   const [viewMode, setViewMode] = useState<ViewMode>('single')
+  const { data: quadrantData, isFetching, isLoading, isError, refetch } = useQuery({
+    queryKey: ['contributor-board', 'quadrant', selectedRepo],
+    queryFn: () => getQuadrantData({ repo_name: selectedRepo }),
+    retry: false,
+    staleTime: 0,
+  })
 
   useEffect(() => {
     const trimmed = searchLogin.trim()
@@ -975,57 +989,6 @@ const QuadrantTab = memo(function QuadrantTab({ refreshKey, selectedRepo }: { re
     const timer = window.setTimeout(() => setDebouncedSearch(trimmed), 200)
     return () => window.clearTimeout(timer)
   }, [searchLogin])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const loadSettings = async () => {
-      try {
-        const data = await dedupCbFetch('cb:settings', () => getContributorBoardSettings())
-        if (!controller.signal.aborted && data.quadrant_config?.y_axis_type) {
-          setYAxisType(data.quadrant_config.y_axis_type)
-        }
-      } catch { /* ignore */ }
-    }
-    loadSettings()
-    return () => { controller.abort() }
-  }, [])
-
-  useEffect(() => {
-    if (!refreshKey || refreshKey <= 0) return
-    const controller = new AbortController()
-    const reloadAxis = async () => {
-      try {
-        const data = await dedupCbFetch('cb:settings', () => getContributorBoardSettings(), true)
-        if (!controller.signal.aborted && data.quadrant_config?.y_axis_type) {
-          setYAxisType(data.quadrant_config.y_axis_type)
-        }
-      } catch { /* ignore */ }
-    }
-    reloadAxis()
-    return () => { controller.abort() }
-  }, [refreshKey])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    setQuadrantLoading(true)
-    setQuadrantError(null)
-    const key = `cb:quadrant:${yAxisType}:${selectedRepo ?? ''}`
-    dedupCbFetch(key, () => getQuadrantData({ y_axis_type: yAxisType, repo_name: selectedRepo || null }))
-      .then((data) => {
-        if (controller.signal.aborted) return
-        setQuadrantData(data)
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return
-        setQuadrantError('贡献分布加载失败，请稍后重试')
-      })
-      .finally(() => {
-        if (controller.signal.aborted) return
-        setQuadrantLoading(false)
-        setQuadrantHasLoaded(true)
-      })
-    return () => { controller.abort() }
-  }, [yAxisType, selectedRepo])
 
   const scatterData: ScatterDataPoint[] = useMemo(() => {
     const deduped = new Map<string, ScatterDataPoint>()
@@ -1051,106 +1014,78 @@ const QuadrantTab = memo(function QuadrantTab({ refreshKey, selectedRepo }: { re
     return s
   }, [scatterData, debouncedSearch])
 
-  const selectAxisOptions = useMemo(() => {
-    if (baseAxisOptions.some(opt => opt.value === yAxisType)) {
-      return baseAxisOptions
-    }
-    return [
-      { label: axisLabels[yAxisType] || yAxisType, value: yAxisType },
-      ...baseAxisOptions,
-    ]
-  }, [yAxisType])
-
-  const activeYMetricKey = quadrantData?.y_axis_type || yAxisType
-  const yLabel = axisLabels[activeYMetricKey] || axisLabels[yAxisType] || 'Y 轴指标'
+  const axis = useMemo(() => distributionAxis(quadrantData), [quadrantData])
 
   const quadOptions = useMemo(() => {
     if (viewMode !== 'quad') return []
     return quadOrder.map(q =>
-      buildScatterOption(scatterData, yLabel, activeYMetricKey, highlightedLogins, p, { quadFilter: q }).option,
+      buildScatterOption(scatterData, axis, highlightedLogins, p, { quadFilter: q }).option,
     )
-  }, [viewMode, scatterData, yLabel, activeYMetricKey, highlightedLogins, p])
+  }, [viewMode, scatterData, axis, highlightedLogins, p])
 
+  const openDetail = useOpenQuadrantDetail()
   const handleLocate = () => {
     const trimmed = searchLogin.trim()
     if (!trimmed) return
     setDebouncedSearch(trimmed)
     const lower = trimmed.toLowerCase()
     const found = scatterData.filter(pt => pt.login.toLowerCase().includes(lower))
-    if (found.length > 0) {
-      message.success(`找到 ${found.length} 位贡献者: ${found.map(pt => pt.login).join(', ')} (点击散点查看详情)`)
-    } else {
-      message.warning(`未找到匹配的贡献者: ${searchLogin}`)
-    }
+    if (found.length === 1) openDetail.current(found[0].login)
+    else if (found.length > 1) message.info(`已高亮 ${found.length} 位贡献者`)
+    else message.warning('未找到匹配的贡献者')
   }
 
   const quadCounts = quadrantData?.quadrant_counts ?? {}
 
   return (
     <div className="ws-stack">
-      {quadrantError && (
-        <Alert type="error" showIcon message={quadrantError} />
-      )}
+      <div className="ws-command-bar cb-toolbar" role="toolbar" aria-label="贡献分布筛选">
+        <div className="ws-command-bar__start">
+          <ContributorRepoSelect />
+          <Input
+            placeholder="搜索贡献者"
+            aria-label="搜索贡献者用户名"
+            value={searchLogin}
+            onChange={e => setSearchLogin(e.target.value)}
+            allowClear
+            className="cb-search-input"
+            prefix={<SearchOutlined />}
+            onPressEnter={handleLocate}
+          />
+        </div>
+        <div className="ws-command-bar__end">
+          {quadrantData?.last_synced_at && <Text type="secondary">同步于 {fromTimezoneNow(quadrantData.last_synced_at)}</Text>}
+          <Button icon={<ReloadOutlined />} loading={isFetching && !isLoading} disabled={isLoading} onClick={() => void refetch()}>刷新</Button>
+        </div>
+      </div>
+      {isError && <Alert type="error" showIcon message={quadrantData ? '刷新失败，仍显示上次数据' : '贡献分布加载失败'} />}
       <section className="ws-kpi-band ws-kpi-band--cols-4" aria-label="贡献分布四象限人数统计">
         {quadOrder.map(q => (
-          <Statistic
-            key={q}
-            title={distributionLabels[q]}
-            value={quadCounts[q] ?? 0}
-            valueStyle={{ color: quadrantCssColors[q], fontVariantNumeric: 'tabular-nums' }}
-          />
+          <ContributorStat key={q} title={axis.labels[q]} value={quadrantData ? quadCounts[q] ?? 0 : undefined} dot={quadrantCssColors[q]} />
         ))}
       </section>
 
-      <section
-        className="ws-section-card cb-relative"
-        aria-busy={quadrantLoading}
-      >
-        {quadrantLoading && quadrantHasLoaded && <RefreshProgress label="正在刷新贡献分布" />}
+      <section className="ws-section-card cb-relative" aria-busy={isFetching}>
         <div className="ws-section-header">
           <div className="ws-section-header__copy">
-            <div className="ws-section-title">贡献分布图（相对位置）</div>
+            <div className="ws-section-title">{axis.key ? `贡献分数与${axis.label}` : '贡献分数分布'}</div>
           </div>
           <div className="ws-section-actions">
-            <Tag color="blue" className="cb-tag-flush">
-              数据截至 {quadrantData?.last_synced_at ? fromTimezoneNow(quadrantData.last_synced_at) : '未知'}
-            </Tag>
             <Radio.Group size="small" value={viewMode} onChange={e => setViewMode(e.target.value)}>
               <Radio.Button value="single">单图</Radio.Button>
               <Radio.Button value="quad">四分图</Radio.Button>
             </Radio.Group>
-            <Select
-              size="small"
-              aria-label="Y轴指标"
-              value={yAxisType}
-              onChange={v => setYAxisType(v)}
-              options={selectAxisOptions}
-              popupMatchSelectWidth={false}
-              className="cb-axis-select"
-            />
-            <Input
-              placeholder="输入用户名模糊搜索"
-              aria-label="搜索贡献者用户名"
-              value={searchLogin}
-              onChange={e => setSearchLogin(e.target.value)}
-              allowClear
-              size="small"
-              className="cb-search-input"
-              prefix={<SearchOutlined />}
-              onPressEnter={handleLocate}
-            />
           </div>
         </div>
         <div className={viewMode === 'quad' && scatterData.length > 0 ? 'ws-section-body' : 'ws-section-body cb-scatter-body'}>
-          {quadrantLoading && !quadrantHasLoaded ? (
+          {isLoading ? (
             <LoadingState label="正在加载贡献分布..." />
-          ) : scatterData.length > 0 ? (
+          ) : isError && !quadrantData ? null : scatterData.length > 0 ? (
             viewMode === 'single' ? (
               <SingleChart
-                key="single"
+                key={axis.labels.INCENTIVE}
                 data={scatterData}
-                yLabel={yLabel}
-                yMetricKey={activeYMetricKey}
+                axis={axis}
                 highlightedLogins={highlightedLogins}
                 quadX={quadrantData?.quad_x}
                 quadY={quadrantData?.quad_y}
@@ -1162,7 +1097,7 @@ const QuadrantTab = memo(function QuadrantTab({ refreshKey, selectedRepo }: { re
                   <QuadSubChart
                     key={`${q}-${i}`}
                     option={quadOptions[i]}
-                    title={distributionLabels[q]}
+                    title={axis.labels[q]}
                     color={quadrantCssColors[q]}
                     count={quadCounts[q] ?? 0}
                   />
@@ -1171,7 +1106,9 @@ const QuadrantTab = memo(function QuadrantTab({ refreshKey, selectedRepo }: { re
             )
           ) : (
             <div className="ws-empty-state">
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无数据 — 先执行同步采集" />
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无贡献分布数据">
+                {can('contributor.sync') && <Link to={contributorPath('sync', selectedRepo)}>前往数据同步</Link>}
+              </Empty>
             </div>
           )}
         </div>
@@ -1180,21 +1117,14 @@ const QuadrantTab = memo(function QuadrantTab({ refreshKey, selectedRepo }: { re
   )
 })
 
-type SortRule = { field: string; order: 'asc' | 'desc' }
-
-const sortableColumns: { key: string; label: string }[] = [
-  { key: 'contribution_score', label: '贡献分数' },
-  { key: 'pr_count', label: 'PR 数' },
-  { key: 'merged_pr_count', label: '合并 PR' },
-  { key: 'pending_pr_count', label: '开放 PR' },
-  { key: 'code_additions', label: '代码增加' },
-  { key: 'code_deletions', label: '代码删除' },
-  { key: 'review_count', label: 'Review 数' },
-  { key: 'approval_count', label: 'Approval 数' },
-  { key: 'login', label: '用户名' },
+const sortableColumns = [
+  { value: 'score', label: '贡献分数' },
+  { value: 'pr_count', label: 'PR 总数' },
+  { value: 'merged_count', label: '合并 PR' },
+  { value: 'commit_count', label: '提交数' },
+  { value: 'review_count', label: '评审数' },
 ]
 
-const SORTABLE_COLUMN_OPTIONS = sortableColumns.map(c => ({ label: c.label, value: c.key }))
 
 const RANKING_DAYS_OPTIONS = [
   { label: '近 7 天', value: 7 },
@@ -1203,172 +1133,84 @@ const RANKING_DAYS_OPTIONS = [
   { label: '近 90 天', value: 90 },
   { label: '近 180 天', value: 180 },
   { label: '近 365 天', value: 365 },
-  { label: '全部时间', value: 3650 },
+  { label: '不限活跃时间', value: 3650 },
 ]
 
-const sortFieldLabelMap: Record<string, string> = {
-  ...Object.fromEntries(sortableColumns.map(c => [c.key, c.label])),
-  score: '贡献分数',
-  error_score: '出错评分',
-}
-
 function getSortFieldLabel(field: string): string {
-  return sortFieldLabelMap[field] ?? field
+  return sortableColumns.find(column => column.value === field)?.label ?? field
 }
 
-const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { loading: boolean; selectedRepo: string | undefined }) {
+const RankingTab = memo(function RankingTab({ selectedRepo }: { selectedRepo?: string }) {
   const { message } = App.useApp()
   const can = usePermissions()
   const navigate = useNavigate()
-  const [roleType, setRoleType] = useState('author')
-  const [rankings, setRankings] = useState<RankingItem[]>([])
-  const [rankingLoading, setRankingLoading] = useState(false)
-  const [rankingTotal, setRankingTotal] = useState(0)
-   const [quadrantFilter, setQuadrantFilter] = useState<string>('')
-  const [roleStats, setRoleStats] = useState<RoleStats | null>(null)
-  const [pagination, setPagination] = useState({ current: 1, pageSize: 20 })
-  const [prevRepo, setPrevRepo] = useState(selectedRepo)
-  if (prevRepo !== selectedRepo) {
-    setPrevRepo(selectedRepo)
-    if (pagination.current !== 1) {
-      setPagination(p => ({ ...p, current: 1 }))
-    }
-  }
-  const [rankingDays, setRankingDays] = useState(30)
-  const [rankingError, setRankingError] = useState<string | null>(null)
-  const [rankingSyncedAt, setRankingSyncedAt] = useState<string | null>(null)
-  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
-  // 排行榜展示累计贡献分层；四象限看板保留独立维度选择
-
-  const [searchText, setSearchText] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const location = useLocation()
+  // Keep private search text out of URLs. Back from detail restores the full ranking.
+  const filters: RankingFilters = useMemo(() => {
+    const saved = location.state?.contributorRanking as RankingFilters | undefined
+    return saved && saved.repo === selectedRepo ? saved : { ...defaultRanking, repo: selectedRepo }
+  }, [location.state, selectedRepo])
+  const { role: roleType, tier: quadrantFilter, days: rankingDays, sort: sortRules, page: currentPage, size: pageSize } = filters
+  const updateFilters = useCallback((patch: Partial<RankingFilters>) => {
+    navigate({ search: location.search }, {
+      replace: true,
+      state: { contributorRanking: changeRanking(filters, patch) },
+    })
+  }, [filters, location.search, navigate])
+  const [searchText, setSearchText] = useState(filters.search)
   const [exportingCsv, setExportingCsv] = useState(false)
   const [methodologyOpen, setMethodologyOpen] = useState(false)
-  const [sortModalOpen, setSortModalOpen] = useState(false)
-  const [sortRules, setSortRules] = useState<SortRule[]>([{ field: 'contribution_score', order: 'desc' }])
-  const fetchSeqRef = useRef(0)
-
-  const [form] = Form.useForm()
+  const [sortDraft, setSortDraft] = useState<SortRule[] | null>(null)
+  const { md: pinIdentity } = Grid.useBreakpoint()
 
   useEffect(() => {
-    const trimmed = searchText.trim()
-    if (!trimmed) {
-      setDebouncedSearch('')
-      return
-    }
-    const timer = setTimeout(() => setDebouncedSearch(trimmed), 300)
+    const search = searchText.trim()
+    if (search === filters.search) return
+    const timer = setTimeout(() => updateFilters({ search }), search ? 300 : 0)
     return () => clearTimeout(timer)
-  }, [searchText])
+  }, [searchText, filters.search, updateFilters])
 
-  const fetchRanking = useCallback(async (page: number, size: number, force = false, signal?: AbortSignal) => {
-    const seq = ++fetchSeqRef.current
-    setRankingLoading(true)
-    setRankingError(null)
-    try {
-      const sortField = sortRules.length > 0 ? sortRules[0].field : 'contribution_score'
-      const sortDir = sortRules.length > 0 ? sortRules[0].order : 'desc'
-      const key = `cb:ranking:${roleType}:${size}:${page}:${selectedRepo ?? ''}:${sortField}:${sortDir}:${quadrantFilter}:${rankingDays}:${debouncedSearch}:${JSON.stringify(sortRules)}`
-      const data = await dedupCbFetch(
-        key,
-        () => getRanking(roleType, size, {
-          repo_name: selectedRepo || null,
-          sort_by: sortField,
-          sort_order: sortDir,
-          offset: (page - 1) * size,
-          quadrant: quadrantFilter || undefined,
-          // 排行榜不再使用 Y 轴判定
-          days: rankingDays,
-          search: debouncedSearch || undefined,
-          sort_rules: sortRules,
-        }),
-        force,
-      )
-      if (signal?.aborted || seq !== fetchSeqRef.current) return
-      setRankings(data.rankings)
-      setRankingTotal(data.total)
-      setRankingSyncedAt(data.last_synced_at || null)
-      setHasLoadedOnce(true)
-    } catch {
-      if (signal?.aborted || seq !== fetchSeqRef.current) return
-      setRankingError('排行榜加载失败，请稍后重试')
-    } finally {
-      if (!signal?.aborted && seq === fetchSeqRef.current) {
-        setRankingLoading(false)
-        setHasLoadedOnce(true)
-      }
-    }
-  }, [roleType, selectedRepo, sortRules, quadrantFilter, rankingDays, debouncedSearch])
-
-  const { current: currentPage, pageSize } = pagination
+  const ranking = useQuery({
+    queryKey: ['contributor-board', 'ranking', filters],
+    queryFn: () => getRanking(roleType, pageSize, rankingRequest(filters)),
+    staleTime: 0,
+    retry: false,
+  })
+  const stats = useQuery({
+    queryKey: ['contributor-board', 'roles', selectedRepo, rankingDays],
+    queryFn: () => getRoleStats({ repo_name: selectedRepo, days: rankingDays }),
+    staleTime: 0,
+    retry: false,
+  })
+  const roleStats = stats.data
+  const rankingTotal = ranking.data?.total ?? 0
+  const rankingSyncedAt = ranking.data?.last_synced_at
+  const displayData = ranking.data?.rankings ?? []
+  const canExport = can('contributor.export')
+  const refreshing = ranking.isFetching || stats.isFetching
 
   useEffect(() => {
-    const controller = new AbortController()
-    void fetchRanking(currentPage, pageSize, false, controller.signal)
-    return () => { controller.abort() }
-  }, [fetchRanking, currentPage, pageSize])
-
-  // 异步加载 stats（不阻塞排行榜表格）
-  useEffect(() => {
-    const controller = new AbortController()
-    const loadStats = async () => {
-      try {
-        const key = `cb:roleStats:${selectedRepo ?? ''}:${rankingDays}`
-        const nextRoleStats = await dedupCbFetch(
-          key,
-          () => getRoleStats({ repo_name: selectedRepo || undefined, days: rankingDays }),
-        )
-        if (!controller.signal.aborted) {
-          setRoleStats(nextRoleStats)
-        }
-      } catch { /* ignore */ }
+    if (ranking.data && currentPage > 1 && (currentPage - 1) * pageSize >= rankingTotal) {
+      updateFilters({ page: Math.max(1, Math.ceil(rankingTotal / pageSize)) })
     }
-    loadStats()
-    return () => { controller.abort() }
-  }, [selectedRepo, rankingDays])
-
-  const applySort = useCallback((data: RankingItem[], rules: SortRule[]) => {
-    if (rules.length === 0) return data
-    return [...data].sort((a, b) => {
-      for (const rule of rules) {
-        const aVal = a[rule.field as keyof RankingItem]
-        const bVal = b[rule.field as keyof RankingItem]
-        let cmp = 0
-        if (typeof aVal === 'string' && typeof bVal === 'string') {
-          cmp = (aVal || '').localeCompare(bVal || '')
-        } else {
-          cmp = Number(aVal ?? 0) - Number(bVal ?? 0)
-        }
-        if (cmp !== 0) return rule.order === 'asc' ? cmp : -cmp
-      }
-      return 0
-    })
-  }, [])
+  }, [currentPage, pageSize, ranking.data, rankingTotal, updateFilters])
 
   const handleExportCSV = async () => {
-    const pageSize = 200
-    const all: RankingItem[] = []
+    if (!canExport || exportingCsv || searchText.trim() !== filters.search) return
+    const batchSize = 200
+    const rowsData: RankingItem[] = []
     setExportingCsv(true)
     try {
-      for (let offset = 0; ; offset += pageSize) {
-        const data = await getRanking(roleType, pageSize, {
-          repo_name: selectedRepo || null,
-          sort_by: sortRules.length > 0 ? sortRules[0].field : 'contribution_score',
-          sort_order: sortRules.length > 0 ? sortRules[0].order : 'desc',
-          offset,
-          quadrant: quadrantFilter || undefined,
-          days: rankingDays,
-          search: searchText.trim() || undefined,
-          sort_rules: sortRules,
-        })
-        all.push(...data.rankings)
-        if (all.length >= data.total || data.rankings.length === 0) break
+      for (let offset = 0; ; offset += batchSize) {
+        const data = await getRanking(roleType, batchSize, rankingRequest(filters, offset))
+        rowsData.push(...data.rankings)
+        if (rowsData.length >= data.total) break
+        if (data.rankings.length < batchSize) throw new Error('Incomplete ranking')
       }
-      const deduped = Array.from(new Map(all.map(r => [r.login, r])).values())
-      const rowsData = applySort(deduped, sortRules)
       const headers = ['排名', '用户名', '工号', '分数', '合并PR', '开放PR', 'Commits', '代码增加行数', '代码删除行数', 'Review', 'Approval', '贡献分层', '角色']
       const escapeCsvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
-      const rows = rowsData.map((r, idx) => [
-        idx + 1,
+      const rows = rowsData.map(r => [
+        r.rank,
         r.login,
         r.employee_id || '',
         (r.score ?? 0).toFixed(1),
@@ -1401,39 +1243,12 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
   }
 
   const roleTypeLabel = roleType === 'reviewer' ? '评审人' : '贡献者'
-
-  const displayData = useMemo(() => {
-    const seen = new Set<string>()
-    const data = rankings.filter(r => {
-      if (seen.has(r.login)) return false
-      seen.add(r.login)
-      return true
-    })
-    return applySort(data, sortRules)
-  }, [rankings, sortRules, applySort])
-
-  const handleAddSortRule = () => {
-    form.resetFields()
-    setSortModalOpen(true)
+  const remainingSortFields = sortableColumns.filter(field => !sortDraft?.some(rule => rule.field === field.value))
+  const changeSortRule = (index: number, patch: Partial<SortRule>) => {
+    setSortDraft(current => current?.map((rule, i) => i === index ? { ...rule, ...patch } : rule) ?? null)
   }
 
-  const handleApplySort = () => {
-    const values = form.getFieldsValue()
-    setSortRules(prev => [...prev, { field: values.field, order: values.order || 'desc' }])
-    setPagination(p => ({ ...p, current: 1 }))
-    form.resetFields()
-    setSortModalOpen(false)
-  }
-
-  const handleRemoveSortRule = (index: number) => {
-    setSortRules(prev => prev.filter((_, i) => i !== index))
-    setPagination(p => ({ ...p, current: 1 }))
-  }
-
-  const maxRankingScore = useMemo(
-    () => Math.max(100, ...displayData.map((r) => r.score ?? 0)),
-    [displayData],
-  )
+  const maxRankingScore = Math.max(100, ...displayData.map(r => r.score ?? 0))
 
   const rankingColumns = useMemo(() => [
     {
@@ -1441,7 +1256,7 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
       dataIndex: 'rank',
       key: 'rank',
       width: 78,
-      fixed: 'left' as const,
+      fixed: pinIdentity ? 'left' as const : undefined,
       align: 'center' as const,
       onCell: tabularCell,
       render: (rank: number) => (
@@ -1455,14 +1270,14 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
       dataIndex: 'login',
       key: 'login',
       width: 210,
-      fixed: 'left' as const,
+      fixed: pinIdentity ? 'left' as const : undefined,
       render: (login: string, record: RankingItem) => (
         <div className="cb-login-cell">
           <div className="cb-login-row">
             <Avatar src={record.avatar_url} size="small" icon={<GithubOutlined />} />
-            <a onClick={() => navigateToDetail(navigate, login, 'ranking', selectedRepo)} className="cb-login-link">
+            <Link to={contributorDetailPath(login, selectedRepo)} state={{ contributorFrom: 'ranking' }} className="cb-login-link">
               {login}
-            </a>
+            </Link>
             {record.is_bot && <Tag color="purple" className="cb-bot-tag">Bot</Tag>}
           </div>
           {record.primary_email && (
@@ -1470,20 +1285,6 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
           )}
         </div>
       ),
-    },
-    {
-      title: '公司',
-      dataIndex: 'company',
-      key: 'company',
-      width: 88,
-      render: (company: string | null) => company ? <Tag color="blue">{company}</Tag> : EMPTY_CELL,
-    },
-    {
-      title: '工号',
-      dataIndex: 'employee_id',
-      key: 'employee_id',
-      width: 100,
-      render: (id: string | null) => id ? <Tag color="cyan">{id}</Tag> : EMPTY_CELL,
     },
     {
       title: '分数',
@@ -1508,13 +1309,20 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
       ),
     },
     {
+      title: '贡献分层',
+      dataIndex: 'dynamic_quadrant',
+      key: 'dynamic_quadrant',
+      width: 96,
+      render: (q: string | null) => q ? <Tag color={quadrantTagColors[q] || 'default'}>{quadrantLabels[q] || q}</Tag> : EMPTY_CELL,
+    },
+    {
       title: '合并 PR',
       dataIndex: 'merged_pr_count',
       key: 'merged_pr_count',
       width: 96,
       align: 'right' as const,
       onCell: tabularCell,
-      render: (val: number) => <Tag color="green">{val}</Tag>,
+      render: (val: number) => val.toLocaleString(),
     },
     {
       title: '开放 PR',
@@ -1523,16 +1331,32 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
       width: 96,
       align: 'right' as const,
       onCell: tabularCell,
-      render: (val: number) => val > 0 ? <Tag color="orange">{val}</Tag> : EMPTY_CELL,
+      render: (val: number) => val.toLocaleString(),
     },
     {
-      title: 'Commits',
+      title: '评审数',
+      dataIndex: 'review_count',
+      key: 'review_count',
+      width: 88,
+      align: 'right' as const,
+      onCell: tabularCell,
+    },
+    {
+      title: '批准数',
+      dataIndex: 'approval_count',
+      key: 'approval_count',
+      width: 88,
+      align: 'right' as const,
+      onCell: tabularCell,
+    },
+    {
+      title: '提交数',
       dataIndex: 'commit_count',
       key: 'commit_count',
       width: 90,
       align: 'right' as const,
       onCell: tabularCell,
-      render: (val: number) => val > 0 ? <Tag color="geekblue">{val}</Tag> : EMPTY_CELL,
+      render: (val: number) => val.toLocaleString(),
     },
     {
       title: '代码增加',
@@ -1553,172 +1377,104 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
       render: (val: number) => <Text className="cb-danger-text">-{val}</Text>,
     },
     {
-      title: 'Review 数',
-      dataIndex: 'review_count',
-      key: 'review_count',
-      width: 100,
-      align: 'right' as const,
-      onCell: tabularCell,
-    },
-    {
-      title: 'Approval 数',
-      dataIndex: 'approval_count',
-      key: 'approval_count',
-      width: 110,
-      align: 'right' as const,
-      onCell: tabularCell,
-    },
-    {
-      title: '贡献分层',
-      dataIndex: 'dynamic_quadrant',
-      key: 'dynamic_quadrant',
-      width: 96,
-      render: (q: string | null) => q ? <Tag color={quadrantTagColors[q] || 'default'}>{quadrantLabels[q] || q}</Tag> : EMPTY_CELL,
-    },
-    {
       title: '角色',
       dataIndex: 'role_label',
       key: 'role_label',
       width: 92,
       render: (r: string | null) => r ? <Tag color={roleColors[r]}>{roleLabels[r] || r}</Tag> : EMPTY_CELL,
     },
-  ], [navigate, selectedRepo, maxRankingScore])
+    {
+      title: '公司',
+      dataIndex: 'company',
+      key: 'company',
+      width: 88,
+      render: (company: string | null) => company ? <Tag color="blue">{company}</Tag> : EMPTY_CELL,
+    },
+    {
+      title: '工号',
+      dataIndex: 'employee_id',
+      key: 'employee_id',
+      width: 100,
+      render: (id: string | null) => id ? <Tag color="cyan">{id}</Tag> : EMPTY_CELL,
+    },
+  ], [selectedRepo, maxRankingScore, pinIdentity])
 
   const sortRuleLabels = useMemo(
     () => sortRules.map(r => `${getSortFieldLabel(r.field)} ${r.order === 'asc' ? '↑' : '↓'}`).join(' → '),
     [sortRules],
   )
 
-  const tablePagination = useMemo(() => ({
+  const tablePagination = {
     current: currentPage,
     pageSize,
     total: rankingTotal,
     pageSizeOptions: [10, 20, 50],
     showSizeChanger: true,
-    showTotal: (total: number) => `共 ${total} 条`,
-    showQuickJumper: true,
-    onChange: (page: number, size: number) => {
-      setPagination({ current: page, pageSize: size })
-    },
-  }), [currentPage, pageSize, rankingTotal])
+    responsive: true,
+    showTotal: (total: number) => `共 ${total} 人`,
+    onChange: (page: number, size: number) => updateFilters({ page: size === pageSize ? page : 1, size }),
+  }
 
   return (
-    <div className="ws-stack">
-      <div
-        className="ws-command-bar ws-command-bar--subtle"
-        role="toolbar"
-        aria-label="排行榜筛选与操作"
-      >
+    <>
+      <div className="ws-command-bar cb-toolbar" role="toolbar" aria-label="贡献排行筛选与操作">
         <div className="ws-command-bar__start">
-          <div role="group" aria-label="榜单角色" className="cb-control-group">
-            <Button
-              type={roleType === 'author' ? 'primary' : 'default'}
-              aria-pressed={roleType === 'author'}
-              onClick={() => { setRoleType('author'); setPagination(p => ({ ...p, current: 1 })) }}
-            >
-              贡献者排行
-            </Button>
-            <Button
-              type={roleType === 'reviewer' ? 'primary' : 'default'}
-              aria-pressed={roleType === 'reviewer'}
-              onClick={() => { setRoleType('reviewer'); setPagination(p => ({ ...p, current: 1 })) }}
-            >
-              评审人排行
-            </Button>
-          </div>
-          <span className="ws-command-bar__divider" role="separator" aria-orientation="vertical" aria-hidden="true" />
-          <div role="group" aria-label="活跃窗口" className="cb-control-group">
-            <span className="cb-control-label">活跃窗口:</span>
+          <Radio.Group
+            value={roleType}
+            aria-label="榜单角色"
+            onChange={e => updateFilters({ role: e.target.value })}
+          >
+            <Radio.Button value="author">贡献者</Radio.Button>
+            <Radio.Button value="reviewer">评审人</Radio.Button>
+          </Radio.Group>
+          <ContributorRepoSelect />
+          <label className="cb-control-group">
+            <span className="cb-control-label">活跃时间</span>
             <Select
-              aria-label="活跃窗口"
+              aria-label="活跃时间"
               value={rankingDays}
-              onChange={(v) => { setRankingDays(v); setPagination(p => ({ ...p, current: 1 })) }}
+              onChange={days => updateFilters({ days })}
               className="cb-window-select"
               options={RANKING_DAYS_OPTIONS}
             />
-          </div>
-          <span className="ws-command-bar__divider" role="separator" aria-orientation="vertical" aria-hidden="true" />
-          <div role="group" aria-label="象限筛选" className="cb-control-group cb-control-group--wrap">
-            <span className="cb-control-label">象限筛选:</span>
-            <Button
-              type={!quadrantFilter ? 'primary' : 'default'}
-              aria-pressed={!quadrantFilter}
-              onClick={() => { setQuadrantFilter(''); setPagination(p => ({ ...p, current: 1 })) }}
-            >
-              全部
-            </Button>
-            {['INCENTIVE', 'IMPROVE', 'ENCOURAGE', 'REPLACE'].map(q => (
-              <Button
-                key={q}
-                type="default"
-                aria-pressed={quadrantFilter === q}
-                onClick={() => { setQuadrantFilter(q); setPagination(p => ({ ...p, current: 1 })) }}
-                style={
-                  quadrantFilter === q
-                    ? {
-                        borderColor: quadrantCssColors[q],
-                        background: `color-mix(in oklab, ${quadrantCssColors[q]} 14%, transparent)`,
-                        color: quadrantCssColors[q],
-                      }
-                    : {
-                        borderColor: `color-mix(in oklab, ${quadrantCssColors[q]} 38%, transparent)`,
-                        color: quadrantCssColors[q],
-                      }
-                }
-              >
-                {quadrantLabels[q]}
-              </Button>
-            ))}
-          </div>
+          </label>
         </div>
         <div className="ws-command-bar__end">
-          <Tag color="blue" className="cb-tag-flush">
-            数据截至 {rankingSyncedAt ? fromTimezoneNow(rankingSyncedAt) : '未知'}
-          </Tag>
+          {rankingSyncedAt && <Text type="secondary">同步于 {fromTimezoneNow(rankingSyncedAt)}</Text>}
+          {canExport && (
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exportingCsv}
+              disabled={!displayData.length || ranking.isFetching || filters.search !== searchText.trim()}
+              onClick={handleExportCSV}
+            >导出 CSV</Button>
+          )}
           <Button
-            icon={<ReloadOutlined spin={rankingLoading && hasLoadedOnce} />}
-            onClick={() => { void fetchRanking(pagination.current, pagination.pageSize, true) }}
-          >
-            刷新数据
-          </Button>
-          {can('contributor.export') && (<Button icon={<DownloadOutlined />} loading={exportingCsv} onClick={handleExportCSV}>
-            导出CSV
-          </Button>)}
+            icon={<ReloadOutlined />}
+            loading={refreshing && !ranking.isLoading}
+            disabled={ranking.isLoading}
+            onClick={() => { void ranking.refetch(); void stats.refetch() }}
+          >刷新</Button>
         </div>
       </div>
 
-      <section className="ws-kpi-band ws-kpi-band--cols-4" aria-label="排行榜核心统计">
-        <Statistic
-          title="贡献者（作者）人数"
-          value={roleStats?.developer_count ?? 0}
-          valueStyle={{ color: 'var(--brand-text, var(--brand-700))', fontVariantNumeric: 'tabular-nums' }}
-        />
-        <Statistic
-          title="评审人人数"
-          value={roleStats?.reviewer_count ?? 0}
-          valueStyle={{ color: 'var(--info-text, var(--brand-text, var(--brand-700)))', fontVariantNumeric: 'tabular-nums' }}
-        />
-        <Statistic
-          title="总 PR 数"
-          value={roleStats?.total_pr ?? 0}
-          valueStyle={{ color: 'var(--status-success)', fontVariantNumeric: 'tabular-nums' }}
-        />
-        <Statistic
-          title="代码增删总行数"
-          value={roleStats?.total_code_lines ?? 0}
-          valueStyle={{ color: 'var(--status-warning)', fontVariantNumeric: 'tabular-nums' }}
-        />
+      {stats.isError && <Alert type="warning" showIcon message={roleStats ? '统计刷新失败，仍显示上次数据' : '角色统计加载失败'} />}
+      <section className="ws-kpi-band ws-kpi-band--cols-4" aria-label="所选仓库和活跃时间内的人员及其累计贡献" aria-busy={stats.isFetching}>
+        <ContributorStat title="活跃开发者" value={roleStats?.developer_count} />
+        <ContributorStat title="活跃评审人" value={roleStats?.reviewer_count} />
+        <ContributorStat title="累计合并 PR" value={roleStats?.total_pr} />
+        <ContributorStat title="累计增删行数" value={roleStats?.total_code_lines} />
       </section>
 
       <section
         className="ws-section-card ws-section-card--flush cb-relative"
-        aria-busy={rankingLoading}
+        aria-busy={ranking.isFetching}
       >
-        {rankingLoading && hasLoadedOnce && <RefreshProgress label="正在刷新排行榜" />}
+        {ranking.isFetching && !ranking.isLoading && <RefreshProgress label="正在刷新排行榜" />}
         <div className="ws-section-header">
           <div className="ws-section-header__copy">
             <div className="ws-section-title">
-              <span>{`排行榜 - ${roleTypeLabel}${selectedRepo ? ` (${selectedRepo})` : ''}`}</span>
+              <span>{roleTypeLabel}累计贡献</span>
               <Popover
                 open={methodologyOpen}
                 onOpenChange={setMethodologyOpen}
@@ -1727,7 +1483,7 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
                 title="统计口径说明"
                 content={
                   <div className="cb-methodology-popover">
-                    分数与分层按累计贡献计算；代码行只统计 merged PR；Review 为提交次数；Approval 为历史 APPROVED 次数；开放 PR 为当前仍 Open 的 PR；活跃窗口只筛选期间有活动的贡献者
+                    活跃时间筛选参与者，分数、分层和贡献量按累计数据统计。上方汇总覆盖所选仓库的全部符合时间条件的人员，角色、分层和搜索只筛选表格。
                   </div>
                 }
               >
@@ -1743,43 +1499,43 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
             </div>
           </div>
           <div className="ws-section-actions">
-            <Input.Search
-              placeholder="搜索用户名/工号/公司"
+            <Select
+              aria-label="贡献分层"
+              className="cb-tier-select"
+              value={quadrantFilter}
+              onChange={tier => updateFilters({ tier })}
+              options={[{ label: '全部分层', value: '' }, ...Object.entries(quadrantLabels).map(([value, label]) => ({ value, label }))]}
+            />
+            <Input
+              placeholder="搜索用户名、工号或公司"
+              aria-label="搜索贡献者"
               value={searchText}
-              onChange={e => {
-                setSearchText(e.target.value)
-                setPagination(p => ({ ...p, current: 1 }))
-              }}
-              onSearch={val => {
-                setSearchText(val)
-                setDebouncedSearch(val.trim())
-                setPagination(p => ({ ...p, current: 1 }))
-              }}
+              onChange={e => setSearchText(e.target.value)}
+              onPressEnter={() => updateFilters({ search: searchText.trim() })}
               allowClear
               className="cb-search-input"
               prefix={<SearchOutlined />}
             />
-            <Button
-              icon={<SortAscendingOutlined />}
-              onClick={handleAddSortRule}
-              className={sortRules.length > 0 ? 'cb-sort-btn--active' : undefined}
-            >
-              排序{sortRuleLabels ? ` (${sortRuleLabels})` : ''}
+            <Button icon={<SortAscendingOutlined />} onClick={() => setSortDraft(sortRules)} title={sortRuleLabels}>
+              {sortRules.length === 1 ? sortRuleLabels : sortRules.length ? `排序（${sortRules.length}）` : '排序'}
             </Button>
-            {sortRules.length > 0 && (
-              <Button danger size="small" onClick={() => { setSortRules([]); setPagination(p => ({ ...p, current: 1 })) }}>清除排序</Button>
+            {(quadrantFilter || searchText || sortRules.length !== 1 || sortRules[0]?.field !== 'score' || sortRules[0]?.order !== 'desc') && (
+              <Button onClick={() => {
+                setSearchText('')
+                updateFilters({ search: '', tier: '', sort: defaultRanking.sort })
+              }}>重置</Button>
             )}
           </div>
         </div>
         <div className="ws-section-body">
-          {rankingError && (
+          {ranking.isError && (
             <div className="cb-alert-pad">
-              <Alert type="error" showIcon message={rankingError} />
+              <Alert type="error" showIcon message={ranking.data ? '排行刷新失败，仍显示上次数据' : '贡献排行加载失败'} />
             </div>
           )}
-          {rankingLoading && !hasLoadedOnce ? (
+          {ranking.isLoading ? (
             <LoadingState label="正在加载排行榜..." />
-          ) : displayData.length === 0 ? (
+          ) : ranking.isError && !ranking.data ? null : displayData.length === 0 ? (
             <div className="ws-empty-state">
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -1803,44 +1559,44 @@ const RankingTab = memo(function RankingTab({ loading: _, selectedRepo }: { load
       </section>
 
       <Modal
-        title="配置排序规则"
-        open={sortModalOpen}
-        onOk={handleApplySort}
-        onCancel={() => { form.resetFields(); setSortModalOpen(false) }}
-        okText="添加排序"
+        title="排序优先级"
+        open={sortDraft !== null}
+        onOk={() => {
+          if (sortDraft?.length) updateFilters({ sort: sortDraft })
+          setSortDraft(null)
+        }}
+        onCancel={() => setSortDraft(null)}
+        okText="应用"
         cancelText="取消"
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="field" label="排序字段" rules={[{ required: true }]}>
-            <Select options={SORTABLE_COLUMN_OPTIONS} />
-          </Form.Item>
-          <Form.Item name="order" label="排序方式" initialValue="desc">
-            <Radio.Group>
-              <Radio value="desc">降序 ↓</Radio>
-              <Radio value="asc">升序 ↑</Radio>
-            </Radio.Group>
-          </Form.Item>
-        </Form>
-
-        {sortRules.length > 0 && (
-          <div className="cb-sort-rules-list">
-            <Text strong>当前排序规则：</Text>
-            <div className="cb-sort-rules-tags">
-              {sortRules.map((rule, idx) => (
-                <Tag
-                  key={idx}
-                  closable
-                  onClose={() => handleRemoveSortRule(idx)}
-                  className="cb-sort-rule-tag"
-                >
-                  {idx + 1}. {getSortFieldLabel(rule.field)} {rule.order === 'asc' ? '↑ 升序' : '↓ 降序'}
-                </Tag>
-              ))}
-            </div>
-          </div>
-        )}
+        <div className="ws-stack">
+          {sortDraft?.map((rule, index) => (
+            <Space key={index} wrap>
+              <Text>{index + 1}.</Text>
+              <Select
+                aria-label={`第 ${index + 1} 排序字段`}
+                className="cb-tier-select"
+                value={rule.field}
+                options={sortableColumns.filter(field => field.value === rule.field || remainingSortFields.includes(field))}
+                onChange={field => changeSortRule(index, { field })}
+              />
+              <Radio.Group value={rule.order} onChange={event => changeSortRule(index, { order: event.target.value })}>
+                <Radio.Button value="desc">降序</Radio.Button>
+                <Radio.Button value="asc">升序</Radio.Button>
+              </Radio.Group>
+              {sortDraft.length > 1 && <Button type="text" onClick={() => setSortDraft(sortDraft.filter((_, i) => i !== index))}>移除</Button>}
+            </Space>
+          ))}
+          <Space wrap>
+            <Button
+              disabled={!remainingSortFields.length}
+              onClick={() => setSortDraft([...(sortDraft ?? []), { field: remainingSortFields[0].value, order: 'desc' }])}
+            >添加排序</Button>
+            <Button type="text" onClick={() => setSortDraft(defaultRanking.sort)}>恢复默认</Button>
+          </Space>
+        </div>
       </Modal>
-    </div>
+    </>
   )
 })
 
@@ -2079,18 +1835,570 @@ function CronModal({ open, cron, onChange, onClose }: {
 /*                     分析设置 — 权重版本管理                        */
 /* ------------------------------------------------------------------ */
 
-function ContributorBoardSettingsPage() {
+function ContributorModelDialog({ title, onConfirm, onClose }: {
+  title: string
+  onConfirm: (model: string | null, provider: string | null) => Promise<void>
+  onClose: () => void
+}) {
+  const can = usePermissions()
+  const [model, setModel] = useState<string>()
+  const canChoose = can('system.read') && can('contributor.analyze')
+  const providers = useQuery({
+    queryKey: ['contributor-board', 'llm-providers'],
+    queryFn: getLLMProviders,
+    enabled: canChoose,
+    retry: false,
+  })
+  const choices = canChoose ? providers.data?.filter(item => item.enabled && item.api_key_configured) ?? [] : []
+  const choice = choices.find(item => item.provider === model)
+  return (
+    <Modal
+      title={title}
+      open
+      onCancel={onClose}
+      okText="确认执行"
+      cancelText="取消"
+      okButtonProps={{ disabled: !can('contributor.analyze') || (canChoose && providers.isLoading) }}
+      onOk={() => {
+        onClose()
+        void onConfirm(choice?.default_model ?? null, choice?.provider ?? null)
+      }}
+    >
+      {canChoose ? (
+        <>
+          <Select
+            aria-label="选择模型"
+            className="cb-full-width"
+            allowClear
+            loading={providers.isLoading}
+            placeholder="系统默认模型"
+            value={model}
+            onChange={setModel}
+            options={choices.map(item => ({
+              value: item.provider,
+              label: `${item.display_name} · ${item.default_model}${item.is_active ? '（默认）' : ''}`,
+            }))}
+          />
+          {providers.isError && <Alert type="warning" showIcon message="无法加载模型列表，将使用系统默认模型" />}
+        </>
+      ) : <Text>使用系统默认模型</Text>}
+    </Modal>
+  )
+}
+
+function ContributorReports({ selectedRepo }: { selectedRepo?: string }) {
   const { message } = App.useApp()
   const can = usePermissions()
   const p = useChartPalette()
+  const queryClient = useQueryClient()
+  const canAnalyze = can('contributor.analyze')
+  const canShare = can('contributor.share')
+  const canExport = can('contributor.export')
+  const [shareId, setShareId] = useState<number | null>(null)
+  const [aiReporting, setAiReporting] = useState(false)
+  const [modelSelectOpen, setModelSelectOpen] = useState(false)
+  const [comprehensivePdfOpen, setComprehensivePdfOpen] = useState(false)
+  const [comprehensivePdfExporting, setComprehensivePdfExporting] = useState(false)
+  const [pdfPeriodRange, setPdfPeriodRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null)
+  const [pdfTopN, setPdfTopN] = useState(10)
+  const [pdfQuadrantFilter, setPdfQuadrantFilter] = useState<string>('')
+  const [page, setPage] = useState(1)
+  const [reportId, setReportId] = useState<number | null>(null)
+  const reports = useQuery({
+    queryKey: ['contributor-board', 'reports', selectedRepo, page],
+    queryFn: () => listAIReports({ repo_name: selectedRepo, skip: (page - 1) * 10, limit: 10 }),
+    enabled: reportId === null,
+    retry: false,
+  })
+  const detail = useQuery({
+    queryKey: ['contributor-board', 'report', selectedRepo, reportId],
+    queryFn: () => getAIReportDetail(reportId!),
+    enabled: reportId !== null,
+    retry: false,
+  })
+  const active = reportId === null ? reports : detail
+  const selectedReport = detail.data
+
+  const handleGenerateAIReport = async (model: string | null, provider?: string | null) => {
+    if (!canAnalyze) return
+    try {
+      setAiReporting(true)
+      await generateAIReport({ report_type: 'adhoc', model, provider, repo_name: selectedRepo })
+      message.success('综合报告已生成')
+      setReportId(null)
+      setPage(1)
+      await queryClient.invalidateQueries({ queryKey: ['contributor-board', 'reports'] })
+    } catch (error) {
+      const detail = isAxiosError<{ detail?: string | { message?: string; detail?: string; suggested_action?: string } }>(error)
+        ? error.response?.data?.detail
+        : undefined
+      const msg = typeof detail === 'string' ? detail : detail?.message || detail?.detail
+      message.error(msg || 'AI 报告生成失败，请检查 LLM 配置')
+      if (typeof detail === 'object' && detail?.suggested_action) {
+        message.warning(`建议：${detail.suggested_action}`)
+      }
+    } finally {
+      setAiReporting(false)
+    }
+  }
+
+  const handleExportComprehensivePdf = async () => {
+    if (!canExport) return
+    try {
+      setComprehensivePdfExporting(true)
+      const blob = await exportComprehensivePdf({
+        repo_name: selectedRepo,
+        period_start: pdfPeriodRange?.[0]?.format('YYYY-MM-DD') || null,
+        period_end: pdfPeriodRange?.[1]?.format('YYYY-MM-DD') || null,
+        top_n: pdfTopN,
+        quadrant_filter: pdfQuadrantFilter || null,
+      })
+      const filename = `comprehensive_report_${new Date().toISOString().slice(0, 10)}.pdf`
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.click()
+      URL.revokeObjectURL(url)
+      message.success('综合 PDF 报告导出成功')
+      setComprehensivePdfOpen(false)
+    } catch {
+      message.error('导出综合 PDF 失败')
+    } finally {
+      setComprehensivePdfExporting(false)
+    }
+  }
+
+  const handleExportReportPdf = async (reportId: number) => {
+    if (!canExport) return
+    try {
+      const blob = await exportAIReportPdf(reportId)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `contributor_report_${reportId}_${new Date().toISOString().slice(0, 10)}.pdf`
+      a.click()
+      URL.revokeObjectURL(url)
+      message.success('报告 PDF 导出成功')
+    } catch {
+      message.error('报告 PDF 导出失败')
+    }
+  }
+
+  return (
+    <>
+      <div className="ws-command-bar cb-toolbar">
+        <div className="ws-command-bar__start">
+          <ContributorRepoSelect disabled={aiReporting || comprehensivePdfExporting} />
+          {reportId !== null && <Button onClick={() => setReportId(null)}>返回列表</Button>}
+        </div>
+        <div className="ws-command-bar__end">
+          {canExport && (<Button icon={<FilePdfOutlined className="cb-brand-text" />} onClick={() => setComprehensivePdfOpen(true)}>
+            导出综合 PDF
+          </Button>)}
+          {canAnalyze && (<Button type="primary" onClick={() => setModelSelectOpen(true)} loading={aiReporting}>
+            生成新报告
+          </Button>)}
+          <Button icon={<ReloadOutlined />} loading={active.isFetching && !active.isLoading} onClick={() => void active.refetch()}>刷新</Button>
+        </div>
+      </div>
+      <section className="ws-section-card cb-relative" aria-busy={active.isFetching}>
+        <div className="ws-section-body">
+          {active.isError ? (
+            <Alert type="error" showIcon message={reportId === null ? '报告列表加载失败' : '报告详情加载失败'}
+              action={<Button size="small" onClick={() => void active.refetch()}>重试</Button>} />
+          ) : active.isLoading ? (
+            <LoadingState label="正在加载综合报告..." />
+          ) : selectedReport ? (
+            <div>
+              <div className="cb-report-topbar">
+                <Space wrap>
+                  {canExport && (<Button size="small" icon={<FilePdfOutlined />} onClick={() => handleExportReportPdf(selectedReport.id)}>
+                    导出 PDF
+                  </Button>)}
+                  {canShare && (<Button size="small" icon={<ShareAltOutlined />} onClick={() => setShareId(selectedReport.id)}>
+                    管理分享
+                  </Button>)}
+                </Space>
+              </div>
+
+              {selectedReport.quality_status === 'degraded' && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  className="cb-form-field-block"
+                  message="报告为降级生成"
+                  description={
+                    `模型输出未通过完整性校验，本报告由统计快照确定性生成，结论仅作参考。` +
+                    (selectedReport.quality_issues?.length
+                      ? ` 质量问题：${selectedReport.quality_issues.join('、')}`
+                      : '')
+                  }
+                />
+              )}
+
+              <Descriptions column={{ xs: 1, sm: 2, lg: 3 }} size="small" className="cb-descriptions">
+                <Descriptions.Item label="报告名称">
+                  <Text strong>{selectedReport.report_name}</Text>
+                </Descriptions.Item>
+                <Descriptions.Item label="仓库">{selectedReport.repo_name || '全部仓库'}</Descriptions.Item>
+                <Descriptions.Item label="报告类型">
+                  <Tag>{selectedReport.report_type || 'adhoc'}</Tag>
+                </Descriptions.Item>
+                <Descriptions.Item label="模型">
+                  {selectedReport.llm_model ? <Tag color="purple">{selectedReport.llm_model}</Tag> : EMPTY_CELL}
+                </Descriptions.Item>
+                <Descriptions.Item label="置信度">
+                  {selectedReport.confidence_overall != null ? (
+                    <ConfidenceBullet
+                      ratio={selectedReport.confidence_overall}
+                      width={140}
+                      tone="auto"
+                      ariaLabel="报告置信度"
+                    />
+                  ) : EMPTY_CELL}
+                </Descriptions.Item>
+                <Descriptions.Item label="操作人">
+                  {selectedReport.generated_by || EMPTY_CELL}
+                </Descriptions.Item>
+                <Descriptions.Item label="生成时间">
+                  {formatTimezone(selectedReport.generated_at) || EMPTY_CELL}
+                </Descriptions.Item>
+              </Descriptions>
+
+              <div className="cb-report-badges">
+                {selectedReport.risk_level && (
+                  <Tag
+                    color={selectedReport.risk_level === 'low' ? 'green' : selectedReport.risk_level === 'medium' ? 'orange' : 'red'}
+                    className="cb-risk-tag"
+                  >
+                    风险等级: {selectedReport.risk_level === 'low' ? '低' : selectedReport.risk_level === 'medium' ? '中' : '高'}
+                  </Tag>
+                )}
+                {selectedReport.confidence_overall != null && (
+                  <div className="cb-confidence-meter">
+                    <Text type="secondary" className="cb-body-text">置信度</Text>
+                    <ConfidenceBullet
+                      ratio={selectedReport.confidence_overall}
+                      width={124}
+                      tone="auto"
+                      ariaLabel="报告综合置信度"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {selectedReport.executive_summary && (
+                <Alert
+                  message="Executive Summary"
+                  description={selectedReport.executive_summary}
+                  type="info"
+                  showIcon
+                  className="cb-form-field-block"
+                />
+              )}
+
+              {(() => {
+                const dimensions: Array<{ key: string; title: string; icon: React.ReactNode; color: string; tagColor: string; data?: AIAnalysisDimension | null }> = [
+                  { key: 'team_health', title: '团队健康度', icon: <HeartOutlined />, color: 'var(--brand-text, var(--brand-700))', tagColor: 'processing', data: selectedReport.team_health },
+                  { key: 'core_contributors', title: '核心贡献者', icon: <TeamOutlined />, color: 'var(--status-success)', tagColor: 'success', data: selectedReport.core_contributors },
+                  { key: 'new_contributors', title: '新晋贡献者', icon: <RocketOutlined />, color: 'var(--info-text, var(--brand-text, var(--brand-700)))', tagColor: 'blue', data: selectedReport.new_contributors },
+                  { key: 'improvement_areas', title: '改进方向', icon: <WarningOutlined />, color: 'var(--status-warning)', tagColor: 'warning', data: selectedReport.improvement_areas },
+                ]
+                const visibleDims = dimensions.filter(d => d.data?.content)
+                return visibleDims.length > 0 ? (
+                  <div className="cb-subsection">
+                    <div className="cb-report-dims-grid">
+                      {visibleDims.map(dim => (
+                        <div key={dim.key} className="cb-report-dim" style={{ borderTopColor: dim.color }}>
+                          <div className="cb-report-dim-title" style={{ color: dim.color }}>
+                            {dim.icon}
+                            <span>{dim.title}</span>
+                          </div>
+                          {dim.data!.metrics && Object.keys(dim.data!.metrics).length > 0 && (
+                            <div className="cb-report-dim-metrics">
+                              {Object.entries(dim.data!.metrics).map(([mk, mv]) => (
+                                <Tag key={mk} color={dim.tagColor} className="cb-tabular">
+                                  {mk}: <Text strong className="cb-body-text">{typeof mv === 'number' ? mv : String(mv)}</Text>
+                                </Tag>
+                              ))}
+                            </div>
+                          )}
+                          <MarkdownRenderer content={dim.data!.content} maxHeight={200} />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null
+              })()}
+
+              {selectedReport.top_contributors && selectedReport.top_contributors.length > 0 && (
+                <div className="cb-subsection">
+                  <div className="ws-section-header ws-section-header--plain">
+                    <div className="ws-section-header__copy">
+                      <div className="ws-section-title">
+                        <TrophyOutlined /> Top {selectedReport.top_contributors.length} 贡献者明细
+                      </div>
+                    </div>
+                  </div>
+                  <Table
+                    dataSource={selectedReport.top_contributors}
+                    rowKey="login"
+                    size="small"
+                    scroll={{ x: 'max-content' }}
+                    pagination={false}
+                    columns={[
+                      {
+                        title: '排名', width: 60, align: 'center' as const, onCell: tabularCell,
+                        render: (_: unknown, __: AITopContributor, idx: number) => (
+                          <Text strong className={idx < 3 ? 'cb-warning-text' : 'cb-empty-cell'}>#{idx + 1}</Text>
+                        ),
+                      },
+                      { title: '用户', dataIndex: 'login', width: 150, render: (v: string) => <Text strong>{v}</Text> },
+                      {
+                        title: '分数', dataIndex: 'score', width: 80, align: 'right' as const, onCell: tabularCell,
+                        render: (v: number) => (
+                          <Text strong className={v >= 70 ? 'cb-success-text' : v >= 40 ? 'cb-brand-text' : 'cb-warning-text'}>
+                            {v}
+                          </Text>
+                        ),
+                      },
+                      {
+                        title: '较上期', dataIndex: 'score_change', width: 110, align: 'right' as const, onCell: tabularCell,
+                        render: (v: number | null, r: AITopContributor) => {
+                          if (v == null) return EMPTY_CELL
+                          const rank = (r as AITopContributor & { rank_change?: number | null }).rank_change
+                          return (
+                            <div className="cb-login-cell">
+                              <Text className={v > 0 ? 'cb-success-text cb-meta-text' : v < 0 ? 'cb-danger-text cb-meta-text' : 'cb-meta-text'}>
+                                {v > 0 ? '+' : ''}{v.toFixed(2)} 分
+                              </Text>
+                              {rank != null && rank !== 0 && (
+                                <Text type="secondary" className="cb-meta-text">
+                                  排名 {rank > 0 ? `↑${rank}` : `↓${Math.abs(rank)}`}
+                                </Text>
+                              )}
+                            </div>
+                          )
+                        },
+                      },
+                      {
+                        title: '象限', dataIndex: 'quadrant', width: 100,
+                        render: (q: string) => q ? <Tag color={quadrantTagColors[q] || 'default'}>{quadrantLabels[q] || q}</Tag> : EMPTY_CELL,
+                      },
+                      { title: 'PR', dataIndex: 'pr_merged', width: 60, align: 'right' as const, onCell: tabularCell, render: (v: number | null) => v ?? EMPTY_CELL },
+                      { title: '提交', dataIndex: 'commit_count', width: 60, align: 'right' as const, onCell: tabularCell, render: (v: number | null) => v ?? EMPTY_CELL },
+                      { title: 'AI 客观评价', dataIndex: 'evaluation', ellipsis: true },
+                    ]}
+                  />
+                </div>
+              )}
+
+              {selectedReport.quadrant_analysis && (() => {
+                const qa = selectedReport.quadrant_analysis
+                const rows = qa.quadrants ? Object.entries(qa.quadrants).map(([k, v]) => (
+                  { key: k, quadrant: quadrantLabels[k] || k, count: v as number, pct: qa.total ? `${((v as number) / qa.total * 100).toFixed(1)}%` : '—' }
+                )) : []
+                const trends: Array<{ period: string; distribution: Record<string, number> }> = qa.trends || []
+                return (
+                  <div className="cb-subsection">
+                    <div className="ws-section-header ws-section-header--plain">
+                      <div className="ws-section-header__copy">
+                        <div className="ws-section-title">四象限分析</div>
+                      </div>
+                    </div>
+                    {qa.summary && <MarkdownRenderer content={qa.summary} />}
+                    {rows.length > 0 && (
+                      <Table
+                        dataSource={rows}
+                        rowKey="key"
+                        size="small"
+                        scroll={{ x: 'max-content' }}
+                        pagination={false}
+                        columns={[
+                          { title: '象限', dataIndex: 'quadrant', render: (v: string, r) => <Tag color={quadrantTagColors[r.key] || 'default'}>{v}</Tag> },
+                          { title: '人数', dataIndex: 'count', align: 'right' as const, onCell: tabularCell },
+                          { title: '占比', dataIndex: 'pct', align: 'right' as const, onCell: tabularCell },
+                        ]}
+                      />
+                    )}
+                    {trends.length > 1 && (
+                      <div className="cb-helper-copy">
+                        <Text strong className="cb-body-text">趋势变化</Text>
+                        {trends.map((t, i) => {
+                          const qColors = getQuadrantChartColors(p)
+                          const orderedKeys = [
+                            ...quadOrder.filter((k) => k in t.distribution),
+                            ...Object.keys(t.distribution).filter((k) => !quadOrder.includes(k)),
+                          ]
+                          const segments = orderedKeys.map((qkey) => ({
+                            key: qkey,
+                            label: quadrantLabels[qkey] || qkey,
+                            value: Number(t.distribution[qkey] || 0),
+                            color: qColors[qkey] || p.neutral,
+                          }))
+                          return (
+                            <div key={i} className="cb-trend-row">
+                              <Text type="secondary" className="cb-trend-period">{t.period}</Text>
+                              <div className="cb-trend-bars">
+                                <SegmentedRatioBar
+                                  segments={segments}
+                                  height={18}
+                                  ariaLabel={`${t.period} 四象限人数占比`}
+                                />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
+
+              {selectedReport.recommendations && selectedReport.recommendations.length > 0 && (
+                <div className="cb-subsection">
+                  <div className="ws-section-header ws-section-header--plain">
+                    <div className="ws-section-header__copy">
+                      <div className="ws-section-title">决策建议</div>
+                    </div>
+                  </div>
+                  <div className="cb-recommendation-list">
+                    {selectedReport.recommendations.map((rec, i) => {
+                      const text = typeof rec === 'string' ? rec : (rec?.description || rec?.title || JSON.stringify(rec))
+                      const isMarkdown = /\n|^- |\*\*|###/.test(text)
+                      return (
+                        <div key={i} className="cb-recommendation-item">
+                          <span className="cb-recommendation-index">{String(i + 1).padStart(2, '0')}</span>
+                          <div className="cb-recommendation-body">
+                            {isMarkdown ? (
+                              <MarkdownRenderer content={text} />
+                            ) : (
+                              <Text className="cb-body-text">{text}</Text>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {selectedReport.report_content && (
+                <div className="cb-subsection">
+                  <div className="ws-section-header ws-section-header--plain">
+                    <div className="ws-section-header__copy">
+                      <div className="ws-section-title">完整报告正文</div>
+                    </div>
+                  </div>
+                  <MarkdownRenderer content={selectedReport.report_content} maxHeight={800} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <Table
+              dataSource={reports.data?.reports ?? []}
+              rowKey="id"
+              size="small"
+              scroll={{ x: 'max-content' }}
+              locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 AI 综合报告" /> }}
+              pagination={{ pageSize: 10, current: page, total: reports.data?.total ?? 0, onChange: setPage, showSizeChanger: false, responsive: true }}
+              columns={[
+                { title: '报告名称', dataIndex: 'report_name', width: 200 },
+                { title: '仓库', dataIndex: 'repo_name', render: (value: string | null) => value || '全部仓库' },
+                { title: '类型', dataIndex: 'report_type', width: 100 },
+                {
+                  title: '置信度',
+                  dataIndex: 'confidence_overall',
+                  width: 136,
+                  render: (v: number | null) => v != null
+                    ? <ConfidenceBullet ratio={v} width={112} tone="auto" ariaLabel="AI 报告置信度" />
+                    : EMPTY_CELL,
+                },
+                { title: '模型', dataIndex: 'llm_model', width: 120, render: (v: string | null) => v || EMPTY_CELL },
+                { title: '操作人', dataIndex: 'generated_by', width: 100, render: (v: string | null) => v || EMPTY_CELL },
+                { title: '生成时间', render: (_: unknown, r: AIReportListItem) => formatTimezone(r.generated_at) || EMPTY_CELL, width: 180 },
+                {
+                  title: '操作',
+                  render: (_: unknown, r: AIReportListItem) => (
+                    <Space size={4}>
+                      <Button size="small" type="link" onClick={() => setReportId(r.id)}>查看</Button>
+                      {canExport && (<Button size="small" type="link" onClick={() => handleExportReportPdf(r.id)}>导出 PDF</Button>)}
+                      {canShare && (<Button size="small" type="link" onClick={() => setShareId(r.id)}>分享</Button>)}
+                    </Space>
+                  ),
+                  width: 220,
+                },
+              ]}
+            />
+          )}
+        </div>
+      </section>
+      {canShare && shareId !== null && (
+        <ContributorReportShareDialog reportId={shareId} canDownload={canExport} onClose={() => setShareId(null)} />
+      )}
+      {canAnalyze && modelSelectOpen && (
+        <ContributorModelDialog title="生成综合报告" onConfirm={handleGenerateAIReport} onClose={() => setModelSelectOpen(false)} />
+      )}
+      {canExport && (
+        <Modal
+          title={<span><FilePdfOutlined className="cb-brand-text cb-icon-gap" />导出综合 PDF 报告</span>}
+          open={comprehensivePdfOpen}
+          onOk={handleExportComprehensivePdf}
+          confirmLoading={comprehensivePdfExporting}
+          onCancel={() => setComprehensivePdfOpen(false)}
+          okText="导出"
+          cancelText="取消"
+          width={480}
+        >
+          <div>
+            <div className="cb-form-field-block">
+              <Text strong className="cb-form-field-label">时间范围（可选）</Text>
+              <DatePicker.RangePicker
+                value={pdfPeriodRange}
+                onChange={(range) => setPdfPeriodRange(range as [dayjs.Dayjs | null, dayjs.Dayjs | null] | null)}
+                className="cb-full-width"
+                placeholder={['开始日期', '结束日期']}
+              />
+              <div className="cb-helper-copy">留空表示全量数据</div>
+            </div>
+            <div className="cb-form-field-block">
+              <Text strong className="cb-form-field-label">Top N</Text>
+              <InputNumber
+                value={pdfTopN}
+                onChange={(v) => setPdfTopN(v ?? 10)}
+                min={1}
+                max={50}
+                className="cb-full-width"
+              />
+            </div>
+            <div>
+              <Text strong className="cb-form-field-label">象限筛选（可选，逗号分隔）</Text>
+              <Input
+                value={pdfQuadrantFilter}
+                onChange={(e) => setPdfQuadrantFilter(e.target.value)}
+                placeholder="如 INCENTIVE,ENCOURAGE；留空表示全部"
+              />
+              <div className="cb-helper-copy">
+                可选值: INCENTIVE / ENCOURAGE / IMPROVE / REPLACE
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function ContributorBoardSettingsPage() {
+  const { message } = App.useApp()
+  const can = usePermissions()
+  const queryClient = useQueryClient()
   const [activeSubTab, setActiveSubTab] = useState('current')
   const [activeVersion, setActiveVersion] = useState<ScoringVersion | null>(null)
   const [versions, setVersions] = useState<ScoringVersion[]>([])
-  const [, setVersionsTotal] = useState(0)
   const [snapshots, setSnapshots] = useState<ScoreSnapshot[]>([])
-  const [, setSnapshotsTotal] = useState(0)
   const [audits, setAudits] = useState<ScoreUpdateAudit[]>([])
-  const [, setAuditsTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [calculating, setCalculating] = useState(false)
   const [aiCalculating, setAiCalculating] = useState(false)
@@ -2101,76 +2409,56 @@ function ContributorBoardSettingsPage() {
   const [comparingVersion, setComparingVersion] = useState<number | null>(null)
   const [compareResult, setCompareResult] = useState<VersionCompareResult | null>(null)
   const [selectedSnapshot, setSelectedSnapshot] = useState<ScoreSnapshot | null>(null)
-  const [aiReporting, setAiReporting] = useState(false)
-  const [reportLoading, setReportLoading] = useState(false)
-  const [aiReports, setAiReports] = useState<AIReportListItem[]>([])
-  const [selectedReport, setSelectedReport] = useState<AIReportDetailType | null>(null)
   const [manualWeights, setManualWeights] = useState<Record<string, number>>({})
   const canAnalyze = can('contributor.analyze')
   const canEdit = can('contributor.edit')
   const canPublish = can('contributor.publish')
-  const canShare = can('contributor.share')
   const canExport = can('contributor.export')
-  const [shareId, setShareId] = useState<number | null>(null)
   const [applyMode, setApplyMode] = useState<'draft' | 'apply' | null>(null)
   const [savingWeights, setSavingWeights] = useState(false)
-  const [llmProviders, setLlmProviders] = useState<LLMProvider[]>([])
   const [modelSelectOpen, setModelSelectOpen] = useState(false)
-  const [pendingAction, setPendingAction] = useState<'ai-weights' | 'ai-report' | null>(null)
-  const [selectedModel, setSelectedModel] = useState<string | null>(null)
-  const [comprehensivePdfOpen, setComprehensivePdfOpen] = useState(false)
-  const [comprehensivePdfExporting, setComprehensivePdfExporting] = useState(false)
-  const [pdfPeriodRange, setPdfPeriodRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null)
-  const [pdfTopN, setPdfTopN] = useState(10)
-  const [pdfQuadrantFilter, setPdfQuadrantFilter] = useState<string>('')
+  const [settingsError, setSettingsError] = useState(false)
 
-  useEffect(() => {
-    loadAll().then()
-    if (can('system.read') && canAnalyze) void loadLlmProviders()
-  }, [can, canAnalyze])
-
-  useEffect(() => {
-    window.addEventListener('settings-updated', loadAll)
-    return () => window.removeEventListener('settings-updated', loadAll)
-  }, [])
-
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
+    setSettingsError(false)
     try {
-      const [av, vs, ss, au, st, reports] = await Promise.all([
-        getActiveScoringVersion().catch(() => null),
-        listScoringVersions().catch(() => ({ versions: [], total: 0 })),
-        listScoreSnapshots().catch(() => ({ snapshots: [], total: 0 })),
-        listScoreAuditLogs().catch(() => ({ audits: [], total: 0 })),
-        getContributorBoardSettings().catch(() => null),
-        listAIReports({ skip: 0, limit: 50 }).catch(() => ({ reports: [], total: 0 })),
-      ])
+      const [av, vs, ss, au, st] = await queryClient.fetchQuery({
+        queryKey: ['contributor-board', 'settings'],
+        staleTime: 0,
+        retry: false,
+        queryFn: () => Promise.all([
+          getActiveScoringVersion(),
+          listScoringVersions(),
+          listScoreSnapshots(),
+          listScoreAuditLogs(),
+          getContributorBoardSettings(),
+        ]),
+      })
+      if (!Array.isArray(vs?.versions) || !Array.isArray(ss?.snapshots) || !Array.isArray(au?.audits)
+          || !st?.scoring_weights || (av && !av.weights)) {
+        throw new Error('分析设置数据不完整')
+      }
       setActiveVersion(av)
       setVersions(vs.versions)
-      setVersionsTotal(vs.total)
       setSnapshots(ss.snapshots)
-      setSnapshotsTotal(ss.total)
       setAudits(au.audits)
-      setAuditsTotal(au.total)
       setSettings(st)
-      setAiReports(reports.reports)
-      if (st) {
-        setManualWeights({ ...st.scoring_weights } as Record<string, number>)
-      }
+      setManualWeights({ ...st.scoring_weights } as Record<string, number>)
+    } catch {
+      setSettingsError(true)
     } finally {
       setLoading(false)
     }
-  }
+  }, [queryClient])
 
-  const loadLlmProviders = async () => {
-    try {
-      const providers = await getLLMProviders()
-      setLlmProviders(providers)
-    } catch {
-      setLlmProviders([])
-    }
-  }
+  useEffect(() => {
+    void loadAll()
+    window.addEventListener('settings-updated', loadAll)
+    return () => window.removeEventListener('settings-updated', loadAll)
+  }, [loadAll])
 
   const handleAutoWeights = async () => {
+    if (!canEdit || !canAnalyze) return
     try {
       setCalculating(true)
       const result = await calculateAutoWeights() as AutoWeightsResult
@@ -2192,13 +2480,8 @@ function ContributorBoardSettingsPage() {
     }
   }
 
-  const handleAIWeightsClick = () => {
-    setPendingAction('ai-weights')
-    setSelectedModel(null)
-    setModelSelectOpen(true)
-  }
-
   const handleAIWeights = async (model: string | null, provider?: string | null) => {
+    if (!canEdit || !canAnalyze) return
     try {
       setAiCalculating(true)
       const result = await aiAnalyzeWeights({ model, provider }) as AutoWeightsResult
@@ -2244,45 +2527,8 @@ function ContributorBoardSettingsPage() {
     }
   }
 
-  const handleGenerateAIReportClick = () => {
-    setPendingAction('ai-report')
-    setSelectedModel(null)
-    setModelSelectOpen(true)
-  }
-
-  const handleGenerateAIReport = async (model: string | null, provider?: string | null) => {
-    try {
-      setAiReporting(true)
-      const report = await generateAIReport({ report_type: 'adhoc', model, provider }) as AIReportListItem
-      message.success(`AI 综合分析报告生成成功 (报告: ${report.report_name})`)
-      await loadAll()
-    } catch (error) {
-      const detail = isAxiosError<{ detail?: string | { message?: string; detail?: string; suggested_action?: string } }>(error)
-        ? error.response?.data?.detail
-        : undefined
-      const msg = typeof detail === 'string' ? detail : detail?.message || detail?.detail
-      message.error(msg || 'AI 报告生成失败，请检查 LLM 配置')
-      if (typeof detail === 'object' && detail?.suggested_action) {
-        message.warning(`建议：${detail.suggested_action}`)
-      }
-    } finally {
-      setAiReporting(false)
-    }
-  }
-
-  const handleLoadReportDetail = async (reportId: number) => {
-    try {
-      setReportLoading(true)
-      const detail = await getAIReportDetail(reportId) as AIReportDetailType
-      setSelectedReport(detail)
-    } catch {
-      message.error('加载报告详情失败')
-    } finally {
-      setReportLoading(false)
-    }
-  }
-
   const handleExportByVersion = async (versionId: number, _format: 'pdf') => {
+    if (!canExport) return
     try {
       setExporting(true)
       const blob = await exportPdfByVersion(versionId)
@@ -2301,60 +2547,39 @@ function ContributorBoardSettingsPage() {
     }
   }
 
-  const handleExportComprehensivePdf = async () => {
+  const handlePublish = async (version: ScoringVersion) => {
+    if (!canPublish) return
+    const draft = version.status === 'draft'
     try {
-      setComprehensivePdfExporting(true)
-      const blob = await exportComprehensivePdf({
-        period_start: pdfPeriodRange?.[0]?.format('YYYY-MM-DD') || null,
-        period_end: pdfPeriodRange?.[1]?.format('YYYY-MM-DD') || null,
-        top_n: pdfTopN,
-        quadrant_filter: pdfQuadrantFilter || null,
-      })
-      const filename = `comprehensive_report_${new Date().toISOString().slice(0, 10)}.pdf`
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.click()
-      URL.revokeObjectURL(url)
-      message.success('综合 PDF 报告导出成功')
-      setComprehensivePdfOpen(false)
-    } catch {
-      message.error('导出综合 PDF 失败')
-    } finally {
-      setComprehensivePdfExporting(false)
-    }
-  }
-
-  const handleExportReportPdf = async (reportId: number) => {
-    try {
-      const blob = await exportAIReportPdf(reportId)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `contributor_report_${reportId}_${new Date().toISOString().slice(0, 10)}.pdf`
-      a.click()
-      URL.revokeObjectURL(url)
-      message.success('报告 PDF 导出成功')
-    } catch {
-      message.error('报告 PDF 导出失败')
-    }
-  }
-
-  const handleRollback = async (versionId: number) => {
-    try {
-      setApplying(versionId)
-      await rollbackScoringVersion(versionId)
-      message.success('回滚成功，已重新计算所有分数')
+      setApplying(version.id)
+      if (draft) await applyScoringVersion(version.id)
+      else await rollbackScoringVersion(version.id)
+      message.success(draft ? '版本已应用' : '版本已回滚')
       await loadAll()
     } catch {
-      message.error('回滚失败')
+      message.error(draft ? '应用失败' : '回滚失败')
     } finally {
       setApplying(null)
     }
   }
 
+  const handleSnapshot = async (versionId: number) => {
+    if (!can('contributor.snapshot')) return
+    try {
+      const snapshot = await generateScoreSnapshot(versionId)
+      if (!snapshot) {
+        message.warning('未生成快照')
+        return
+      }
+      message.success('快照生成成功')
+      await loadAll()
+    } catch {
+      message.error('生成快照失败')
+    }
+  }
+
   const handleRecalculate = async () => {
+    if (!canEdit) return
     try {
       await recalculateScores()
       message.success('分数重算完成')
@@ -2405,7 +2630,12 @@ function ContributorBoardSettingsPage() {
 
   if (loading) return <LoadingState label="正在加载分析设置..." />
 
-  const enabledLlmProviders = llmProviders.filter(prov => prov.enabled && prov.api_key_configured)
+  if (settingsError) return (
+    <Alert type="error" showIcon message="分析设置加载失败" action={<Button size="small" onClick={() => {
+      setLoading(true)
+      void loadAll()
+    }}>重试</Button>} />
+  )
   const versionSelectOptions = versions.map(v => ({
     label: `${v.version}（${METHOD_CONFIG[v.method]?.label || v.method}）`,
     value: v.id,
@@ -2488,45 +2718,17 @@ function ContributorBoardSettingsPage() {
             </div>
           </div>
 
-          <div className="cb-subsection">
-            <div className="cb-two-col-hairline">
-              <div className="cb-col-pane">
-                <Space wrap>
-                  {canAnalyze && canEdit && (<Button type="primary" onClick={handleAutoWeights} loading={calculating}>
-                    自动算权
-                  </Button>)}
-                  {canAnalyze && canEdit && (<Button onClick={handleAIWeightsClick} loading={aiCalculating} className="cb-accent-soft-btn">
-                    AI 评权
-                  </Button>)}
-                  {canEdit && (<Button onClick={handleRecalculate} danger ghost>
-                    仅重算分数
-                  </Button>)}
-                  {canAnalyze && (<Button onClick={handleGenerateAIReportClick} loading={aiReporting} type="primary">
-                    📑 AI 综合报告
-                  </Button>)}
-                </Space>
-                <div className="cb-helper-copy">
-                  自动算权基于熵权法，AI 评权调用大模型分析数据分布，AI 综合报告生成多周期决策分析
-                </div>
-              </div>
-              <div className="cb-col-pane">
-                <Space wrap>
-                  <Text strong>当前版本</Text>
-                  {activeVersion?.version ? <Tag color="green">{activeVersion.version}</Tag> : EMPTY_CELL}
-                  {activeVersion && (
-                    <Tag color={METHOD_CONFIG[activeVersion.method]?.color}>
-                      {METHOD_CONFIG[activeVersion.method]?.emoji} {METHOD_CONFIG[activeVersion.method]?.label}
-                    </Tag>
-                  )}
-                </Space>
-                <div className="cb-helper-copy">
-                  {activeVersion?.activated_at ? `生效于 ${activeVersion.activated_at.slice(0, 10)}` : '尚未生效'}
-                </div>
-              </div>
+          {canEdit && (
+            <div className="cb-subsection">
+              <Space wrap>
+                {canAnalyze && <Button type="primary" onClick={handleAutoWeights} loading={calculating}>自动算权</Button>}
+                {canAnalyze && <Button onClick={() => setModelSelectOpen(true)} loading={aiCalculating}>AI 评权</Button>}
+                <Button onClick={handleRecalculate} danger>仅重算分数</Button>
+              </Space>
             </div>
-          </div>
+          )}
 
-          {settings && (
+          {settings && canEdit && (
             <div className="cb-subsection">
               <div className="ws-section-header ws-section-header--plain">
                 <div className="ws-section-header__copy">
@@ -2659,14 +2861,14 @@ function ContributorBoardSettingsPage() {
                           <Button
                             size="small"
                             className="cb-apply-btn"
-                            onClick={() => handleRollback(v.id)}
+                            onClick={() => handlePublish(v)}
                             loading={applying === v.id}
                           >
                             {v.status === 'draft' ? '应用' : '回滚'}
                           </Button>
                         )}
                         {canExport && (<Button size="small" type="link" onClick={() => handleExportByVersion(v.id, 'pdf')}>导出 PDF</Button>)}
-                        {can('contributor.snapshot') && (<Button size="small" type="link" onClick={() => generateScoreSnapshot(v.id).then(r => { if (r) { message.success('快照生成成功'); loadAll(); } })}>生成快照</Button>)}
+                        {can('contributor.snapshot') && (<Button size="small" type="link" onClick={() => void handleSnapshot(v.id)}>生成快照</Button>)}
                       </Space>
                     </div>
                     <div className="cb-timeline-meta">
@@ -2904,383 +3106,18 @@ function ContributorBoardSettingsPage() {
         </div>
       ),
     },
-    {
-      key: 'ai-report',
-      label: 'AI 综合报告',
-      children: (
-        <div>
-          <div className="cb-subsection">
-            <div className="ws-section-header ws-section-header--plain">
-              <div className="ws-section-header__copy">
-                <div className="ws-section-title">生成 AI 综合分析报告</div>
-                <div className="ws-section-subtitle">
-                  基于多周期四象限数据，调用大模型生成团队健康度分析和决策建议
-                </div>
-              </div>
-              <div className="ws-section-actions">
-                {canExport && (<Button icon={<FilePdfOutlined className="cb-brand-text" />} onClick={() => setComprehensivePdfOpen(true)}>
-                  导出综合 PDF
-                </Button>)}
-                {canAnalyze && (<Button type="primary" onClick={handleGenerateAIReportClick} loading={aiReporting}>
-                  生成新报告
-                </Button>)}
-              </div>
-            </div>
-          </div>
-
-          <div className="cb-subsection cb-relative" aria-busy={reportLoading}>
-            {reportLoading && <RefreshProgress label="正在加载报告详情" />}
-            {selectedReport ? (
-              <div>
-                <div className="cb-report-topbar">
-                  <Button size="small" onClick={() => setSelectedReport(null)}>
-                    ← 返回列表
-                  </Button>
-                  <Space>
-                    {canExport && (<Button size="small" icon={<FilePdfOutlined />} onClick={() => handleExportReportPdf(selectedReport.id)}>
-                      导出 PDF
-                    </Button>)}
-                    {canShare && (<Button size="small" icon={<ShareAltOutlined />} onClick={() => setShareId(selectedReport.id)}>
-                      管理分享
-                    </Button>)}
-                  </Space>
-                </div>
-
-                {selectedReport.quality_status === 'degraded' && (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    className="cb-form-field-block"
-                    message="报告为降级生成"
-                    description={
-                      `模型输出未通过完整性校验，本报告由统计快照确定性生成，结论仅作参考。` +
-                      (selectedReport.quality_issues?.length
-                        ? ` 质量问题：${selectedReport.quality_issues.join('、')}`
-                        : '')
-                    }
-                  />
-                )}
-
-                <Descriptions column={3} size="small" className="cb-descriptions">
-                  <Descriptions.Item label="报告名称">
-                    <Text strong>{selectedReport.report_name}</Text>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="报告类型">
-                    <Tag>{selectedReport.report_type || 'adhoc'}</Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="模型">
-                    {selectedReport.llm_model ? <Tag color="purple">{selectedReport.llm_model}</Tag> : EMPTY_CELL}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="置信度">
-                    {selectedReport.confidence_overall != null ? (
-                      <ConfidenceBullet
-                        ratio={selectedReport.confidence_overall}
-                        width={140}
-                        tone="auto"
-                        ariaLabel="报告置信度"
-                      />
-                    ) : EMPTY_CELL}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="操作人">
-                    {selectedReport.generated_by || EMPTY_CELL}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="生成时间">
-                    {formatTimezone(selectedReport.generated_at) || EMPTY_CELL}
-                  </Descriptions.Item>
-                </Descriptions>
-
-                <div className="cb-report-badges">
-                  {selectedReport.risk_level && (
-                    <Tag
-                      color={selectedReport.risk_level === 'low' ? 'green' : selectedReport.risk_level === 'medium' ? 'orange' : 'red'}
-                      className="cb-risk-tag"
-                    >
-                      风险等级: {selectedReport.risk_level === 'low' ? '低' : selectedReport.risk_level === 'medium' ? '中' : '高'}
-                    </Tag>
-                  )}
-                  {selectedReport.confidence_overall != null && (
-                    <div className="cb-confidence-meter">
-                      <Text type="secondary" className="cb-body-text">置信度</Text>
-                      <ConfidenceBullet
-                        ratio={selectedReport.confidence_overall}
-                        width={124}
-                        tone="auto"
-                        ariaLabel="报告综合置信度"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {selectedReport.executive_summary && (
-                  <Alert
-                    message="Executive Summary"
-                    description={selectedReport.executive_summary}
-                    type="info"
-                    showIcon
-                    className="cb-form-field-block"
-                  />
-                )}
-
-                {(() => {
-                  const dimensions: Array<{ key: string; title: string; icon: React.ReactNode; color: string; tagColor: string; data?: AIAnalysisDimension | null }> = [
-                    { key: 'team_health', title: '团队健康度', icon: <HeartOutlined />, color: 'var(--brand-text, var(--brand-700))', tagColor: 'processing', data: selectedReport.team_health },
-                    { key: 'core_contributors', title: '核心贡献者', icon: <TeamOutlined />, color: 'var(--status-success)', tagColor: 'success', data: selectedReport.core_contributors },
-                    { key: 'new_contributors', title: '新晋贡献者', icon: <RocketOutlined />, color: 'var(--info-text, var(--brand-text, var(--brand-700)))', tagColor: 'blue', data: selectedReport.new_contributors },
-                    { key: 'improvement_areas', title: '改进方向', icon: <WarningOutlined />, color: 'var(--status-warning)', tagColor: 'warning', data: selectedReport.improvement_areas },
-                  ]
-                  const visibleDims = dimensions.filter(d => d.data?.content)
-                  return visibleDims.length > 0 ? (
-                    <div className="cb-subsection">
-                      <div className="cb-report-dims-grid">
-                        {visibleDims.map(dim => (
-                          <div key={dim.key} className="cb-report-dim" style={{ borderTopColor: dim.color }}>
-                            <div className="cb-report-dim-title" style={{ color: dim.color }}>
-                              {dim.icon}
-                              <span>{dim.title}</span>
-                            </div>
-                            {dim.data!.metrics && Object.keys(dim.data!.metrics).length > 0 && (
-                              <div className="cb-report-dim-metrics">
-                                {Object.entries(dim.data!.metrics).map(([mk, mv]) => (
-                                  <Tag key={mk} color={dim.tagColor} className="cb-tabular">
-                                    {mk}: <Text strong className="cb-body-text">{typeof mv === 'number' ? mv : String(mv)}</Text>
-                                  </Tag>
-                                ))}
-                              </div>
-                            )}
-                            <MarkdownRenderer content={dim.data!.content} maxHeight={200} />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null
-                })()}
-
-                {selectedReport.top_contributors && selectedReport.top_contributors.length > 0 && (
-                  <div className="cb-subsection">
-                    <div className="ws-section-header ws-section-header--plain">
-                      <div className="ws-section-header__copy">
-                        <div className="ws-section-title">
-                          <TrophyOutlined /> Top {selectedReport.top_contributors.length} 贡献者明细
-                        </div>
-                      </div>
-                    </div>
-                    <Table
-                      dataSource={selectedReport.top_contributors}
-                      rowKey="login"
-                      size="small"
-                      scroll={{ x: 'max-content' }}
-                      pagination={false}
-                      columns={[
-                        {
-                          title: '排名', width: 60, align: 'center' as const, onCell: tabularCell,
-                          render: (_: unknown, __: AITopContributor, idx: number) => (
-                            <Text strong className={idx < 3 ? 'cb-warning-text' : 'cb-empty-cell'}>#{idx + 1}</Text>
-                          ),
-                        },
-                        { title: '用户', dataIndex: 'login', width: 150, render: (v: string) => <Text strong>{v}</Text> },
-                        {
-                          title: '分数', dataIndex: 'score', width: 80, align: 'right' as const, onCell: tabularCell,
-                          render: (v: number) => (
-                            <Text strong className={v >= 70 ? 'cb-success-text' : v >= 40 ? 'cb-brand-text' : 'cb-warning-text'}>
-                              {v}
-                            </Text>
-                          ),
-                        },
-                        {
-                          title: '较上期', dataIndex: 'score_change', width: 110, align: 'right' as const, onCell: tabularCell,
-                          render: (v: number | null, r: AITopContributor) => {
-                            if (v == null) return EMPTY_CELL
-                            const rank = (r as AITopContributor & { rank_change?: number | null }).rank_change
-                            return (
-                              <div className="cb-login-cell">
-                                <Text className={v > 0 ? 'cb-success-text cb-meta-text' : v < 0 ? 'cb-danger-text cb-meta-text' : 'cb-meta-text'}>
-                                  {v > 0 ? '+' : ''}{v.toFixed(2)} 分
-                                </Text>
-                                {rank != null && rank !== 0 && (
-                                  <Text type="secondary" className="cb-meta-text">
-                                    排名 {rank > 0 ? `↑${rank}` : `↓${Math.abs(rank)}`}
-                                  </Text>
-                                )}
-                              </div>
-                            )
-                          },
-                        },
-                        {
-                          title: '象限', dataIndex: 'quadrant', width: 100,
-                          render: (q: string) => q ? <Tag color={quadrantTagColors[q] || 'default'}>{quadrantLabels[q] || q}</Tag> : EMPTY_CELL,
-                        },
-                        { title: 'PR', dataIndex: 'pr_merged', width: 60, align: 'right' as const, onCell: tabularCell, render: (v: number | null) => v ?? EMPTY_CELL },
-                        { title: '提交', dataIndex: 'commit_count', width: 60, align: 'right' as const, onCell: tabularCell, render: (v: number | null) => v ?? EMPTY_CELL },
-                        { title: 'AI 客观评价', dataIndex: 'evaluation', ellipsis: true },
-                      ]}
-                    />
-                  </div>
-                )}
-
-                {selectedReport.quadrant_analysis && (() => {
-                  const qa = selectedReport.quadrant_analysis
-                  const rows = qa.quadrants ? Object.entries(qa.quadrants).map(([k, v]) => (
-                    { key: k, quadrant: quadrantLabels[k] || k, count: v as number, pct: qa.total ? `${((v as number) / qa.total * 100).toFixed(1)}%` : '—' }
-                  )) : []
-                  const trends: Array<{ period: string; distribution: Record<string, number> }> = qa.trends || []
-                  return (
-                    <div className="cb-subsection">
-                      <div className="ws-section-header ws-section-header--plain">
-                        <div className="ws-section-header__copy">
-                          <div className="ws-section-title">四象限分析</div>
-                        </div>
-                      </div>
-                      {qa.summary && <MarkdownRenderer content={qa.summary} />}
-                      {rows.length > 0 && (
-                        <Table
-                          dataSource={rows}
-                          rowKey="key"
-                          size="small"
-                          scroll={{ x: 'max-content' }}
-                          pagination={false}
-                          columns={[
-                            { title: '象限', dataIndex: 'quadrant', render: (v: string, r) => <Tag color={quadrantTagColors[r.key] || 'default'}>{v}</Tag> },
-                            { title: '人数', dataIndex: 'count', align: 'right' as const, onCell: tabularCell },
-                            { title: '占比', dataIndex: 'pct', align: 'right' as const, onCell: tabularCell },
-                          ]}
-                        />
-                      )}
-                      {trends.length > 1 && (
-                        <div className="cb-helper-copy">
-                          <Text strong className="cb-body-text">趋势变化</Text>
-                          {trends.map((t, i) => {
-                            const qColors = getQuadrantChartColors(p)
-                            const orderedKeys = [
-                              ...quadOrder.filter((k) => k in t.distribution),
-                              ...Object.keys(t.distribution).filter((k) => !quadOrder.includes(k)),
-                            ]
-                            const segments = orderedKeys.map((qkey) => ({
-                              key: qkey,
-                              label: quadrantLabels[qkey] || qkey,
-                              value: Number(t.distribution[qkey] || 0),
-                              color: qColors[qkey] || p.neutral,
-                            }))
-                            return (
-                              <div key={i} className="cb-trend-row">
-                                <Text type="secondary" className="cb-trend-period">{t.period}</Text>
-                                <div className="cb-trend-bars">
-                                  <SegmentedRatioBar
-                                    segments={segments}
-                                    height={18}
-                                    ariaLabel={`${t.period} 四象限人数占比`}
-                                  />
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })()}
-
-                {selectedReport.recommendations && selectedReport.recommendations.length > 0 && (
-                  <div className="cb-subsection">
-                    <div className="ws-section-header ws-section-header--plain">
-                      <div className="ws-section-header__copy">
-                        <div className="ws-section-title">决策建议</div>
-                      </div>
-                    </div>
-                    <div className="cb-recommendation-list">
-                      {selectedReport.recommendations.map((rec, i) => {
-                        const text = typeof rec === 'string' ? rec : (rec?.description || rec?.title || JSON.stringify(rec))
-                        const isMarkdown = /\n|^- |\*\*|###/.test(text)
-                        return (
-                          <div key={i} className="cb-recommendation-item">
-                            <span className="cb-recommendation-index">{String(i + 1).padStart(2, '0')}</span>
-                            <div className="cb-recommendation-body">
-                              {isMarkdown ? (
-                                <MarkdownRenderer content={text} />
-                              ) : (
-                                <Text className="cb-body-text">{text}</Text>
-                              )}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {selectedReport.report_content && (
-                  <div className="cb-subsection">
-                    <div className="ws-section-header ws-section-header--plain">
-                      <div className="ws-section-header__copy">
-                        <div className="ws-section-title">完整报告正文</div>
-                      </div>
-                    </div>
-                    <MarkdownRenderer content={selectedReport.report_content} maxHeight={800} />
-                  </div>
-                )}
-              </div>
-            ) : (
-              <Table
-                dataSource={aiReports}
-                rowKey="id"
-                size="small"
-                scroll={{ x: 'max-content' }}
-                locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 AI 综合报告" /> }}
-                pagination={{ pageSize: 10 }}
-                columns={[
-                  { title: '报告名称', dataIndex: 'report_name', width: 200 },
-                  { title: '类型', dataIndex: 'report_type', width: 100 },
-                  {
-                    title: '置信度',
-                    dataIndex: 'confidence_overall',
-                    width: 136,
-                    render: (v: number | null) => v != null
-                      ? <ConfidenceBullet ratio={v} width={112} tone="auto" ariaLabel="AI 报告置信度" />
-                      : EMPTY_CELL,
-                  },
-                  { title: '模型', dataIndex: 'llm_model', width: 120, render: (v: string | null) => v || EMPTY_CELL },
-                  { title: '操作人', dataIndex: 'generated_by', width: 100, render: (v: string | null) => v || EMPTY_CELL },
-                  { title: '生成时间', render: (_: unknown, r: AIReportListItem) => formatTimezone(r.generated_at) || EMPTY_CELL, width: 180 },
-                  {
-                    title: '操作',
-                    render: (_: unknown, r: AIReportListItem) => (
-                      <Space size={4}>
-                        <Button size="small" type="link" onClick={() => handleLoadReportDetail(r.id)}>查看</Button>
-                        {canExport && (<Button size="small" type="link" onClick={() => handleExportReportPdf(r.id)}>导出 PDF</Button>)}
-                        {canShare && (<Button size="small" type="link" onClick={() => setShareId(r.id)}>分享</Button>)}
-                      </Space>
-                    ),
-                    width: 220,
-                  },
-                ]}
-              />
-            )}
-          </div>
-        </div>
-      ),
-    },
   ]
 
   return (
     <section className="ws-section-card cb-settings-shell cb-relative" aria-busy={calculating}>
       {calculating && <RefreshProgress label="正在计算权重" />}
-      <div className="ws-section-header">
-        <div className="ws-section-header__copy">
-          <div className="ws-section-title">
-            <SettingOutlined className="cb-brand-text" />
-            <span>贡献者分析设置</span>
-          </div>
-        </div>
-      </div>
       <div className="ws-section-body">
         <Tabs activeKey={activeSubTab} onChange={setActiveSubTab} items={settingsTabItems} />
       </div>
 
-      {canShare && shareId !== null && (
-        <ContributorReportShareDialog reportId={shareId} canDownload={canExport} onClose={() => setShareId(null)} />
-      )}
       <Modal
         title="确认保存权重"
-        open={applyMode !== null}
+        open={canEdit && applyMode !== null}
         onCancel={() => setApplyMode(null)}
         footer={[
           <Button key="draft" onClick={() => void handleConfirmSaveWeights(false)}>仅创建（草稿）</Button>,
@@ -3302,121 +3139,9 @@ function ContributorBoardSettingsPage() {
         )}
       </Modal>
 
-      <Modal
-        title={pendingAction === 'ai-weights' ? '选择 AI 模型 - AI 评权' : '选择 AI 模型 - 生成报告'}
-        open={modelSelectOpen}
-        onCancel={() => setModelSelectOpen(false)}
-        footer={[
-          <Button key="cancel" onClick={() => setModelSelectOpen(false)}>取消</Button>,
-          <Button
-            key="confirm"
-            type="primary"
-            loading={pendingAction === 'ai-weights' ? aiCalculating : aiReporting}
-            disabled={!selectedModel && llmProviders.length > 0}
-            onClick={() => {
-              setModelSelectOpen(false)
-              let parsedModel: string | null = null
-              let parsedProvider: string | null = null
-              if (selectedModel) {
-                const sep = selectedModel.lastIndexOf('::')
-                parsedProvider = sep > 0 ? selectedModel.slice(0, sep) : null
-                parsedModel = sep > 0 ? selectedModel.slice(sep + 2) : selectedModel
-              }
-              if (pendingAction === 'ai-weights') {
-                handleAIWeights(parsedModel, parsedProvider)
-              } else if (pendingAction === 'ai-report') {
-                handleGenerateAIReport(parsedModel, parsedProvider)
-              }
-            }}
-          >
-            确认执行
-          </Button>,
-        ]}
-      >
-        <div className="cb-form-field-block">
-          <Text type="secondary">选择一个可用的大模型执行操作。未选择时将使用系统默认激活的模型。</Text>
-        </div>
-        {llmProviders.length === 0 ? (
-          <Alert
-            message="无可用的 LLM 提供商"
-            description="请先在「系统配置 → LLM 配置」中添加并启用至少一个 LLM 提供商。"
-            type="warning"
-            showIcon
-          />
-        ) : (
-          <Select
-            className="cb-full-width"
-            placeholder="选择模型（留空使用默认激活模型）"
-            value={selectedModel || undefined}
-            onChange={v => setSelectedModel(v || null)}
-            allowClear
-            options={enabledLlmProviders.map(prov => ({
-              value: `${prov.provider}::${prov.default_model}`,
-              label: (
-                <Space>
-                  <Tag color={prov.is_active ? 'gold' : 'blue'}>{prov.display_name}</Tag>
-                  <Text type="secondary">{prov.default_model}</Text>
-                  {prov.is_active && <Tag color="gold">默认</Tag>}
-                </Space>
-              ),
-            }))}
-          />
-        )}
-        {enabledLlmProviders.length === 0 && llmProviders.length > 0 && (
-          <Alert
-            message="没有已启用且配置 API Key 的模型"
-            description="所有已配置的模型都未启用或未配置 API Key，请先在「系统配置 → LLM 配置」中完善配置。"
-            type="error"
-            showIcon
-            className="cb-sort-rules-list"
-          />
-        )}
-      </Modal>
-
-      <Modal
-        title={<span><FilePdfOutlined className="cb-brand-text cb-icon-gap" />导出综合 PDF 报告</span>}
-        open={comprehensivePdfOpen}
-        onOk={handleExportComprehensivePdf}
-        confirmLoading={comprehensivePdfExporting}
-        onCancel={() => setComprehensivePdfOpen(false)}
-        okText="导出"
-        cancelText="取消"
-        width={480}
-      >
-        <div>
-          <div className="cb-form-field-block">
-            <Text strong className="cb-form-field-label">时间范围（可选）</Text>
-            <DatePicker.RangePicker
-              value={pdfPeriodRange}
-              onChange={(range) => setPdfPeriodRange(range as [dayjs.Dayjs | null, dayjs.Dayjs | null] | null)}
-              className="cb-full-width"
-              placeholder={['开始日期', '结束日期']}
-            />
-            <div className="cb-helper-copy">留空表示全量数据</div>
-          </div>
-          <div className="cb-form-field-block">
-            <Text strong className="cb-form-field-label">Top N</Text>
-            <InputNumber
-              value={pdfTopN}
-              onChange={(v) => setPdfTopN(v ?? 10)}
-              min={1}
-              max={50}
-              className="cb-full-width"
-            />
-          </div>
-          <div>
-            <Text strong className="cb-form-field-label">象限筛选（可选，逗号分隔）</Text>
-            <Input
-              value={pdfQuadrantFilter}
-              onChange={(e) => setPdfQuadrantFilter(e.target.value)}
-              placeholder="如 INCENTIVE,ENCOURAGE；留空表示全部"
-            />
-            <div className="cb-helper-copy">
-              可选值: INCENTIVE / ENCOURAGE / IMPROVE / REPLACE
-            </div>
-          </div>
-        </div>
-      </Modal>
+      {canAnalyze && canEdit && modelSelectOpen && (
+        <ContributorModelDialog title="AI 评权" onConfirm={handleAIWeights} onClose={() => setModelSelectOpen(false)} />
+      )}
     </section>
   )
 }
@@ -3426,12 +3151,18 @@ function ContributorBoardSettingsPage() {
 /* ------------------------------------------------------------------ */
 
 function ContributorDetailPage() {
-  const { message } = App.useApp()
+  const can = usePermissions()
+  const { login } = useParams<{ login: string }>()
+  if (!can('contributor.read')) return <Result status="403" title="无权查看贡献者分析" />
+  return <ContributorProfile key={login} login={login} />
+}
+
+function ContributorProfile({ login }: { login?: string }) {
   const p = useChartPalette()
   const navigate = useNavigate()
-  const { login } = useParams<{ login: string }>()
-  const [referrerTab, setReferrerTab] = useState<string | null>(null)
-  const [referrerRepo, setReferrerRepo] = useState<string | null>(null)
+  const source = useLocation().state?.contributorFrom
+  const repo = useContributorRepo()
+  const [detailError, setDetailError] = useState(false)
   const [detail, setDetail] = useState<ContributorDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [policy, setPolicy] = useState<PolicyResult | null>(null)
@@ -3447,9 +3178,13 @@ function ContributorDetailPage() {
   const loadAll = useCallback(async () => {
     if (!login) return
     setLoading(true)
+    setDetailError(false)
     try {
       const [detailData, policyData, trendData, heatmapData, distData, timelineData] = await Promise.all([
-        getContributorDetail(login, 3650).catch(() => null),
+        getContributorDetail(login, 3650).catch(error => {
+          if (isAxiosError(error) && error.response?.status === 404) return null
+          throw error
+        }),
         getContributorPolicy(login).catch(() => null),
         getExtendedTrend(login).catch(() => null),
         getContributorHeatmap(login).catch(() => null),
@@ -3463,18 +3198,14 @@ function ContributorDetailPage() {
       if (distData) setDistribution(distData)
       if (timelineData) setTimeline(timelineData)
     } catch {
-      message.error('加载贡献者详情失败')
+      setDetailError(true)
     } finally {
       setLoading(false)
     }
-  }, [login, message])
+  }, [login])
 
   useEffect(() => {
-    try {
-      setReferrerTab(sessionStorage.getItem('cb_last_tab'))
-      setReferrerRepo(sessionStorage.getItem('cb_last_repo'))
-    } catch { /* ignore */ }
-    loadAll()
+    void loadAll()
   }, [loadAll])
 
   const loadHeatmap = async () => {
@@ -3590,22 +3321,27 @@ function ContributorDetailPage() {
     }
   }, [trend, trendMetricGroup, p])
 
-  if (loading) return <LoadingState label="正在加载贡献者详情..." />
-
-  if (!detail) {
-    return <div className="cb-empty-pad"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`未找到贡献者: ${login}`} /></div>
-  }
+  const back = (
+    <Space wrap>
+      <Button onClick={() => {
+        if (source === 'ranking' || source === 'quadrant') navigate(-1)
+        else navigate(contributorPath('quadrant', repo), { replace: true })
+      }}>← 返回{source === 'ranking' ? '贡献排行' : '贡献分布'}</Button>
+      {repo && <Tag>全部仓库</Tag>}
+    </Space>
+  )
+  if (loading) return <div className="ws-stack">{back}<LoadingState label="正在加载贡献者详情..." /></div>
+  if (detailError) return (
+    <div className="ws-stack">
+      {back}
+      <Alert type="error" showIcon message="贡献者详情加载失败" action={<Button size="small" onClick={() => void loadAll()}>重试</Button>} />
+    </div>
+  )
+  if (!detail) return <div className="ws-stack">{back}<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未找到贡献者" /></div>
 
   return (
     <div className="ws-stack">
-      <div>
-        <Button onClick={() => {
-          const params = new URLSearchParams()
-          if (referrerTab && referrerTab !== 'quadrant') params.set('tab', referrerTab)
-          if (referrerRepo) params.set('repo', referrerRepo)
-          navigate(`/contributor-board${params.toString() ? '?' + params.toString() : ''}`)
-        }}>← 返回看板</Button>
-      </div>
+      {back}
 
       <section className="ws-section-card">
         <div className="ws-section-header">
@@ -3974,158 +3710,79 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
   const [syncMode, setSyncMode] = useState<'full' | 'incremental' | 'range'>('incremental')
   const [singleDate, setSingleDate] = useState<dayjs.Dayjs | null>(null)
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null)
-  const [targetRepo, setTargetRepo] = useState<string | undefined>(selectedRepo)
-  const [syncLoading, setSyncLoading] = useState(false)
-  const [currentRecord, setCurrentRecord] = useState<Pick<SyncRecord, 'id' | 'status' | 'contributors_synced' | 'commits_classified'> | null>(null)
-  const [syncProgress, setSyncProgress] = useState(0)
-  const [syncProgressMsg, setSyncProgressMsg] = useState('')
-  const [repos, setRepos] = useState<string[]>([])
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const pollMetaRef = useRef<{
-    recordId: number
-    startedAt: number
-    lastProgress: number
-    stagnantTicks: number
-    inFlight: boolean
-  } | null>(null)
-
-  const stopPoll = useCallback(() => {
-    if (pollTimerRef.current) { clearInterval(pollTimerRef.current); pollTimerRef.current = null }
-    pollMetaRef.current = null
-  }, [])
-
-  const tickPoll = useCallback(async () => {
-    const meta = pollMetaRef.current
-    if (!meta) return
-    // 防重复请求：上一次 HTTP 还没返回则跳过本次 tick
-    if (meta.inFlight) return
-
-    // 总超时：60 分钟没有任何 tick 成功视为停滞，停止轮询并提示手动刷新
-    if (Date.now() - meta.startedAt > 60 * 60 * 1000) {
-      stopPoll()
-      message.warning('同步进度轮询超时已停止，请手动刷新查看')
-      return
-    }
-
-    // 动态间隔：早期快、中期中、尾部慢、无进展时拉长
-    let delayMs: number
-    if (meta.stagnantTicks >= 6) delayMs = 30_000
-    else if (meta.lastProgress < 20) delayMs = 3_000
-    else if (meta.lastProgress < 80) delayMs = 5_000
-    else delayMs = 10_000
-
-    const elapsed = Date.now() - meta.startedAt
-    if (elapsed < delayMs) return
-
-    meta.inFlight = true
-    meta.startedAt = Date.now() // 滑动窗口：每次成功 tick 重置计时
-    try {
-      const status = await getSyncStatus(meta.recordId)
-      setCurrentRecord(status)
-      setSyncProgress(status.progress_percent || 0)
-      setSyncProgressMsg(status.progress_message || '')
-
-      if ((status.progress_percent || 0) > meta.lastProgress) {
-        meta.lastProgress = status.progress_percent || 0
-        meta.stagnantTicks = 0
-      } else {
-        meta.stagnantTicks += 1
-      }
-
-      if (['completed', 'failed', 'cancelled'].includes(status.status)) {
-        stopPoll()
-        setSyncLoading(false)
-        message.success(status.status === 'completed' ? '同步完成' : '同步失败')
-        setCurrentRecord(null)
-        setSyncProgress(0)
-        setSyncProgressMsg('')
-        window.dispatchEvent(new Event('settings-updated'))
-        window.dispatchEvent(new Event('sync-history-refresh'))
-      }
-    } catch { /* polling error: 静默重试 */ } finally {
-      meta.inFlight = false
-    }
-  }, [stopPoll, message])
-
-  const startPollSync = useCallback((recordId: number) => {
-    // 重置元信息：启动时间、上次进度、无进展计数、是否在途请求
-    pollMetaRef.current = {
-      recordId,
-      startedAt: Date.now(),
-      lastProgress: 0,
-      stagnantTicks: 0,
-      inFlight: false,
-    }
-    if (pollTimerRef.current) { clearInterval(pollTimerRef.current); pollTimerRef.current = null }
-    // 立即拉一次，避免第一次要等到 interval 第一次 tick
-    void tickPoll()
-    pollTimerRef.current = setInterval(() => {
-      if (!document.hidden) {
-        void tickPoll()
-      }
-    }, 1000)
-  }, [tickPoll])
+  const queryClient = useQueryClient()
+  const [submitting, setSubmitting] = useState(false)
+  const [startedId, setStartedId] = useState<number>()
+  // Only one task can run across all repositories. Reading the latest record never starts a sync.
+  const latest = useQuery({
+    queryKey: ['contributor-board', 'sync', 'latest'],
+    queryFn: () => getSyncHistory({ limit: 1, offset: 0 }),
+    staleTime: 0,
+    retry: false,
+  })
+  const previous = latest.data?.records[0]
+  const recordId = startedId ?? (isSyncActive(previous?.status) ? previous?.id : undefined)
+  const progress = useQuery({
+    queryKey: ['contributor-board', 'sync-record', recordId],
+    queryFn: () => getSyncStatus(recordId!),
+    enabled: recordId != null,
+    staleTime: 0,
+    retry: 2,
+    refetchInterval: query => query.state.status === 'error' ? false : syncPollInterval(query.state.data),
+  })
+  const currentRecord = progress.data ?? (previous?.id === recordId ? previous : undefined)
+  const syncProgress = currentRecord?.progress_percent ?? 0
+  const syncProgressMsg = currentRecord?.progress_message
+  const isRunning = recordId != null
+  const checkFailed = recordId == null ? latest.isError : progress.isError
 
   useEffect(() => {
-    setTargetRepo(selectedRepo)
-  }, [selectedRepo])
-
-  useEffect(() => {
-    const init = async () => {
-      try {
-        const data = await getReposList()
-        setRepos(data.repos ?? [])
-      } catch { /* ignore */ }
-
-      // 检查是否有正在运行的同步任务，刷新后恢复进度条
-      try {
-        const history = await getSyncHistory({ limit: 1, offset: 0 })
-        const running = history.records?.find((r: SyncRecord) => r.status === 'running' || r.status === 'pending')
-        if (running) {
-          setCurrentRecord(running)
-          setSyncProgress(running.progress_percent)
-          setSyncProgressMsg(running.progress_message || '')
-          setSyncLoading(true)
-          startPollSync(running.id)
-        }
-      } catch { /* ignore */ }
-    }
-    init()
-    return () => {
-      stopPoll()
-    }
-  }, [startPollSync, stopPoll])
+    const record = progress.data
+    if (!record || record.id !== recordId || isSyncActive(record.status)) return
+    if (record.status === 'completed') message.success('同步完成')
+    else if (record.status === 'partial') message.warning('同步部分成功，请查看同步记录')
+    else if (record.status === 'cancelled') message.info('同步已取消')
+    else message.error('同步失败，请查看同步记录')
+    queryClient.setQueryData(['contributor-board', 'sync', 'latest'], { records: [record], total: 1 })
+    setStartedId(undefined)
+    void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'sync'] })
+    void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'ranking'] })
+    void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'quadrant'] })
+    void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'roles'] })
+    void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'repos'] })
+  }, [progress.data, recordId, queryClient, message])
 
   const handleSync = async () => {
-    if (syncLoading) return
+    if (!canSync || busy) return
     if (syncMode === 'incremental' && !singleDate) { message.warning('请选择起始日期'); return }
     if (syncMode === 'range' && (!dateRange || !dateRange[0] || !dateRange[1])) { message.warning('请选择完整的时间范围'); return }
 
-    setSyncLoading(true)
+    setSubmitting(true)
     try {
       const result = await syncContributors({
         fullResync: syncMode === 'full',
-        repoName: targetRepo || undefined,
-        sinceDate: syncMode === 'range' ? dateRange?.[0]?.format('YYYY-MM-DD') : singleDate?.format('YYYY-MM-DD'),
+        repoName: selectedRepo,
+        sinceDate: syncMode === 'range' ? dateRange?.[0]?.format('YYYY-MM-DD') : syncMode === 'incremental' ? singleDate?.format('YYYY-MM-DD') : undefined,
         untilDate: syncMode === 'range' ? dateRange?.[1]?.format('YYYY-MM-DD') : undefined,
       })
       if (result.record_id) {
-        startPollSync(result.record_id)
-        message.success('同步已触发，后台执行中...')
-      } else { message.warning('同步触发失败'); setSyncLoading(false) }
-    } catch (err: unknown) {
-      const msg = typeof err === 'object' && err && 'detail' in err ? (err as { detail: string }).detail : '同步触发失败'
-      message.error(msg)
-      setSyncLoading(false)
+        setStartedId(result.record_id)
+        void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'sync'] })
+        message.success('同步已启动')
+      } else message.warning('未启动同步，请查看同步记录')
+    } catch {
+      message.error('同步启动失败，请查看同步记录')
+    } finally {
+      setSubmitting(false)
     }
   }
 
   const [clearing, setClearing] = useState(false)
 
   const handleClearData = () => {
-    if (clearing || isRunning) return
+    if (!can('contributor.clear') || busy) return
     Modal.confirm({
-      title: '清除贡献者采集数据？',
+      title: '清除全部仓库的贡献者采集数据？',
       icon: <WarningOutlined />,
       content: (
         <div style={{ fontSize: 13, lineHeight: 1.7 }}>
@@ -4147,9 +3804,7 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
         try {
           await clearSyncData()
           message.success('已清除全部贡献者采集数据，请重新触发全量同步。')
-          // 刷新排行榜/统计、四象限、设置、同步历史
-          window.dispatchEvent(new Event('settings-updated'))
-          window.dispatchEvent(new Event('sync-history-refresh'))
+          await queryClient.invalidateQueries({ queryKey: ['contributor-board'] })
           // 重置本面板状态
           setSyncMode('full')
           setSingleDate(null)
@@ -4167,7 +3822,9 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
   const [backfilling, setBackfilling] = useState(false)
 
   const handleDailyBackfill = () => {
-    if (backfilling || isRunning) return
+    if (!canSync || busy) return
+    if (syncMode === 'incremental' && !singleDate) { message.warning('请选择起始日期'); return }
+    if (syncMode === 'range' && (!dateRange?.[0] || !dateRange?.[1])) { message.warning('请选择完整的时间范围'); return }
     Modal.confirm({
       title: '补录日度明细数据？',
       icon: <WarningOutlined />,
@@ -4188,12 +3845,15 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
             full_resync: syncMode === 'full',
             since_date: syncMode === 'incremental' && singleDate ? singleDate.format('YYYY-MM-DD') : (syncMode === 'range' && dateRange ? dateRange[0].format('YYYY-MM-DD') : null),
             until_date: syncMode === 'range' && dateRange ? dateRange[1].format('YYYY-MM-DD') : null,
-            repo_name: targetRepo || null,
+            repo_name: selectedRepo,
           })
-          message.success(`日度明细补录已启动，任务 ID: ${res.record_id}`)
-          setSyncLoading(true)
-          setCurrentRecord({ id: res.record_id, status: 'running', contributors_synced: 0, commits_classified: 0 })
-          startPollSync(res.record_id)
+          if (!res.record_id) {
+            message.warning('未启动补录，请查看同步记录')
+            return
+          }
+          setStartedId(res.record_id)
+          void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'sync'] })
+          message.success('日度明细补录已启动')
         } catch (err: unknown) {
           const msg = typeof err === 'object' && err && 'detail' in err ? (err as { detail: string }).detail : '启动补录失败'
           message.error(msg)
@@ -4206,20 +3866,16 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
 
   const [cancelling, setCancelling] = useState(false)
 
-  const isRunning = currentRecord?.status === 'running' || currentRecord?.status === 'pending' || currentRecord?.status === 'cancelling'
+  const busy = isRunning || submitting || backfilling || clearing || latest.isLoading || checkFailed
 
   const handleCancel = async () => {
-    if (!currentRecord || cancelling) return
+    if (!canSync || !currentRecord || cancelling || currentRecord.status === 'cancelling') return
     setCancelling(true)
     try {
       await cancelSync(currentRecord.id)
-      message.success('同步任务已取消')
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current)
-      pollTimerRef.current = null
-      setSyncLoading(false)
-      setCurrentRecord(null)
-      setSyncProgress(0)
-      setSyncProgressMsg('')
+      message.info('已发送取消请求')
+      void progress.refetch()
+      void queryClient.invalidateQueries({ queryKey: ['contributor-board', 'sync'] })
     } catch {
       message.error('取消失败')
     } finally {
@@ -4233,8 +3889,8 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
       children: (
         <Radio.Group
           value={syncMode}
-          onChange={(e) => { if (!isRunning) setSyncMode(e.target.value) }}
-          disabled={isRunning}
+          onChange={e => setSyncMode(e.target.value)}
+          disabled={busy}
           optionType="button"
           buttonStyle="solid"
           size="middle"
@@ -4248,9 +3904,10 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
     {
       title: <><CalendarOutlined className="cb-success-text cb-icon-gap" />{syncMode === 'incremental' ? '起始日期' : syncMode === 'full' ? '说明' : '时间范围'}</>,
       children: syncMode === 'full' ? (
-        <Alert message="从 2024-01-01 开始拉取所有 PR 数据，耗时较长" type="info" showIcon />
+        <Alert message="重新采集全部历史数据，耗时较长" type="info" showIcon />
       ) : syncMode === 'incremental' ? (
         <DatePicker
+          disabled={busy}
           value={singleDate}
           onChange={setSingleDate}
           placeholder="选择起始日期"
@@ -4259,6 +3916,8 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
         />
       ) : (
         <RangePicker
+          disabled={busy}
+          disabledDate={day => day.isAfter(dayjs(), 'day')}
           value={dateRange}
           onChange={(dates) => setDateRange(dates as [dayjs.Dayjs, dayjs.Dayjs] | null)}
           placeholder={['起始日期', '截止日期']}
@@ -4270,41 +3929,24 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
       title: <><GithubOutlined className="cb-info-text cb-icon-gap" />目标仓库</>,
       children: (
         <>
-          <Select
-            allowClear
-            placeholder="选择仓库（留空则同步全部）"
-            value={targetRepo}
-            onChange={setTargetRepo}
-            className="cb-full-width"
-            options={repos.map(r => ({ label: r, value: r }))}
-            suffixIcon={<SearchOutlined />}
-          />
+          <ContributorRepoSelect disabled={busy} />
           <Space wrap className="cb-sync-actions">
             {canSync && (<Button
               type="primary"
               icon={<CloudUploadOutlined />}
-              loading={syncLoading && !currentRecord}
-              disabled={isRunning}
+              loading={submitting}
+              disabled={busy}
               onClick={handleSync}
             >
-              {isRunning ? '同步中' : '开始'}
+              {isRunning ? '同步中' : '开始同步'}
             </Button>)}
             {canSync && (<Button
               icon={<ClockCircleOutlined />}
               loading={backfilling}
-              disabled={isRunning}
+              disabled={busy}
               onClick={handleDailyBackfill}
             >
               补录日度明细
-            </Button>)}
-            {can('contributor.clear') && (<Button
-              danger
-              icon={<DeleteOutlined />}
-              loading={clearing}
-              disabled={isRunning}
-              onClick={handleClearData}
-            >
-              清除并重置
             </Button>)}
           </Space>
         </>
@@ -4314,7 +3956,15 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
 
   return (
     <div>
-      <div className="cb-sync-grid">
+      {checkFailed && (
+        <Alert
+          type="error"
+          showIcon
+          message="无法读取同步状态"
+          action={<Button size="small" onClick={() => void (recordId == null ? latest : progress).refetch()}>重试</Button>}
+        />
+      )}
+      {canSync && <div className="cb-sync-grid">
         {itemGroups.map((group, i) => (
           <div className="cb-sync-pane" key={i}>
             <div className="ws-section-header ws-section-header--plain">
@@ -4323,22 +3973,34 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
             {group.children}
           </div>
         ))}
-      </div>
+      </div>}
 
-      {(currentRecord && (currentRecord.status === 'running' || currentRecord.status === 'pending')) && (
+      {can('contributor.clear') && (
+        <div className="cb-subsection">
+          <Button danger icon={<DeleteOutlined />} loading={clearing} disabled={busy} onClick={handleClearData}>
+            清除全部仓库数据
+          </Button>
+        </div>
+      )}
+
+      {isRunning && !currentRecord && progress.isLoading && <LoadingState label="正在读取同步进度..." />}
+      {currentRecord && isRunning && (
         <div className="cb-subsection">
           <div className="ws-section-header ws-section-header--plain">
-            <Space>
-              {currentRecord.status === 'running'
-                ? <Tag color="processing"><ClockCircleOutlined /> 执行中</Tag>
-                : <Tag color="default"><ClockCircleOutlined /> 等待中</Tag>}
+            <Space wrap>
+              {currentRecord.status === 'cancelling'
+                ? <Tag icon={<StopOutlined />}>取消中</Tag>
+                : currentRecord.status === 'running'
+                  ? <Tag color="processing"><ClockCircleOutlined /> 执行中</Tag>
+                  : <Tag color="default"><ClockCircleOutlined /> 等待中</Tag>}
+              <Text>{currentRecord.repo_name || '全部仓库'}</Text>
               {currentRecord.contributors_synced > 0 && (
                 <Text type="secondary" className="cb-meta-text">
                   {currentRecord.contributors_synced} 贡献者 · {currentRecord.commits_classified} 提交
                 </Text>
               )}
             </Space>
-            {canSync && (<Button danger size="small" icon={<StopOutlined />} loading={cancelling} onClick={handleCancel}>
+            {canSync && currentRecord.status !== 'cancelling' && (<Button danger size="small" icon={<StopOutlined />} loading={cancelling} onClick={handleCancel}>
               终止同步
             </Button>)}
           </div>
@@ -4369,64 +4031,45 @@ function ManualSyncPanel({ selectedRepo }: { selectedRepo?: string }) {
 /*                        同步记录历史 Tab                              */
 /* ------------------------------------------------------------------ */
 
-function SyncHistoryTab() {
+function SyncHistoryTab({ selectedRepo }: { selectedRepo?: string }) {
   const { message } = App.useApp()
   const can = usePermissions()
+  const queryClient = useQueryClient()
   const [retryingId, setRetryingId] = useState<number | null>(null)
-  const [records, setRecords] = useState<SyncRecord[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(false)
-  const [hasLoaded, setHasLoaded] = useState(false)
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20 })
   const [filterStatus, setFilterStatus] = useState<string | null>(null)
-  const [filterRepo, setFilterRepo] = useState<string | null>(null)
-  const [repos, setRepos] = useState<string[]>([])
   const [detailRecord, setDetailRecord] = useState<SyncRecord | null>(null)
   const [cancellingId, setCancellingId] = useState<number | null>(null)
-  const [summary, setSummary] = useState<SyncSummary | null>(null)
-
-  useEffect(() => {
-    const init = async () => {
-      try {
-        const data = await getReposList()
-        setRepos(data.repos ?? [])
-      } catch { /* ignore */ }
-    }
-    init()
-  }, [])
-
-  const loadHistory = useCallback(async () => {
-    setLoading(true)
-    try {
-      const offset = (pagination.current - 1) * pagination.pageSize
-      const result = await getSyncHistory({
-        limit: pagination.pageSize,
-        offset,
-        repo_name: filterRepo,
-        status: filterStatus,
-      })
-      setRecords(result.records)
-      setTotal(result.total)
-    } catch { /* ignore */ } finally {
-      setLoading(false)
-      setHasLoaded(true)
-    }
-  }, [filterRepo, filterStatus, pagination])
-
-  const loadSummary = useCallback(async () => {
-    try {
-      const data = await getSyncSummary({ repo_name: filterRepo })
-      setSummary(data)
-    } catch { /* ignore */ }
-  }, [filterRepo])
+  const history = useQuery({
+    queryKey: ['contributor-board', 'sync', 'history', selectedRepo, filterStatus, pagination],
+    queryFn: () => getSyncHistory({
+      limit: pagination.pageSize,
+      offset: (pagination.current - 1) * pagination.pageSize,
+      repo_name: selectedRepo,
+      status: filterStatus,
+    }),
+    staleTime: 0,
+    retry: false,
+  })
+  const summaryQuery = useQuery({
+    queryKey: ['contributor-board', 'sync', 'summary', selectedRepo],
+    queryFn: () => getSyncSummary({ repo_name: selectedRepo }),
+    staleTime: 0,
+    retry: false,
+  })
+  const summary = summaryQuery.data
+  const records = history.data?.records ?? []
+  const total = history.data?.total ?? 0
+  const loading = history.isFetching || summaryQuery.isFetching
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['contributor-board', 'sync'] })
 
   const handleCancel = async (recordId: number) => {
-    if (cancellingId) return
+    if (!can('contributor.sync') || cancellingId) return
     setCancellingId(recordId)
     try {
       await cancelSync(recordId)
-      message.success('同步任务已取消')
-      loadHistory()
+      message.info('已发送取消请求')
+      void refresh()
     } catch {
       message.error('取消失败')
     } finally {
@@ -4434,28 +4077,18 @@ function SyncHistoryTab() {
     }
   }
 
-  const toSyncDateParam = (value: string | null | undefined) => {
-    if (!value || value === '-') return undefined
-    const formatted = formatTimezone(value, 'YYYY-MM-DD')
-    return dayjs(formatted).isValid() ? formatted : undefined
-  }
-
   const handleRetry = async (r: SyncRecord) => {
-    if (retryingId) return
+    if (!can('contributor.sync') || retryingId) return
+    const request = syncRetryRequest(r)
+    if (!request) return
     setRetryingId(r.id)
     try {
-      const sinceDate = toSyncDateParam(r.since_date)
-      const untilDate = toSyncDateParam(r.until_date)
-      const fullResync = r.sync_type === 'full'
-      const result = await syncContributors({
-        fullResync,
-        repoName: r.repo_name || undefined,
-        sinceDate,
-        untilDate,
-      })
+      const result = request.action === 'backfill'
+        ? await triggerDailyBackfill(request.params)
+        : await syncContributors(request.params)
       if (result.record_id) {
-        message.success('重试已触发，后台执行中...')
-        loadHistory()
+        message.success('重试已启动')
+        void refresh()
       } else {
         message.warning('重试触发失败')
       }
@@ -4466,21 +4099,6 @@ function SyncHistoryTab() {
       setRetryingId(null)
     }
   }
-
-  const [refreshTrigger, setRefreshTrigger] = useState(0)
-
-  useEffect(() => {
-    loadHistory()
-    loadSummary()
-  }, [loadHistory, loadSummary, refreshTrigger])
-
-  useEffect(() => {
-    const handler = () => {
-      setRefreshTrigger(t => t + 1)
-    }
-    window.addEventListener('sync-history-refresh', handler)
-    return () => window.removeEventListener('sync-history-refresh', handler)
-  }, [])
 
   const statusConfig: Record<string, { color: string; label: string; icon: React.ReactElement | null }> = {
     pending: { color: 'default', label: '等待中', icon: <ClockCircleOutlined /> },
@@ -4496,6 +4114,7 @@ function SyncHistoryTab() {
     full: { color: 'blue', label: '全量', icon: <ReloadOutlined /> },
     incremental: { color: 'green', label: '增量', icon: <CalendarOutlined /> },
     range: { color: 'orange', label: '范围', icon: <ColumnHeightOutlined /> },
+    daily_backfill: { color: 'blue', label: '补录明细', icon: <ClockCircleOutlined /> },
   }
 
   const columns = [
@@ -4647,19 +4266,13 @@ function SyncHistoryTab() {
         return (
           <Space size="small">
             {errors.length > 0 && (
-              <Tag color="blue" className="cb-sync-tag-action" onClick={() => setDetailRecord(r)}>
-                <EyeOutlined /> 错误
-              </Tag>
+              <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setDetailRecord(r)}>错误</Button>
             )}
             {can('contributor.sync') && (r.status === 'running' || r.status === 'pending') && (
-              <Tag color="red" className="cb-sync-tag-action" onClick={() => handleCancel(r.id)}>
-                <DeleteOutlined /> 终止
-              </Tag>
+              <Button type="link" danger size="small" loading={cancellingId === r.id} icon={<StopOutlined />} onClick={() => void handleCancel(r.id)}>终止</Button>
             )}
-            {can('contributor.sync') && (r.status === 'failed' || r.status === 'partial') && (
-              <Tag color="orange" className="cb-sync-tag-action" onClick={() => handleRetry(r)}>
-                <ReloadOutlined /> 重试
-              </Tag>
+            {can('contributor.sync') && (r.status === 'failed' || r.status === 'partial') && syncRetryRequest(r) && (
+              <Button type="link" size="small" loading={retryingId === r.id} icon={<ReloadOutlined />} onClick={() => void handleRetry(r)}>重试</Button>
             )}
           </Space>
         )
@@ -4669,8 +4282,8 @@ function SyncHistoryTab() {
 
   return (
     <div className="cb-relative" aria-busy={loading}>
-      {loading && hasLoaded && <RefreshProgress label="正在刷新同步记录" />}
-      {summary && (
+      {summaryQuery.isError && <Alert type="warning" showIcon message="同步统计加载失败" />}
+      {!summaryQuery.isError && summary && (
         <div className="cb-sync-kpi-grid" aria-label="同步统计摘要">
           <div className="cb-sync-kpi-cell">
             <Statistic title="总同步次数" value={summary.total_syncs} suffix="次" valueStyle={{ color: 'var(--brand-text, var(--brand-700))', fontVariantNumeric: 'tabular-nums' }} />
@@ -4704,18 +4317,7 @@ function SyncHistoryTab() {
 
       <div className="cb-inline-toolbar">
         <Space wrap align="center">
-          <Select
-            placeholder="选择仓库"
-            allowClear
-            showSearch
-            className="cb-version-select"
-            value={filterRepo}
-            onChange={(v) => { setFilterRepo(v); setPagination(p => ({ ...p, current: 1 })) }}
-            options={[
-              { label: '全部仓库', value: null },
-              ...repos.map(r => ({ label: r, value: r })),
-            ]}
-          />
+          <ContributorRepoSelect />
           <Select
             allowClear
             placeholder="状态过滤"
@@ -4726,20 +4328,23 @@ function SyncHistoryTab() {
               { label: '等待中', value: 'pending' },
               { label: '执行中', value: 'running' },
               { label: '成功', value: 'completed' },
+              { label: '取消中', value: 'cancelling' },
               { label: '失败', value: 'failed' },
               { label: '部分成功', value: 'partial' },
               { label: '已取消', value: 'cancelled' },
             ]}
           />
-          <Text type="secondary">共 {total} 条记录</Text>
+          {history.data && !history.isError && <Text type="secondary">共 {total} 条记录</Text>}
         </Space>
-        <Button onClick={() => { loadHistory(); loadSummary() }} icon={<ReloadOutlined spin={loading && hasLoaded} />}>刷新</Button>
+        <Button onClick={() => void refresh()} icon={<ReloadOutlined />} loading={loading && !history.isLoading}>刷新</Button>
       </div>
-      {loading && !hasLoaded ? (
+      {history.isError ? (
+        <Alert type="error" showIcon message="同步记录加载失败" action={<Button size="small" onClick={() => void history.refetch()}>重试</Button>} />
+      ) : history.isLoading ? (
         <LoadingState label="正在加载同步记录..." />
       ) : total === 0 ? (
         <Empty
-          description="暂无同步记录，请先执行数据同步以采集贡献者数据"
+          description={selectedRepo || filterStatus ? '当前筛选条件下暂无同步记录' : '暂无同步记录'}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           className="cb-empty-pad"
         />
@@ -4747,11 +4352,12 @@ function SyncHistoryTab() {
         <Table
           columns={columns}
           dataSource={records}
-          loading={false}
+          loading={history.isFetching}
           rowKey="id"
           scroll={{ x: 'max-content' }}
           pagination={{
             ...pagination,
+            responsive: true,
             total,
             showSizeChanger: true,
             showTotal: () => `共 ${total} 条`,
@@ -4770,7 +4376,7 @@ function SyncHistoryTab() {
       >
         {detailRecord && (
           <div>
-            <Descriptions size="small" column={2} className="cb-descriptions">
+            <Descriptions size="small" column={{ xs: 1, sm: 2 }} className="cb-descriptions">
               <Descriptions.Item label="状态">
                 {(() => {
                   const cfg = statusConfig[detailRecord.status] || { color: 'default', label: detailRecord.status, icon: null }
@@ -4874,58 +4480,32 @@ function SyncHistoryTab() {
 
 function ScheduleSettingsPanel() {
   const { message } = App.useApp()
+  const can = usePermissions()
+  const queryClient = useQueryClient()
   const [scheduleForm] = Form.useForm()
-  const [schedule, setSchedule] = useState<ContributorSyncScheduleConfig | null>(null)
-  const [scheduleLoading, setScheduleLoading] = useState(true)
-  const [scheduleHasLoaded, setScheduleHasLoaded] = useState(false)
   const [scheduleSaving, setScheduleSaving] = useState(false)
   const [cronModalOpen, setCronModalOpen] = useState(false)
+  const { data: schedule, isLoading, isError, refetch } = useQuery({
+    queryKey: ['contributor-board', 'schedule'],
+    queryFn: getSyncSchedule,
+    enabled: can('contributor.edit'),
+    staleTime: 0,
+    retry: false,
+  })
   const watchedFullCron = Form.useWatch('scheduled_full_cron', scheduleForm) || schedule?.full_cron || '0 2 * * *'
 
-  useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      setScheduleLoading(true)
-      try {
-        const data = await getSyncSchedule()
-        if (!cancelled) {
-          setSchedule(data)
-          scheduleForm.setFieldsValue({
-            scheduled_enabled: data.enabled,
-            scheduled_full_cron: data.full_cron || '0 2 * * *',
-            scheduled_incremental_interval: data.incremental_interval_minutes,
-          })
-        }
-      } catch { /* ignore */ } finally {
-        if (!cancelled) {
-          setScheduleLoading(false)
-          setScheduleHasLoaded(true)
-        }
-      }
-    }
-    load()
-    return () => { cancelled = true }
-  }, [scheduleForm])
-
   const handleScheduleSave = async () => {
+    if (!can('contributor.edit') || scheduleSaving || !schedule || isError) return
     try {
       const values = await scheduleForm.validateFields()
-      const fullCron = values.scheduled_full_cron || schedule?.full_cron || '0 2 * * *'
       setScheduleSaving(true)
-      await updateSyncSchedule({
+      const updated = await updateSyncSchedule({
         enabled: values.scheduled_enabled,
-        full_cron: fullCron,
+        full_cron: values.scheduled_full_cron,
         incremental_interval_minutes: values.scheduled_incremental_interval,
       })
-      message.success('定时同步设置已保存，Scheduler 将在下次重载时生效')
-      window.dispatchEvent(new CustomEvent('settings-updated'))
-      const data = await getSyncSchedule()
-      setSchedule(data)
-      scheduleForm.setFieldsValue({
-        scheduled_enabled: data.enabled,
-        scheduled_full_cron: data.full_cron || fullCron,
-        scheduled_incremental_interval: data.incremental_interval_minutes,
-      })
+      queryClient.setQueryData(['contributor-board', 'schedule'], updated)
+      message.success('定时同步设置已保存')
     } catch {
       message.error('保存定时同步设置失败')
     } finally {
@@ -4946,14 +4526,18 @@ function ScheduleSettingsPanel() {
     return `每天 ${parseInt(hour)}:${parseInt(min).toString().padStart(2, '0')}`
   }
 
-  if (scheduleLoading && !scheduleHasLoaded) {
-    return <LoadingState label="正在加载定时配置..." />
-  }
+  if (isLoading) return <LoadingState label="正在加载定时配置..." />
+  if (isError || !schedule) return (
+    <Alert type="error" showIcon message="定时配置加载失败" action={<Button size="small" onClick={() => void refetch()}>重试</Button>} />
+  )
 
   return (
-    <div className="cb-relative" aria-busy={scheduleLoading}>
-      {scheduleLoading && <RefreshProgress label="正在刷新定时配置" />}
-      <Form form={scheduleForm}>
+    <div className="cb-relative" aria-busy={scheduleSaving}>
+      <Form form={scheduleForm} disabled={scheduleSaving} initialValues={{
+        scheduled_enabled: schedule.enabled,
+        scheduled_full_cron: schedule.full_cron,
+        scheduled_incremental_interval: schedule.incremental_interval_minutes,
+      }}>
         <Form.Item
           name="scheduled_full_cron"
           hidden
@@ -4976,9 +4560,9 @@ function ScheduleSettingsPanel() {
 
         <Descriptions size="small" column={1} className="cb-descriptions">
           <Descriptions.Item label={
-            <Space><RocketOutlined className="cb-warning-text" /><span>每日校准时间</span></Space>
+            <Space wrap><RocketOutlined className="cb-warning-text" /><span>每日校准时间</span></Space>
           }>
-            <Space>
+            <Space wrap>
               <Tag color="blue" className="cb-tag-flush">{cronToText(watchedFullCron)}</Tag>
               <Text type="secondary" className="cb-meta-text">{watchedFullCron}</Text>
               <Button type="link" size="small" onClick={() => setCronModalOpen(true)}>修改</Button>
@@ -4987,7 +4571,7 @@ function ScheduleSettingsPanel() {
           <Descriptions.Item label={
             <Space><ReloadOutlined className="cb-info-text" /><span>增量同步间隔</span></Space>
           }>
-            <Space>
+            <Space wrap>
               <Form.Item name="scheduled_incremental_interval" noStyle>
                 <InputNumber min={30} max={1440} step={30} className="cb-window-select" addonAfter="分钟" />
               </Form.Item>
@@ -4999,9 +4583,7 @@ function ScheduleSettingsPanel() {
         </Descriptions>
 
         <div className="cb-schedule-footer">
-          <Text type="secondary" className="cb-meta-text">
-            每日校准与增量同步都只采集新增数据；需要重建全部画像时，请在手动同步中执行“全量”
-          </Text>
+          <Text type="secondary" className="cb-meta-text">定时同步适用于全部仓库</Text>
           <Button type="primary" loading={scheduleSaving} onClick={handleScheduleSave}>
             保存设置
           </Button>
@@ -5029,17 +4611,16 @@ function SyncTab({ selectedRepo }: { selectedRepo?: string }) {
   return (
     <section className="ws-section-card cb-sync-shell">
       <Tabs
-        tabPosition="left"
         items={[
+          {
+            key: 'history',
+            label: <span><ReloadOutlined /> 同步记录</span>,
+            children: <SyncHistoryTab key={selectedRepo} selectedRepo={selectedRepo} />,
+          },
           {
             key: 'manual',
             label: <span><CloudUploadOutlined /> 手动同步</span>,
             children: <ManualSyncPanel selectedRepo={selectedRepo} />,
-          },
-          {
-            key: 'history',
-            label: <span><ReloadOutlined /> 同步记录</span>,
-            children: <SyncHistoryTab />,
           },
           {
             key: 'schedule',
@@ -5059,111 +4640,23 @@ function SyncTab({ selectedRepo }: { selectedRepo?: string }) {
 /*                           主页面组件                                */
 /* ------------------------------------------------------------------ */
 
-function ContributorBoard() {
-   const navigate = useNavigate()
-   const searchParams = new URLSearchParams(window.location.search)
-    const [activeTab, setActiveTab] = useState<'quadrant' | 'ranking' | 'sync' | 'settings'>(
-     () => { const tab = searchParams.get('tab'); return tab === 'ranking' || tab === 'sync' || tab === 'settings' ? tab : 'quadrant' }
-    )
-   const [selectedRepo, setSelectedRepo] = useState<string | undefined>(
-     searchParams.get('repo') || undefined
-   )
-   const [repos, setRepos] = useState<string[]>([])
+function ContributorBoard({ view }: { view: ContributorView }) {
+  const can = usePermissions()
+  const location = useLocation()
+  const selectedRepo = useContributorRepo()
+  const redirect = legacyContributorLocation(view, location.search)
+  if (redirect) return <Navigate replace to={redirect} />
+  if (!can('contributor.read')) return <Result status="403" title="无权查看贡献者分析" />
 
-   const tabRef = useRef(activeTab)
-   const [settingsRefreshTrigger, setSettingsRefreshTrigger] = useState(0)
-
-   useEffect(() => {
-    tabRef.current = activeTab
-   }, [activeTab])
-
-   useEffect(() => {
-    const handler = () => setSettingsRefreshTrigger(t => t + 1)
-    window.addEventListener('settings-updated', handler)
-    return () => window.removeEventListener('settings-updated', handler)
-   }, [])
-
-   useEffect(() => {
-    const controller = new AbortController()
-    dedupCbFetch('cb:repos', () => getReposList())
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setRepos(data.repos ?? [])
-        }
-      })
-      .catch(() => { /* ignore */ })
-    return () => { controller.abort() }
-   }, [])
-
-   useEffect(() => {
-     const params = new URLSearchParams()
-     if (activeTab !== 'quadrant') params.set('tab', activeTab)
-     if (selectedRepo) params.set('repo', selectedRepo)
-     const query = params.toString()
-     const search = query ? '?' + query : ''
-     if (window.location.search !== search) {
-       navigate(`/contributor-board${search}`, { replace: true })
-     }
-   }, [activeTab, selectedRepo, navigate])
-
-   const repoOptions = useMemo(() => repos.map(r => ({ label: r, value: r })), [repos])
-
-   const tabItems = useMemo(() => [
-    {
-      key: 'quadrant',
-      label: <><GithubOutlined /> 贡献分布</>,
-      children: <QuadrantTab refreshKey={settingsRefreshTrigger} selectedRepo={selectedRepo} />,
-    },
-    {
-      key: 'ranking',
-      label: <><TrophyOutlined /> 排行榜</>,
-      children: <RankingTab loading={false} selectedRepo={selectedRepo} />,
-    },
-    {
-      key: 'sync',
-      label: <><CloudUploadOutlined /> 数据同步</>,
-      children: <SyncTab selectedRepo={selectedRepo} />,
-    },
-    {
-      key: 'settings',
-      label: <><ToolOutlined /> 分析设置</>,
-      children: <ContributorBoardSettingsPage />,
-    },
-   ], [settingsRefreshTrigger, selectedRepo])
-
-    return (
-      <div className="stripe-project-page ws-container-scope ws-stack">
-        {repos.length === 0 && (
-          <Result
-            status="warning"
-            title="暂无贡献者数据"
-            subTitle="首次使用请先执行全量数据同步，采集 GitHub PR/提交数据后即可使用分析功能"
-            extra={<Button type="primary" onClick={() => { setActiveTab('sync'); setSelectedRepo(undefined) }}>前往数据同步</Button>}
-            className="cb-empty-result"
-          />
-        )}
-
-        <Tabs
-          activeKey={activeTab}
-          items={tabItems}
-          tabBarExtraContent={repos.length > 0 ? (
-            <Select
-              allowClear
-              aria-label="选择仓库"
-              placeholder="选择仓库（影响所有 Tab）"
-              value={selectedRepo}
-              onChange={setSelectedRepo}
-              className="cb-repo-select"
-              options={repoOptions}
-              suffixIcon={<SearchOutlined />}
-            />
-          ) : undefined}
-          onChange={(key) => {
-            setActiveTab(key as typeof activeTab)
-          }}
-        />
-      </div>
-    )
+  return (
+    <div className={`stripe-project-page ws-container-scope ws-stack cb-board${view.id === 'ranking' ? ' ws-viewport-page' : ''}`}>
+      {view.id === 'quadrant' && <QuadrantTab selectedRepo={selectedRepo} />}
+      {view.id === 'ranking' && <RankingTab selectedRepo={selectedRepo} />}
+      {view.id === 'reports' && <ContributorReports key={selectedRepo} selectedRepo={selectedRepo} />}
+      {view.id === 'sync' && <SyncTab selectedRepo={selectedRepo} />}
+      {view.id === 'settings' && <ContributorBoardSettingsPage />}
+    </div>
+  )
 }
 
 /* ------------------------------------------------------------------ */

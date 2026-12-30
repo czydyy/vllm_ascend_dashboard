@@ -47,6 +47,7 @@ const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, ...re
   ['/daily-pipeline/issue-tracking/cases/:failureId/progress', '/daily-pipeline/issue-tracking'],
   ['/daily-pipeline/collection/runs/:runId', '/daily-pipeline/collection'],
   ['/release-management/runs/:runId', '/release-management'],
+  ['/pr-pipeline/contributors', '/pr-pipeline/metrics'],
   ['/contributor-board/detail/:login', '/contributor-board'],
   ['/upstream-test/version', '/upstream-test'],
   ['/upstream-test/ci', '/upstream-test'],

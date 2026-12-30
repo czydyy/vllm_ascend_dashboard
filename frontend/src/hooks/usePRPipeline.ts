@@ -3,13 +3,14 @@ import * as api from '../services/prPipeline'
 import type { PRPipelineView } from '../utils/prPipelineViews'
 
 // Refresh only the visible view, with its existing filters, period and pagination.
-export function refreshPRView(client: QueryClient, view: PRPipelineView['id']) {
+export function refreshPRView(client: QueryClient, view: PRPipelineView['id'] | 'contributors') {
   return client.refetchQueries({
     type: 'active',
     predicate: ({ queryKey: [key] }) =>
       key === `pr-pipeline-${view}` ||
-      (view === 'overview' && key === 'pr-pipeline-trends') ||
-      ((view === 'overview' || view === 'metrics') && key === 'pr-pipeline-branches'),
+      (view === 'overview' && (key === 'pr-pipeline-trends' || key === 'pr-pipeline-activity')) ||
+      ((view === 'overview' || view === 'kanban') && key === 'pr-pipeline-work-queue') ||
+      key === 'pr-pipeline-branches',
   }, { throwOnError: true })
 }
 
@@ -38,6 +39,18 @@ export const usePRPipelineOverview = (scope: api.PRScope) => useQuery({
   queryFn: ({ signal }) => api.getOverview(scope, signal),
 })
 
+export const usePRActivity = (scope: api.PRScope) => useQuery({
+  ...viewQuery,
+  queryKey: ['pr-pipeline-activity', scope],
+  queryFn: ({ signal }) => api.getActivity(scope, signal),
+})
+
+export const usePRWorkQueue = (params: api.PRQueueParams) => useQuery({
+  ...viewQuery,
+  queryKey: ['pr-pipeline-work-queue', params],
+  queryFn: ({ signal }) => api.getWorkQueue(params, signal),
+})
+
 export const usePRPipelineKanban = (state: string, includeDraft: boolean, limitPerStage: number) =>
   useQuery({
     ...viewQuery,
@@ -59,11 +72,11 @@ export const usePRPipelineMetrics = (scope: api.PRScope) => useQuery({
 })
 
 export const usePRPipelineContributors = (
-  days: number, type: string, skip: number, limit: number, company?: string, sortBy?: string,
+  scope: api.PRScope, type: string, skip: number, limit: number, company?: string, sortBy?: string,
 ) => useQuery({
   ...viewQuery,
-  queryKey: ['pr-pipeline-contributors', days, type, skip, limit, company, sortBy],
-  queryFn: ({ signal }) => api.getContributors(days, signal, type, skip, limit, company, sortBy),
+  queryKey: ['pr-pipeline-contributors', scope, type, skip, limit, company, sortBy],
+  queryFn: ({ signal }) => api.getContributors(scope, signal, type, skip, limit, company, sortBy),
   placeholderData: keepPreviousData,
 })
 
