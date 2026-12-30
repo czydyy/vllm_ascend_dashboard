@@ -137,7 +137,9 @@ interface WorkflowBranchCardsViewProps {
   refreshingRunId: number | null
   rerunningRunId: number | null
   hasDateFilter: boolean
+  hasBranchFilter?: boolean
   onClearDateFilter: () => void
+  onClearBranchFilter?: () => void
   onRefreshRun: (run: WorkflowStatusRun) => void
   onRerunFailedJobs: (run: WorkflowStatusRun) => void
 }
@@ -485,7 +487,9 @@ export default function WorkflowBranchCardsView({
   refreshingRunId,
   rerunningRunId,
   hasDateFilter,
+  hasBranchFilter = false,
   onClearDateFilter,
+  onClearBranchFilter,
   onRefreshRun,
   onRerunFailedJobs,
 }: WorkflowBranchCardsViewProps) {
@@ -703,16 +707,26 @@ export default function WorkflowBranchCardsView({
   }
 
   if (resolvedCards.length === 0) {
+    const emptyDescription = hasBranchFilter && hasDateFilter
+      ? '当前时间范围与分支筛选下暂无符合聚合规则的运行记录'
+      : hasBranchFilter
+        ? '当前分支筛选下暂无符合聚合规则的运行记录'
+        : '当前时间范围内暂无符合聚合规则的运行记录'
     return (
       <section className="ws-section-card">
         <div className="ws-empty-state">
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="当前时间范围内暂无符合聚合规则的运行记录"
+            description={emptyDescription}
           >
-            {hasDateFilter && (
-              <Button onClick={onClearDateFilter}>查看全部时间</Button>
-            )}
+            <Space size={8} wrap>
+              {hasBranchFilter && onClearBranchFilter && (
+                <Button onClick={onClearBranchFilter}>清空分支筛选</Button>
+              )}
+              {hasDateFilter && (
+                <Button onClick={onClearDateFilter}>查看全部时间</Button>
+              )}
+            </Space>
           </Empty>
         </div>
       </section>
