@@ -26,6 +26,7 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  InfoCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
@@ -913,9 +914,29 @@ export function DailyFailureDeletedDrawer({
     },
   ]
 
+  const deletedHint =
+    '已标记删除的失败记录不会出现在列表及综合报告统计中，重新同步也不会自动恢复；点击「恢复」可重新纳入追踪与统计。'
+
   return (
     <Drawer
-      title={`已删除失败记录（${total}）`}
+      title={(
+        <Space size={4} align="center">
+          <span>{`已删除失败记录（${total}）`}</span>
+          <Tooltip
+            title={deletedHint}
+            trigger={['hover', 'focus', 'click']}
+            placement="bottomLeft"
+          >
+            <button
+              type="button"
+              className="ws-toolbar-info-trigger"
+              aria-label="查看已删除失败记录说明"
+            >
+              <InfoCircleOutlined aria-hidden="true" />
+            </button>
+          </Tooltip>
+        </Space>
+      )}
       open={open}
       onClose={onClose}
       width="min(1080px, 92vw)"
@@ -923,9 +944,6 @@ export function DailyFailureDeletedDrawer({
     >
       {messageContext}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          已标记删除的失败记录不会出现在列表及综合报告统计中，重新同步也不会自动恢复；点击「恢复」可重新纳入追踪与统计。
-        </Text>
         <div
           style={{
             display: 'flex',
