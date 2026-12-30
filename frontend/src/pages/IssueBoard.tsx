@@ -1,7 +1,8 @@
+import { QueryFailure } from '../components/QueryFailure'
 import { useEffect, useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import type { Dayjs } from 'dayjs'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
   Alert,
   AutoComplete,
@@ -36,6 +37,7 @@ import {
 } from '../services/issueBoard'
 import { EChartBox, type EChartsOption } from '../components/charts/EChartBox'
 import { useChartPalette } from '../utils/chartPalette'
+import { usePermissions } from '../hooks/usePermissions'
 import { LoadingState, RefreshProgress } from '../components/LoadingFeedback'
 import './IssueBoard.css'
 
@@ -223,6 +225,7 @@ function DistributionList({
 }
 
 export default function IssueBoard() {
+  const full = usePermissions()('issue.read')
   const palette = useChartPalette()
   // 默认 30 天：周期内新增 issue 通常不超过 1000 条，趋势与分布不会被截断
   const [days, setDays] = useState(30)
@@ -243,15 +246,16 @@ export default function IssueBoard() {
   const debouncedAuthor = useDebouncedValue(author, 300)
   const debouncedKeyword = useDebouncedValue(keyword, 300)
 
+  const source = full ? 'issue-board' : 'public-issues'
   const overviewQuery = useQuery({
-    queryKey: ['issue-board', 'overview', days],
-    queryFn: () => getIssueBoardOverview(days),
-    placeholderData: keepPreviousData,
+    queryKey: [source, 'overview', days],
+    queryFn: () => getIssueBoardOverview(days, !full),
+    placeholderData: (prev, query) => query?.queryKey[0] === source ? prev : undefined,
   })
 
   const issuesQuery = useQuery({
     queryKey: [
-      'issue-board',
+      source,
       'issues',
       {
         state,
@@ -275,8 +279,8 @@ export default function IssueBoard() {
         created_to: createdTo,
         page,
         page_size: PAGE_SIZE,
-      }),
-    placeholderData: keepPreviousData,
+      }, !full),
+    placeholderData: (prev, query) => query?.queryKey[0] === source ? prev : undefined,
   })
 
   const overview = overviewQuery.data
@@ -499,6 +503,14 @@ export default function IssueBoard() {
       render: (value: string | null) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '-'),
     },
   ]
+
+  const failedQuery = overviewQuery.isLoadingError ? overviewQuery : issuesQuery.isLoadingError ? issuesQuery : null
+  if (failedQuery) {
+    return <QueryFailure subject="Issue 看板" error={failedQuery.error} retrying={failedQuery.isFetching} onRetry={() => {
+      if (overviewQuery.isError) void overviewQuery.refetch()
+      if (issuesQuery.isError) void issuesQuery.refetch()
+    }} />
+  }
 
   const unavailableReason = overview && !overview.available ? overview.reason : null
   const issueItems = issuesQuery.data?.items ?? []

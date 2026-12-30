@@ -1,3 +1,4 @@
+import { QueryFailure } from '../components/QueryFailure'
 import { useMemo, useState } from 'react'
 import dayjs from 'dayjs'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -79,8 +80,8 @@ function OverviewStats({
   versionName: string | null
   ciTotal: number
   ciPassed: number
-  versionTotal: number
-  openIssues: number
+  versionTotal?: number
+  openIssues?: number
   upstreamTests?: UpstreamTestsStat
 }) {
   const totalUpstream = upstreamTests?.available ? upstreamTests.count ?? null : null
@@ -110,13 +111,13 @@ function OverviewStats({
           />
           <Statistic
             title={<Text style={{ fontSize: 12 }}>新增用例</Text>}
-            value={versionTotal}
+            value={versionTotal ?? '—'}
             valueStyle={{ fontSize: 20 }}
           />
           <Statistic
             title={<Text style={{ fontSize: 12 }}>开启中 issue</Text>}
-            value={openIssues}
-            valueStyle={{ fontSize: 20, color: openIssues > 0 ? 'var(--up-danger)' : undefined }}
+            value={openIssues ?? '—'}
+            valueStyle={{ fontSize: 20, color: openIssues ? 'var(--up-danger)' : undefined }}
           />
         </div>
         <MigrationFunnelBar
@@ -156,6 +157,7 @@ function OverviewStats({
 }
 
 export default function UpstreamTest() {
+  const full = usePermissions()('upstream.read')
   const { message } = App.useApp()
   const canSync = usePermissions()('upstream.sync')
   const canEmail = usePermissions()('upstream.email')
@@ -165,12 +167,13 @@ export default function UpstreamTest() {
   const [emailOpen, setEmailOpen] = useState(false)
 
   const overviewQuery = useQuery({
-    queryKey: ['upstream-test', 'overview'],
-    queryFn: getUpstreamOverview,
+    queryKey: full ? ['upstream-test', 'overview'] : ['public-upstream-overview'],
+    queryFn: () => getUpstreamOverview(!full),
   })
 
   // 首页只展示前几条，取一页数据即可
   const issuesQuery = useQuery({
+    enabled: full,
     queryKey: ['upstream-test', 'issues', issueState],
     queryFn: () => listUpstreamIssues({ state: issueState, page: 1, page_size: 50 }),
   })
@@ -200,6 +203,10 @@ export default function UpstreamTest() {
 
   const columns = useMemo(() => issueColumns(), [])
   const previewIssues = (issuesQuery.data?.items || []).slice(0, 5)
+
+  if (overviewQuery.isLoadingError) {
+    return <QueryFailure subject="上游测试" error={overviewQuery.error} retrying={overviewQuery.isFetching} onRetry={overviewQuery.refetch} />
+  }
 
   if (overviewQuery.isLoading) {
     return (
@@ -304,17 +311,17 @@ export default function UpstreamTest() {
             <div className="ws-section-title">总览</div>
           </div>
           <div className="ws-section-actions">
-            <Button type="link" size="small" onClick={() => navigate('/upstream-test/landscape')}>
+            {full && <Button type="link" size="small" onClick={() => navigate('/upstream-test/landscape')}>
               上游用例全景 <ArrowRightOutlined />
-            </Button>
+            </Button>}
           </div>
         </div>
         <OverviewStats
           versionName={version?.name || null}
           ciTotal={weekly?.summary?.total || 0}
           ciPassed={weekly?.summary?.passed || 0}
-          versionTotal={version?.summary?.total || 0}
-          openIssues={issueSummary.open ?? 0}
+          versionTotal={version?.summary?.total}
+          openIssues={issueSummary.open}
           upstreamTests={overview?.upstream_tests}
         />
       </section>
@@ -335,15 +342,15 @@ export default function UpstreamTest() {
               </div>
             </div>
             <div className="ws-section-actions">
-              <Button type="link" size="small" onClick={() => navigate('/upstream-test/version')}>
+              {full && <Button type="link" size="small" onClick={() => navigate('/upstream-test/version')}>
                 详情 <ArrowRightOutlined />
-              </Button>
+              </Button>}
             </div>
           </div>
           <div className="ws-section-body">
             <Space direction="vertical" size={10} style={{ width: '100%' }}>
               <StatusBar summary={version?.summary} />
-              <FailureReasonList reasons={version?.failure_reasons} />
+              {full && <FailureReasonList reasons={version?.failure_reasons} />}
               <Space size={20} wrap>
                 <Tooltip title="与最新版本用例关联（用例路径相同）的未关闭 issue 数">
                   <Space size={6}>
@@ -365,13 +372,13 @@ export default function UpstreamTest() {
               <div className="ws-section-title">本周 CI 执行情况</div>
             </div>
             <div className="ws-section-actions">
-              <Button type="link" size="small" onClick={() => navigate('/upstream-test/ci')}>
+              {full && <Button type="link" size="small" onClick={() => navigate('/upstream-test/ci')}>
                 详情 <ArrowRightOutlined />
-              </Button>
+              </Button>}
             </div>
           </div>
           <div className="ws-section-body">
-            {ci?.available ? (
+            {!full ? <><StatusBar summary={weekly?.summary} /><Text type="secondary">CI 失败用例关联的开启中 issue：{weekly?.issue_count ?? 0}</Text></> : ci?.available ? (
               <Space direction="vertical" size={12} style={{ width: '100%' }}>
                 {ci.latest ? (
                   <Space size={10} wrap>
@@ -418,7 +425,7 @@ export default function UpstreamTest() {
       </div>
 
       {/* 板块 3：全量 issue 情况 */}
-      <section
+      {full && <section
         className="ws-section-card ws-section-card--flush"
         style={{ position: 'relative' }}
         aria-busy={issuesQuery.isFetching}
@@ -499,9 +506,9 @@ export default function UpstreamTest() {
             </div>
           )}
         </div>
-      </section>
+      </section>}
 
-      <ReportEmailModal open={emailOpen} onClose={() => setEmailOpen(false)} />
+      {canEmail && <ReportEmailModal open={emailOpen} onClose={() => setEmailOpen(false)} />}
     </div>
   )
 }

@@ -24,6 +24,12 @@ def requirements(code: str, seen: tuple[str, ...] = ()) -> set[str]:
 
 REQUIRED = {code: requirements(code) for code in PERMISSIONS}
 
+# G: management pages/actions. Only an explicit administrator policy or a
+# custom role may delegate them. S remains reserved to super administrators.
+MANAGEMENT = frozenset(code for code, item in PERMISSIONS.items() if item["level"] == "G")
+if any(not REQUIRED[code] <= MANAGEMENT for code in MANAGEMENT):
+    raise ValueError("Management grants must not depend on unrelated or reserved permissions")
+
 
 def builtin_permissions(role: str) -> set[str]:
     if role == "user":
@@ -46,7 +52,7 @@ def builtin_permissions(role: str) -> set[str]:
             "ci.failure.update",
             "ci.failure.update_all",
         }
-    levels = {"admin": {"O", "M"}, "super_admin": {"O", "M", "D", "S"}}.get(role, set())
+    levels = {"admin": {"O", "M"}, "super_admin": {"O", "M", "D", "G", "S"}}.get(role, set())
     return {k for k, p in PERMISSIONS.items() if p["level"] in levels}
 
 

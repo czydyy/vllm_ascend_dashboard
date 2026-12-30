@@ -80,7 +80,7 @@ export function moduleCoverage(pages: PermissionPage[], selected: Set<string>) {
 // Presentation only. Delegation levels do not describe whether an action writes data.
 const categories = [
   ['专项查看', 'merge_history model_view debug log report trace sample schedule_view preview internal notify_view subscriptions source commands security detail jobs commits action_policy audit logs'],
-  ['编辑与分派', 'claim assign update matrix edit update_all batch_update rate handle recipients link close process complete external_write baseline maintain apply exempt subscribe annotate report_edit commands_edit save create approve'],
+  ['编辑与分派', 'claim assign update matrix edit update_all batch_update rate handle reply recipients link close process complete external_write baseline maintain apply exempt subscribe annotate report_edit commands_edit save create approve'],
   ['执行与调度', 'generate sync regenerate rerun backfill diagnose collect analyze refresh rerun_failed full_sync analyze_log analyze_batch cancel capture run schedule trigger dispatch test retry evaluate snapshot derive review repair send'],
   ['导入导出与分享', 'import export upload archive publish share'],
   ['配置与管理', 'watch model_manage auto_analysis notify credential rules gate reset sessions policy_edit action_grant github provider agent smtp oauth service schedule_approve channel'],
@@ -94,6 +94,7 @@ const overrides: Record<string, string> = {
   'actions.schedule.groups': '编辑与分派', 'actions.schedule.toggle': '执行与调度',
   'release.maintain': '配置与管理', 'contributor.publish': '配置与管理',
   'daily.config.contacts': '专项查看', 'notify.contacts': '配置与管理',
+  'notify.smtp_view': '专项查看', 'notify.smtp_test': '执行与调度',
   'system.status': '专项查看', 'iam.user.status': '配置与管理',
   'code.maintain': '配置与管理', 'project.force_merge': '执行与调度',
 }

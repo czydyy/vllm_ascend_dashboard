@@ -85,6 +85,8 @@ import {
   type ContributorDistribution as DistributionType,
   type ContributorTimeline as TimelineType,
   getQuadrantData,
+  getPublishedDistribution,
+  type PublicContributor,
   getRanking,
   getReposList,
   getRoleStats,
@@ -249,9 +251,13 @@ function ContributorStat({ title, value, dot }: { title: string; value?: number;
 
 function useOpenQuadrantDetail() {
   const navigate = useNavigate()
+  const full = usePermissions()('contributor.read')
   const repo = useContributorRepo()
   const open = useRef((login: string) => navigate(contributorDetailPath(login, repo), { state: { contributorFrom: 'quadrant' } }))
-  open.current = login => navigate(contributorDetailPath(login, repo), { state: { contributorFrom: 'quadrant' } })
+  open.current = login => {
+    if (full) navigate(contributorDetailPath(login, repo), { state: { contributorFrom: 'quadrant' } })
+    else window.open(`https://github.com/${encodeURIComponent(login)}`, '_blank', 'noopener,noreferrer')
+  }
   return open
 }
 
@@ -618,6 +624,8 @@ function buildScatterOption(
   },
 ): ScatterOptionResult {
   const { key: yMetricKey, label: yLabel, labels: distributionLabels } = axis
+  const countAxis = yMetricKey === 'open_count'
+  const xLabel = countAxis ? '创建 PR' : '贡献分数'
   const quadFilter = options?.quadFilter
   const disabledQuads = options?.disabledQuads
   const showXAxisName = options?.showXAxisName ?? !quadFilter
@@ -639,7 +647,7 @@ function buildScatterOption(
   }
 
   const xBounds = computeAxisBounds(filtered.map(pt => pt.x), {
-    metricKey: 'contribution_score',
+    metricKey: countAxis ? 'pr_count' : 'contribution_score',
     anchorZero: !quadFilter,
   })
   const yBounds = computeAxisBounds(filtered.map(pt => pt.y), {
@@ -759,7 +767,7 @@ function buildScatterOption(
             ${isMatch ? `<span style="background:${palette.brandSoft};border:1px solid ${palette.brand};color:${palette.brand};padding:1px 6px;border-radius:4px;font-size:11px;font-weight:bold;">匹配</span>` : ''}
           </div>
           <div style="border-top:1px solid ${palette.tooltipBorder};padding-top:6px;">
-            贡献分数: <b>${xBounds.formatValue(rawX)}</b><br/>
+            ${xLabel}: <b>${xBounds.formatValue(rawX)}</b><br/>
             ${yLabel}: <b>${yBounds.formatValue(rawY)}</b>${clamped ? ' <span style="opacity:0.75">(贴边显示)</span>' : ''}<br/>
             合并 PR: <b>${zVal}</b><br/>
             象限: <span style="color:${qColors[quadrant]};font-weight:bold">${distributionLabels[quadrant] || quadrant}</span>
@@ -794,7 +802,7 @@ function buildScatterOption(
     },
     xAxis: {
       type: 'value',
-      name: showXAxisName ? '贡献分数' : undefined,
+      name: showXAxisName ? xLabel : undefined,
       nameLocation: 'middle',
       nameGap: 22,
       min: xBounds.min,
@@ -966,6 +974,22 @@ function QuadSubChart({
   )
 }
 
+const prCountAxis: DistributionAxis = {
+  key: 'open_count', label: '开放 PR',
+  labels: { INCENTIVE: '已合入且有开放 PR', ENCOURAGE: '仅有开放、无合入', IMPROVE: '已合入、无开放', REPLACE: '无合入、无开放' },
+}
+
+function contributorCounts(rows: PublicContributor[]) {
+  const counts: Record<string, number> = {}
+  const points = rows.flatMap(({ author, pr_count, merged_count, open_count }) => {
+    if (!author || !/^[a-z0-9-]+(\[bot\])?$/i.test(author)) return []
+    const quadrant = open_count ? (merged_count ? 'INCENTIVE' : 'ENCOURAGE') : (merged_count ? 'IMPROVE' : 'REPLACE')
+    counts[quadrant] = (counts[quadrant] ?? 0) + 1
+    return [{ x: pr_count, y: open_count, z: merged_count, login: author, quadrant }]
+  })
+  return { counts, points }
+}
+
 const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?: string }) {
   const { message } = App.useApp()
   const can = usePermissions()
@@ -973,12 +997,24 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
   const [searchLogin, setSearchLogin] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>('single')
-  const { data: quadrantData, isFetching, isLoading, isError, refetch } = useQuery({
+  const limited = !can('contributor.read')
+  const publicQuery = useQuery({
+    queryKey: ['public-contributors'],
+    queryFn: getPublishedDistribution,
+    enabled: limited && can('contributor.summary'),
+    retry: false,
+  })
+  const published = limited ? publicQuery : null
+  const activity = useMemo(() => contributorCounts(published?.data?.activity ?? []), [published?.data])
+  const analysis = useQuery({
     queryKey: ['contributor-board', 'quadrant', selectedRepo],
+    enabled: can('contributor.read'),
     queryFn: () => getQuadrantData({ repo_name: selectedRepo }),
     retry: false,
     staleTime: 0,
   })
+  const { isFetching, isLoading, isError, refetch } = published ?? analysis
+  const quadrantData = published ? undefined : analysis.data
 
   useEffect(() => {
     const trimmed = searchLogin.trim()
@@ -991,6 +1027,7 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
   }, [searchLogin])
 
   const scatterData: ScatterDataPoint[] = useMemo(() => {
+    if (limited) return activity.points
     const deduped = new Map<string, ScatterDataPoint>()
     ;(quadrantData?.points ?? []).forEach(ptRaw => {
       const pt: ScatterDataPoint = {
@@ -1002,7 +1039,7 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
       }
     })
     return Array.from(deduped.values())
-  }, [quadrantData])
+  }, [quadrantData, limited, activity])
 
   const highlightedLogins = useMemo(() => {
     const query = debouncedSearch.trim().toLowerCase()
@@ -1014,7 +1051,7 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
     return s
   }, [scatterData, debouncedSearch])
 
-  const axis = useMemo(() => distributionAxis(quadrantData), [quadrantData])
+  const axis = useMemo(() => can('contributor.read') ? distributionAxis(quadrantData) : prCountAxis, [can, quadrantData])
 
   const quadOptions = useMemo(() => {
     if (viewMode !== 'quad') return []
@@ -1030,18 +1067,19 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
     setDebouncedSearch(trimmed)
     const lower = trimmed.toLowerCase()
     const found = scatterData.filter(pt => pt.login.toLowerCase().includes(lower))
-    if (found.length === 1) openDetail.current(found[0].login)
-    else if (found.length > 1) message.info(`已高亮 ${found.length} 位贡献者`)
+    if (found.length === 1 && can('contributor.read')) openDetail.current(found[0].login)
+    else if (found.length) message.info(`已高亮 ${found.length} 位贡献者`)
     else message.warning('未找到匹配的贡献者')
   }
 
-  const quadCounts = quadrantData?.quadrant_counts ?? {}
+  const quadCounts = published?.data?.quadrant_counts ?? quadrantData?.quadrant_counts ?? {}
+  const kpiAxis = published ? distributionAxis(published.data) : axis
 
   return (
     <div className="ws-stack">
       <div className="ws-command-bar cb-toolbar" role="toolbar" aria-label="贡献分布筛选">
         <div className="ws-command-bar__start">
-          <ContributorRepoSelect />
+          {published ? <Text type="secondary">近 30 天公开 PR 活动</Text> : <ContributorRepoSelect />}
           <Input
             placeholder="搜索贡献者"
             aria-label="搜索贡献者用户名"
@@ -1061,14 +1099,14 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
       {isError && <Alert type="error" showIcon message={quadrantData ? '刷新失败，仍显示上次数据' : '贡献分布加载失败'} />}
       <section className="ws-kpi-band ws-kpi-band--cols-4" aria-label="贡献分布四象限人数统计">
         {quadOrder.map(q => (
-          <ContributorStat key={q} title={axis.labels[q]} value={quadrantData ? quadCounts[q] ?? 0 : undefined} dot={quadrantCssColors[q]} />
+          <ContributorStat key={q} title={kpiAxis.labels[q]} value={quadrantData || published?.data ? quadCounts[q] ?? 0 : undefined} dot={quadrantCssColors[q]} />
         ))}
       </section>
 
       <section className="ws-section-card cb-relative" aria-busy={isFetching}>
         <div className="ws-section-header">
           <div className="ws-section-header__copy">
-            <div className="ws-section-title">{axis.key ? `贡献分数与${axis.label}` : '贡献分数分布'}</div>
+            <div className="ws-section-title">{published ? '创建 PR 与开放 PR' : axis.key ? `贡献分数与${axis.label}` : '贡献分数分布'}</div>
           </div>
           <div className="ws-section-actions">
             <Radio.Group size="small" value={viewMode} onChange={e => setViewMode(e.target.value)}>
@@ -1099,7 +1137,7 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
                     option={quadOptions[i]}
                     title={axis.labels[q]}
                     color={quadrantCssColors[q]}
-                    count={quadCounts[q] ?? 0}
+                    count={(published ? activity.counts : quadCounts)[q] ?? 0}
                   />
                 ))}
               </div>
@@ -4645,8 +4683,10 @@ function ContributorBoard({ view }: { view: ContributorView }) {
   const location = useLocation()
   const selectedRepo = useContributorRepo()
   const redirect = legacyContributorLocation(view, location.search)
-  if (redirect) return <Navigate replace to={redirect} />
-  if (!can('contributor.read')) return <Result status="403" title="无权查看贡献者分析" />
+  if (redirect && can('contributor.read')) return <Navigate replace to={redirect} />
+  if (!can('contributor.read') && !(view.id === 'quadrant' && can('contributor.summary'))) {
+    return <Result status="403" title="无权查看贡献者分析" />
+  }
 
   return (
     <div className={`stripe-project-page ws-container-scope ws-stack cb-board${view.id === 'ranking' ? ' ws-viewport-page' : ''}`}>

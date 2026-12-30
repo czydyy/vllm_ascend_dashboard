@@ -96,6 +96,7 @@ function StatusTag({ status }: { status: FeedbackStatus }) {
 interface FeedbackDetailDrawerProps {
   item: FeedbackItem
   canManage: boolean
+  canDelete: boolean
   saving: boolean
   deleting: boolean
   onClose: () => void
@@ -106,6 +107,7 @@ interface FeedbackDetailDrawerProps {
 function FeedbackDetailDrawer({
   item,
   canManage,
+  canDelete,
   saving,
   deleting,
   onClose,
@@ -148,7 +150,7 @@ function FeedbackDetailDrawer({
         </Space>
       }
       extra={
-        canManage ? (
+        canDelete ? (
           <Popconfirm
             title="确认删除该反馈？"
             description="删除后无法恢复，仅建议用于清理重复或无效内容。"
@@ -277,7 +279,8 @@ function FeedbackDetailDrawer({
 function FeedbackManagement() {
   const { message } = App.useApp()
   const can = usePermissions()
-  const canManage = can('feedback.manage')
+  const canManage = can('feedback.reply')
+  const canDelete = can('feedback.delete')
   const queryClient = useQueryClient()
 
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>('all')
@@ -478,7 +481,7 @@ function FeedbackManagement() {
             >
               {canManage ? '处理' : '查看'}
             </Button>
-            {canManage && (
+            {canDelete && (
               <Popconfirm
                 title="确认删除该反馈？"
                 okText="删除"
@@ -493,7 +496,7 @@ function FeedbackManagement() {
         ),
       },
     ],
-    [canManage, handleDelete],
+    [canManage, canDelete, handleDelete],
   )
 
   const pagination = useMemo<TableProps<FeedbackItem>['pagination']>(
@@ -591,6 +594,7 @@ function FeedbackManagement() {
         <FeedbackDetailDrawer
           item={selectedItem}
           canManage={canManage}
+          canDelete={canDelete}
           saving={updateMutation.isPending}
           deleting={deleteMutation.isPending}
           onClose={() => setSelectedItem(null)}

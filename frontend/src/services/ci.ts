@@ -104,6 +104,7 @@ export interface WorkflowStatusPageResponse {
   page: number
   page_size: number
   stats: WorkflowStatusSummary
+  branches?: string[]
   filter_enabled?: boolean
   enabled_rule_count?: number
 }
@@ -134,6 +135,7 @@ export interface WorkflowBranchCard {
 
 export interface WorkflowStatusBranchCardsResponse {
   cards: WorkflowBranchCard[]
+  branches?: string[]
   aggregation_rule_count: number
   total_branches: number
   total_workflows: number
@@ -329,8 +331,8 @@ export const getWorkflowStatusRuns = async (params?: {
   include_cases?: boolean
   page?: number
   page_size?: number
-}): Promise<WorkflowStatusPageResponse> => {
-  const response = await api.get<WorkflowStatusPageResponse>('/ci/workflow-status', { params })
+}, publicOnly = false): Promise<WorkflowStatusPageResponse> => {
+  const response = await api.get<WorkflowStatusPageResponse>(publicOnly ? '/community/ci-workflows/list' : '/ci/workflow-status', { params })
   return response.data
 }
 
@@ -342,10 +344,35 @@ export const getWorkflowStatusBranchCards = async (params?: {
   end_time?: string
   branch?: string
   max_runs_per_workflow?: number
-}): Promise<WorkflowStatusBranchCardsResponse> => {
-  const response = await api.get<WorkflowStatusBranchCardsResponse>('/ci/workflow-status/branch-cards', { params })
+}, publicOnly = false): Promise<WorkflowStatusBranchCardsResponse> => {
+  const response = await api.get<WorkflowStatusBranchCardsResponse>(publicOnly ? '/community/ci-workflows/branch-cards' : '/ci/workflow-status/branch-cards', { params })
   return response.data
 }
+
+// Public records link only to the known repository, never to a supplied URL.
+function publicRun(run: WorkflowStatusRun): WorkflowStatusRun {
+  const base = 'https://github.com/vllm-project/vllm-ascend'
+  const { run_id, pr_number, workflow_name } = run
+  return {
+    ...run, display_name: workflow_name,
+    html_url: Number.isSafeInteger(run_id) && run_id > 0 ? `${base}/actions/runs/${run_id}` : null,
+    pr_url: pr_number && Number.isSafeInteger(pr_number) && pr_number > 0 ? `${base}/pull/${pr_number}` : null,
+  }
+}
+
+export const publicWorkflowPage = (page: WorkflowStatusPageResponse) => ({
+  ...page, items: page.items.map(publicRun),
+})
+
+export const publicWorkflowCards = (data: WorkflowStatusBranchCardsResponse) => ({
+  ...data,
+  cards: data.cards.map(card => ({
+    ...card,
+    workflows: card.workflows.map(workflow => ({
+      ...workflow, latest_run: publicRun(workflow.latest_run), runs: workflow.runs.map(publicRun),
+    })),
+  })),
+})
 
 export const createWorkflowBranchArchive = async (
   payload: WorkflowBranchArchiveCreatePayload,
@@ -870,8 +897,8 @@ export const getNightlyConfigCases = async (params?: {
   keyword?: string
   page?: number
   page_size?: number
-}): Promise<NightlyConfigCasesResponse> => {
-  const response = await api.get<NightlyConfigCasesResponse>('/ci/nightly-config-cases', { params })
+}, publicOnly = false): Promise<NightlyConfigCasesResponse> => {
+  const response = await api.get<NightlyConfigCasesResponse>(publicOnly ? '/community/ci-nightly/list' : '/ci/nightly-config-cases', { params })
   return response.data
 }
 
@@ -1478,9 +1505,10 @@ export const getComprehensiveReport = async (params?: {
   hardware?: string | null
   branch?: string | null
   collectRawLogs?: boolean
-}): Promise<ComprehensiveReport> => {
+}, limited = false): Promise<ComprehensiveReport> => {
+  const path = limited ? '/community/ci-report/summary' : '/ci/reports/comprehensive'
   const response = await api.get<ComprehensiveReport>(
-    `/ci/reports/comprehensive${buildComprehensiveReportQueryString(params)}`,
+    `${path}${buildComprehensiveReportQueryString(params)}`,
     { timeout: params?.collectRawLogs ? 300000 : 90000 },
   )
   return response.data

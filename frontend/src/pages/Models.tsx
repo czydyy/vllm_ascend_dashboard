@@ -1,3 +1,4 @@
+import { QueryFailure } from '../components/QueryFailure'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -20,9 +21,10 @@ import {
   SearchOutlined,
   TableOutlined,
 } from '@ant-design/icons'
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import type { ColumnsType, TableProps } from 'antd/es/table'
 import { getModels } from '../services/models'
+import { usePermissions } from '../hooks/usePermissions'
 import type { ModelConfig } from '../types/models'
 import { formatTimezone } from '../utils/timezone'
 import SupportMatrixTab from '../components/SupportMatrixTab'
@@ -80,6 +82,7 @@ function buildSeriesSummaries(items: ModelConfig[]): {
  * Tab 3: 特性互操作（25×25 热力图）
  */
 function Models() {
+  const full = usePermissions()('model.read')
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [knownSeries, setKnownSeries] = useState<string[]>([])
@@ -87,7 +90,7 @@ function Models() {
   const [baselineUnclassified, setBaselineUnclassified] = useState(0)
 
   const rawTab = searchParams.get('tab')
-  const activeTab = rawTab && VALID_TABS.has(rawTab) ? rawTab : 'overview'
+  const activeTab = full && rawTab && VALID_TABS.has(rawTab) ? rawTab : 'overview'
   const searchText = searchParams.get('q') ?? ''
   const [searchInput, setSearchInput] = useState(searchText)
   const [debouncedSearchText, setDebouncedSearchText] = useState(searchText)
@@ -213,9 +216,10 @@ function Models() {
   }, [updateParams])
 
   // 获取模型列表（单选系列/状态走服务端筛选，多选在客户端补充精确过滤）
-  const { data: fetchedModels = [], isLoading, isFetching } = useQuery({
+  const modelSource = full ? 'models' : 'public-models'
+  const modelQuery = useQuery({
     queryKey: [
-      'models',
+      modelSource,
       {
         search: debouncedSearchText,
         series: seriesFilter.length === 1 ? seriesFilter[0] : undefined,
@@ -227,11 +231,13 @@ function Models() {
         search: debouncedSearchText || undefined,
         series: seriesFilter.length === 1 ? seriesFilter[0] : undefined,
         status: statusFilter.length === 1 ? statusFilter[0] : undefined,
-      }),
+      }, !full),
     enabled: activeTab === 'overview',
     staleTime: 60_000,
-    placeholderData: keepPreviousData,
+    placeholderData: (prev, query) => query?.queryKey[0] === modelSource ? prev : undefined,
   })
+
+  const { data: fetchedModels = [], isLoading, isFetching } = modelQuery
 
   // 缓存已见过的模型系列，避免筛选后下拉选项丢失
   useEffect(() => {
@@ -285,7 +291,7 @@ function Models() {
 
     for (const model of models) {
       if (model.status === 'active') active += 1
-      if (model.official_doc_url) documented += 1
+      if (model.official_doc_url || ('has_document' in model && model.has_document)) documented += 1
       if (model.series) seriesSet.add(model.series)
     }
 
@@ -480,13 +486,22 @@ function Models() {
         sorter: (a, b) => new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime(),
         render: (date: string) => (
           <span className="stripe-date-text" style={{ whiteSpace: 'nowrap' }}>
-            {formatTimezone(date)}
+            {date ? formatTimezone(date) : '—'}
           </span>
         ),
       },
     ],
     [statusFilter],
   )
+
+  const resultColumns: ColumnsType<Awaited<ReturnType<typeof getModels>>[number]> = [
+    ...columns.filter(col => col.key !== 'official_doc_url'),
+    { title: '验证结果', render: (_, row) => row.result?.status ?? '—' },
+    { title: '精度', render: (_, row) => row.result?.accuracy == null ? '—' : `${(row.result.accuracy * 100).toFixed(2)}%` },
+    { title: '吞吐量 (tok/s)', render: (_, row) => row.result?.throughput ?? '—' },
+    { title: '首 Token 延迟 (ms)', render: (_, row) => row.result?.first_token_latency ?? '—' },
+    { title: '验证时间', render: (_, row) => row.result?.created_at ? formatTimezone(row.result.created_at) : '—' },
+  ]
 
   const handleModelRow = useCallback(
     (record: ModelConfig) => ({
@@ -513,6 +528,10 @@ function Models() {
     () => Math.max(...seriesDistribution.items.map(item => item.total), 1),
     [seriesDistribution.items],
   )
+
+  if (modelQuery.isLoadingError) {
+    return <QueryFailure subject="模型列表" error={modelQuery.error} retrying={modelQuery.isFetching} onRetry={modelQuery.refetch} />
+  }
 
   const renderOverviewTab = () => (
         <div className="ws-stack models-overview-stack">
@@ -638,7 +657,7 @@ function Models() {
                 ) : (
                   <div className={isFetching ? 'ws-table-scroll ws-stale' : 'ws-table-scroll'} role="region" tabIndex={0} aria-label="模型验证列表">
                     <Table
-                      columns={columns}
+                      columns={full ? columns : resultColumns}
                       dataSource={models}
                       rowKey="id"
                       onChange={handleTableChange}
@@ -664,7 +683,7 @@ function Models() {
                       pagination={overviewPagination}
                       scroll={{ x: 'max-content' }}
                       className="workspace-table"
-                      onRow={handleModelRow}
+                      onRow={full ? handleModelRow : undefined}
                     />
                   </div>
                 )}
@@ -833,7 +852,7 @@ function Models() {
         className="workspace-tabs"
         activeKey={activeTab}
         onChange={handleTabChange}
-        items={tabItems}
+        items={full ? tabItems : tabItems.filter(item => item.key === 'overview')}
       />
     </div>
   )

@@ -48,6 +48,7 @@
 .pr-work-rows a > .anticon { color: var(--text-tertiary); }
 .pr-work-card .ant-tag { margin: 0; font-size: 12px; }
 .pr-work-bars { display: flex; flex-direction: column; flex: 1; padding: 8px 0; }
+button.pr-work-bar { background: transparent; border: 0; width: 100%; cursor: pointer; text-align: left; font: inherit; }
 .pr-work-bar {
   color: var(--text-primary);
   display: grid;

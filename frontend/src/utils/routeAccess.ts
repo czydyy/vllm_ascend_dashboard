@@ -17,7 +17,7 @@ if (import.meta.env.DEV) menu.set('/logs', 'system.logs')
 export type CommunityPage = (typeof communityPages)[keyof typeof communityPages]
 const summaries = new Map<string, CommunityPage>(Object.entries(communityPages))
 
-// 只在精确匹配的菜单入口替换页面；详情、编辑和完整 API 不继承摘要权限。
+// 摘要权限只切换精确匹配入口的数据源，不替换页面，也不授权详情、编辑或完整 API。
 export function communityPageFor(path: string, can: Can) {
   const page = summaries.get(path)
   const full = menu.get(path)

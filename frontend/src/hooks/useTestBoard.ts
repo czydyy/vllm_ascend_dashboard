@@ -1,19 +1,19 @@
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import * as testBoardApi from '../services/testBoard'
 
-export const useTestOverview = (days: number = 7, enabled = true) => {
+export const useTestOverview = (days: number = 7, enabled = true, limited = false) => {
   return useQuery({
-    queryKey: ['test-board-overview', days],
-    queryFn: () => testBoardApi.getOverview(days),
+    queryKey: [limited ? 'public-test-overview' : 'test-board-overview', days],
+    queryFn: () => testBoardApi.getOverview(days, limited),
     enabled,
     placeholderData: keepPreviousData,
   })
 }
 
-export const useTestSuites = (enabled = true) => {
+export const useTestSuites = (enabled = true, limited = false) => {
   return useQuery({
-    queryKey: ['test-board-suites'],
-    queryFn: testBoardApi.getSuites,
+    queryKey: [limited ? 'public-test-suites' : 'test-board-suites'],
+    queryFn: () => testBoardApi.getSuites(limited),
     enabled,
   })
 }

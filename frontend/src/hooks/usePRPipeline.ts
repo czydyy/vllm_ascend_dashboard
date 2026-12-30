@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import * as api from '../services/prPipeline'
+import { usePermissions } from './usePermissions'
 import type { PRPipelineView } from '../utils/prPipelineViews'
 
 // Refresh only the visible view, with its existing filters, period and pagination.
@@ -25,13 +26,16 @@ const invalidatePRPipelineQueries = (queryClient: ReturnType<typeof useQueryClie
 
 const viewQuery = { staleTime: 0, retry: false } as const
 
-export const usePRPipelineBranches = (enabled: boolean) => useQuery({
-  queryKey: ['pr-pipeline-branches'],
-  enabled,
-  queryFn: ({ signal }) => api.getBranches(signal),
-  staleTime: 5 * 60 * 1000,
-  retry: false,
-})
+export const usePRPipelineBranches = (enabled: boolean) => {
+  const limited = !usePermissions()('pr.read')
+  return useQuery({
+    queryKey: limited ? ['pr-pipeline-branches', 'summary'] : ['pr-pipeline-branches'],
+    enabled,
+    queryFn: ({ signal }) => api.getBranches(signal, limited),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+}
 
 export const usePRPipelineOverview = (scope: api.PRScope) => useQuery({
   ...viewQuery,
@@ -39,17 +43,23 @@ export const usePRPipelineOverview = (scope: api.PRScope) => useQuery({
   queryFn: ({ signal }) => api.getOverview(scope, signal),
 })
 
-export const usePRActivity = (scope: api.PRScope) => useQuery({
-  ...viewQuery,
-  queryKey: ['pr-pipeline-activity', scope],
-  queryFn: ({ signal }) => api.getActivity(scope, signal),
-})
+export const usePRActivity = (scope: api.PRScope) => {
+  const limited = !usePermissions()('pr.read')
+  return useQuery({
+    ...viewQuery,
+    queryKey: ['pr-pipeline-activity', scope, ...(limited ? ['summary'] : [])],
+    queryFn: ({ signal }) => api.getActivity(scope, signal, limited),
+  })
+}
 
-export const usePRWorkQueue = (params: api.PRQueueParams) => useQuery({
-  ...viewQuery,
-  queryKey: ['pr-pipeline-work-queue', params],
-  queryFn: ({ signal }) => api.getWorkQueue(params, signal),
-})
+export const usePRWorkQueue = (params: api.PRQueueParams) => {
+  const limited = !usePermissions()('pr.read')
+  return useQuery({
+    ...viewQuery,
+    queryKey: ['pr-pipeline-work-queue', params, ...(limited ? ['summary'] : [])],
+    queryFn: ({ signal }) => api.getWorkQueue(params, signal, limited),
+  })
+}
 
 export const usePRPipelineKanban = (state: string, includeDraft: boolean, limitPerStage: number) =>
   useQuery({

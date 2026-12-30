@@ -6,7 +6,7 @@ import { Button, ConfigProvider, Result } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 
 import { usePermissions } from './hooks/usePermissions'
-import { canVisit, communityPageFor, firstAllowedPage } from './utils/routeAccess'
+import { canVisit, firstAllowedPage } from './utils/routeAccess'
 import { useCurrentUser } from './hooks/useCurrentUser'
 import { loadingTheme } from './components/appearance'
 import { LoadingRing, LoadingState } from './components/LoadingFeedback'
@@ -22,7 +22,6 @@ const GitHubCallback = lazy(() => import('./pages/GitHubCallback'))
 const Register = lazy(() => import('./pages/Register'))
 const AccountSettings = lazy(() => import('./pages/AccountSettings'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
-const CommunityBoard = lazy(() => import('./pages/community/CommunityBoard'))
 const CIBoard = lazy(() => import('./pages/CIBoard'))
 const CIRouteLayout = lazy(() => import('./pages/CIBoard').then((m) => ({ default: m.CIRouteLayout })))
 const WorkflowRuleEditorPage = lazy(() => import('./components/WorkflowRuleEditorPage'))
@@ -150,8 +149,6 @@ function PermissionBoundary() {
   }
 
   if (path === '/' && !can('home.read')) return <Navigate to={landing} replace />
-  const summary = communityPageFor(path, can)
-  if (summary) return <CommunityBoard key={summary.source} page={summary} />
   if (canVisit(path, can)) return <Outlet />
 
   if (['/main2main', '/ci', '/workflow-actions', '/daily-pipeline', '/admin'].includes(path)) {

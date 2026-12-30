@@ -49,9 +49,11 @@ interface NavGroup {
 
 function SmtpConfigPage() {
   const can = usePermissions()
-  const canReadMail = can('system.read')
+  const canReadMail = can('notify.smtp_view')
   const canEditMail = can('system.smtp')
+  const canTestMail = can('notify.smtp_test')
   const canChannels = can('notify.channel')
+  const showChannels = canChannels || can('notify.test')
   const canContacts = can('notify.contacts')
 
   const { data: config, isLoading } = useSmtpConfig(canReadMail)
@@ -63,7 +65,7 @@ function SmtpConfigPage() {
 
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
-  const [activeTab, setActiveTab] = useState<NotificationTabKey>(canReadMail ? 'email' : canChannels ? 'sms' : 'policy')
+  const [selectedTab, setActiveTab] = useState<NotificationTabKey>(canReadMail ? 'email' : showChannels ? 'sms' : 'policy')
   const tabRefs = useRef<Partial<Record<NotificationTabKey, HTMLButtonElement | null>>>({})
 
   const emailReady = Boolean(config?.smtp_host)
@@ -104,15 +106,16 @@ function SmtpConfigPage() {
     ...group,
     items: group.items.filter(item => {
       if (item.key === 'email') return canReadMail
-      if (item.key === 'sms' || item.key === 'voice') return canChannels
+      if (item.key === 'sms' || item.key === 'voice') return showChannels
       return item.key !== 'contacts' || canContacts
     }),
-  })).filter(group => group.items.length), [allGroups, canChannels, canContacts, canReadMail])
+  })).filter(group => group.items.length), [allGroups, showChannels, canContacts, canReadMail])
 
   const flatNavKeys = useMemo(
     () => navGroups.flatMap((group) => group.items.map((item) => item.key)),
     [navGroups],
   )
+  const activeTab = flatNavKeys.includes(selectedTab) ? selectedTab : 'policy'
 
   const handleNavKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     const currentIndex = flatNavKeys.indexOf(activeTab)
@@ -219,7 +222,7 @@ function SmtpConfigPage() {
                             <span className="nc-nav-item-icon" aria-hidden="true">{item.icon}</span>
                             <span className="nc-nav-item-label">{item.label}</span>
                           </span>
-                          {item.status && (
+                          {item.status && (item.key === 'email' || canChannels) && (
                             <span
                               className={`nc-nav-dot${item.status.ok ? ' is-ready' : ''}`}
                               title={`${item.label}：${item.status.text}`}
@@ -248,27 +251,19 @@ function SmtpConfigPage() {
                 icon={<MailOutlined />}
                 title="邮件通道"
                 description="SMTP 配置供每日运行报告和告警通知共用，修改后立即生效。"
-                actions={canEditMail ? (
+                actions={canEditMail || canTestMail ? (
                   <>
-                    <Button
+                    {canTestMail && <Button
                       icon={<ExperimentOutlined />}
                       loading={testing}
                       onClick={async () => {
-                        const formValues = form.getFieldsValue()
-                        if (!formValues.smtp_host && !config?.smtp_host) {
-                          Modal.warning({ title: '请先填写并保存 SMTP 主机' })
+                        if (!config?.smtp_host) {
+                          Modal.warning({ title: '邮件通道尚未配置，无法测试' })
                           return
                         }
                         setTesting(true)
                         setTestResult(null)
                         try {
-                          if (!config?.smtp_host || formValues.smtp_host !== config.smtp_host
-                            || formValues.smtp_port !== config.smtp_port
-                            || formValues.smtp_username !== config.smtp_username
-                            || formValues.from_email !== config.from_email
-                            || formValues.smtp_password) {
-                            await handleSave()
-                          }
                           const result = await testSmtpConnection()
                           setTestResult(result)
                         } finally {
@@ -277,16 +272,16 @@ function SmtpConfigPage() {
                       }}
                     >
                       测试连通性
-                    </Button>
-                    <Button type="primary" icon={<SendOutlined />} loading={saving} onClick={handleSave}>
+                    </Button>}
+                    {canEditMail && <Button type="primary" icon={<SendOutlined />} loading={saving} onClick={handleSave}>
                       保存配置
-                    </Button>
+                    </Button>}
                   </>
                 ) : undefined}
               />
 
               {!canEditMail && (
-                <Alert type="warning" message="当前仅可查看 SMTP 配置" showIcon className="nc-callout nc-callout-full" />
+                <Alert type="info" message="当前不能修改 SMTP 配置" showIcon className="nc-callout nc-callout-full" />
               )}
 
               {isLoading ? (
@@ -387,14 +382,14 @@ function SmtpConfigPage() {
                           </div>
                         </dl>
 
-                        {testing && (
+                        {canTestMail && testing && (
                           <div className="nc-diag-pending">
                             <Spin size="small" />
                             <span>正在执行 SMTP 连通性诊断...</span>
                           </div>
                         )}
 
-                        {testResult && (
+                        {canTestMail && testResult && (
                           <div className={`nc-diag-trace ${testResult.success ? 'is-ok' : 'is-fail'}`}>
                             <div className="nc-diag-trace-head">
                               <span className="nc-diag-trace-title">
@@ -413,17 +408,17 @@ function SmtpConfigPage() {
                           </div>
                         )}
 
-                        {!testing && !testResult && (
+                        {canTestMail && !testing && !testResult && (
                           <div className="nc-diag-hint">
                             {emailReady
-                              ? '可点击右上角「测试连通性」逐步验证网络连接、TLS 握手与认证状态。'
-                              : '请先完善左侧 SMTP 服务地址与认证信息并保存，以启用邮件通知。'}
+                              ? '仅测试已保存的配置，不会保存表单中的修改。'
+                              : '邮件通道配置完成后可测试连通性。'}
                           </div>
                         )}
                       </div>
                     </section>
 
-                    <section className="ws-section-card ws-section-card--subtle ws-section-card--compact nc-degradation-card">
+                    {canChannels && <section className="ws-section-card ws-section-card--subtle ws-section-card--compact nc-degradation-card">
                       <div className="ws-section-header">
                         <div className="ws-section-header__copy">
                           <h3 className="ws-section-title">告警降级链路</h3>
@@ -435,7 +430,6 @@ function SmtpConfigPage() {
                           <button
                             type="button"
                             className="nc-chain-node"
-                            disabled={!canChannels}
                             onClick={() => setActiveTab('voice')}
                           >
                             <span className="nc-chain-node-main">
@@ -456,7 +450,6 @@ function SmtpConfigPage() {
                           <button
                             type="button"
                             className="nc-chain-node"
-                            disabled={!canChannels}
                             onClick={() => setActiveTab('sms')}
                           >
                             <span className="nc-chain-node-main">
@@ -486,7 +479,7 @@ function SmtpConfigPage() {
                           </div>
                         </div>
                       </div>
-                    </section>
+                    </section>}
                   </div>
                 </div>
               )}
@@ -496,8 +489,8 @@ function SmtpConfigPage() {
           {activeTab === 'deliveries' && <DeliveriesPanel />}
           {activeTab === 'policy' && <PolicyPanel />}
           {activeTab === 'metrics' && <MetricsPanel />}
-          {canChannels && activeTab === 'sms' && <SmsPanel />}
-          {canChannels && activeTab === 'voice' && <VoicePanel />}
+          {activeTab === 'sms' && <SmsPanel />}
+          {activeTab === 'voice' && <VoicePanel />}
           {activeTab === 'mock-inbox' && <InboxPanel />}
         </div>
       </div>

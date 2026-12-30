@@ -42,7 +42,10 @@ const HARDWARE_CLUSTER_NAME_HINT = 'A2 资源池、A3 资源池、A5 资源池�
 const MutedDash = () => <Text type="secondary">—</Text>
 
 function ResourceDashboardConfig() {
-  const canEdit = usePermissions()('config.resource.edit')
+  const can = usePermissions()
+  const canEdit = can('config.resource.edit')
+  const canTest = can('config.resource.test')
+  const canDelete = can('config.resource.delete')
   const queryClient = useQueryClient()
   const [form] = Form.useForm()
   const [modalOpen, setModalOpen] = useState(false)
@@ -211,17 +214,17 @@ function ResourceDashboardConfig() {
       render: configured => <Tag color={configured ? 'green' : 'red'}>{configured ? '已配置' : '未配置'}</Tag>,
     },
     {
-      hidden: !canEdit,
+      hidden: !canEdit && !canTest && !canDelete,
       title: '操作',
       width: 240,
       fixed: 'right',
       render: (_, record) => (
         <Space size="small">
-          <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>编辑</Button>
-          <Button size="small" icon={<ExperimentOutlined />} loading={testMutation.isPending} onClick={() => testMutation.mutate(record.id)}>测试</Button>
-          <Popconfirm title="确认删除该集群配置？" onConfirm={() => deleteMutation.mutate(record.id)}>
+          {canEdit && <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(record)}>编辑</Button>}
+          {canTest && <Button size="small" icon={<ExperimentOutlined />} loading={testMutation.isPending} onClick={() => testMutation.mutate(record.id)}>测试</Button>}
+          {canDelete && <Popconfirm title="确认删除该集群配置和关联采集快照？" onConfirm={() => deleteMutation.mutate(record.id)}>
             <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-          </Popconfirm>
+          </Popconfirm>}
         </Space>
       ),
     },
@@ -307,7 +310,7 @@ function ResourceDashboardConfig() {
       <Modal
         className="rc-cluster-modal"
         title={editingCluster ? '编辑 Kubernetes 集群' : '新增 Kubernetes 集群'}
-        open={modalOpen}
+        open={canEdit && modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={submitForm}
         confirmLoading={createMutation.isPending || updateMutation.isPending}

@@ -33,7 +33,8 @@ function splitPhones(text: string): string[] {
 
 export default function SmsPanel() {
   const can = usePermissions()
-  const { data, isLoading, refetch } = useSmsConfig()
+  const canConfigure = can('notify.channel')
+  const { data, isLoading, refetch } = useSmsConfig(canConfigure)
   const updateConfig = useUpdateSmsConfig()
   const testSms = useTestSms()
   const [form] = Form.useForm()
@@ -187,14 +188,14 @@ export default function SmsPanel() {
             {can('notify.test') && (<Button icon={<ExperimentOutlined />} onClick={() => { setTestOpen(true); setTestResult(null) }}>
               测试短信
             </Button>)}
-            <Button type="primary" icon={<SaveOutlined />} loading={updateConfig.isPending} onClick={save}>
+            {canConfigure && <Button type="primary" icon={<SaveOutlined />} loading={updateConfig.isPending} onClick={save}>
               保存配置
-            </Button>
+            </Button>}
           </>
         }
       />
 
-      <Alert
+      {canConfigure && <Alert
         type={data?.enabled ? 'success' : 'warning'}
         showIcon
         className="nc-callout"
@@ -204,9 +205,9 @@ export default function SmsPanel() {
             ? `启用配置：${activeProvider?.name || '未选择'}｜服务商：${activeProvider?.provider || '-'}｜签名：${activeProvider?.sign_name || '未配置'}`
             : '填写服务商参数并启用后，critical 告警会优先发送短信。'
         }
-      />
+      />}
 
-      <Form form={form} layout="vertical">
+      {canConfigure && <Form form={form} layout="vertical">
         <SectionCard
           icon={<SettingOutlined />}
           title="启用与适用范围"
@@ -357,11 +358,11 @@ export default function SmsPanel() {
             </div>
           </div>
         </SectionCard>
-      </Form>
+      </Form>}
 
       <Modal
         title="测试短信通道"
-        open={testOpen}
+        open={can('notify.test') && testOpen}
         onCancel={() => setTestOpen(false)}
         onOk={sendTest}
         okText="发送测试"

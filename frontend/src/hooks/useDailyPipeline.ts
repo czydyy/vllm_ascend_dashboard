@@ -22,10 +22,11 @@ export const useDailyCases = (
 export const useDailyCasesPage = (
   params: DailyCasePageParams,
   options?: DailyListQueryOptions,
+  publicOnly = false,
 ) => useQuery({
-  queryKey: [...DAILY_CASES_QUERY_KEY, 'page', params],
-  queryFn: () => getDailyCasesPage(params),
-  placeholderData: keepPreviousData,
+  queryKey: [...DAILY_CASES_QUERY_KEY, publicOnly ? 'public-page' : 'page', params],
+  queryFn: () => getDailyCasesPage(params, publicOnly),
+  placeholderData: (prev, previous) => previous?.queryKey.at(-2) === (publicOnly ? 'public-page' : 'page') ? prev : undefined,
   staleTime: 0,
   retry: false,
   ...options,

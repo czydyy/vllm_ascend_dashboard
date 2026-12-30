@@ -162,23 +162,25 @@ export default function NightlyCasesPanel() {
     return () => window.clearTimeout(timer)
   }, [composing, keyword, keywordInput])
 
+  const publicCases = !can('ci.nightly.read') && can('ci.nightly.summary')
   const queryKey = useMemo(
-    () => ['ci-nightly-config-cases', branch, coverageFilter || '', keyword, page, pageSize] as const,
-    [branch, coverageFilter, keyword, page, pageSize],
+    () => [publicCases ? 'public-nightly-cases' : 'ci-nightly-config-cases', branch, coverageFilter || '', keyword, page, pageSize] as const,
+    [publicCases, branch, coverageFilter, keyword, page, pageSize],
   )
 
   const query = useQuery({
     queryKey,
+    enabled: publicCases || can('ci.nightly.read'),
     queryFn: () => getNightlyConfigCases({
       branch: branch || undefined,
       coverage: coverageFilter || undefined,
       keyword: keyword || undefined,
       page,
       page_size: pageSize,
-    }),
+    }, publicCases),
     staleTime: 0,
     refetchOnMount: 'always',
-    placeholderData: (prev) => prev,
+    placeholderData: (prev, previous) => previous?.queryKey[0] === queryKey[0] ? prev : undefined,
   })
 
   const { refetch } = query
@@ -457,7 +459,7 @@ export default function NightlyCasesPanel() {
         tableClassName="daily-cases-table"
         size="small"
         rowKey="key"
-        columns={columns}
+        columns={publicCases ? columns.filter(column => column.dataIndex === 'name' || column.dataIndex === 'run_on_recipe' || column.key === 'coverage') : columns}
         dataSource={items}
         tableRender={loadError && !data ? (_, __, { toolbar }) => <>{toolbar}{loadError}</> : undefined}
         search={false}

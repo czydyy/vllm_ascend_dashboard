@@ -610,8 +610,13 @@ def _resolve_job_steps_data(
 class CIDailyReportBuilder:
     """Build the structural data for the CI daily comprehensive report."""
 
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, *, run_scope: tuple[Any, ...] = ()):
         self.db = db
+        self.run_scope = run_scope
+        self.record_scope = (
+            (DailyFailureRecord.run_id.in_(select(CIResult.run_id).where(*run_scope, CIResult.deleted_at.is_(None))),)
+            if run_scope else ()
+        )
 
     async def _query_deleted_scope(
         self,
@@ -882,7 +887,7 @@ class CIDailyReportBuilder:
             watch_config_has_custom_tracking_branches,
         )
 
-        stmt = select(CIResult).where(CIResult.deleted_at.is_(None))
+        stmt = select(CIResult).where(CIResult.deleted_at.is_(None), *self.run_scope)
         if not request.all_time:
             stmt = stmt.where(
                 CIResult.started_at >= request.start_utc,
@@ -1027,7 +1032,7 @@ class CIDailyReportBuilder:
         *,
         deleted_run_ids: set[int] | None = None,
     ) -> list[DailyFailureRecord]:
-        stmt = select(DailyFailureRecord).where(DailyFailureRecord.deleted_at.is_(None))
+        stmt = select(DailyFailureRecord).where(DailyFailureRecord.deleted_at.is_(None), *self.record_scope)
         if not request.all_time:
             start_utc, end_utc = request.start_utc, request.end_utc
             # 宽泛日期范围（覆盖跨午夜窗口），再用时间戳二次过滤
@@ -1171,6 +1176,7 @@ class CIDailyReportBuilder:
             .join(CIResult, CIResult.run_id == CIJob.run_id)
             .where(
                 CIResult.deleted_at.is_(None),
+                *self.run_scope,
                 CIJob.workflow_name.in_(list(wf_names)),
                 CIJob.job_name.in_(list(job_names)),
                 CIJob.conclusion.in_(executed_conclusions),
@@ -2539,25 +2545,25 @@ class CIDailyReportBuilder:
     async def _query_filter_options(self) -> dict[str, list[str]]:
         run_hws = (
             await self.db.execute(
-                select(CIResult.hardware).where(CIResult.deleted_at.is_(None)).distinct()
+                select(CIResult.hardware).where(CIResult.deleted_at.is_(None), *self.run_scope).distinct()
             )
         ).scalars().all()
         rec_hws = (
             await self.db.execute(
                 select(DailyFailureRecord.hardware)
-                .where(DailyFailureRecord.deleted_at.is_(None))
+                .where(DailyFailureRecord.deleted_at.is_(None), *self.record_scope)
                 .distinct()
             )
         ).scalars().all()
         run_brs = (
             await self.db.execute(
-                select(CIResult.branch).where(CIResult.deleted_at.is_(None)).distinct()
+                select(CIResult.branch).where(CIResult.deleted_at.is_(None), *self.run_scope).distinct()
             )
         ).scalars().all()
         rec_brs = (
             await self.db.execute(
                 select(DailyFailureRecord.source_branch)
-                .where(DailyFailureRecord.deleted_at.is_(None))
+                .where(DailyFailureRecord.deleted_at.is_(None), *self.record_scope)
                 .distinct()
             )
         ).scalars().all()

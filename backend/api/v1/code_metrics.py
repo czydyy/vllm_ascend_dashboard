@@ -311,7 +311,11 @@ async def get_overview(
     days: int = Query(30, ge=1, le=365),
 ):
     """获取代码度量总览数据（最新快照）"""
-    stmt = select(CodeMetricsSnapshot).order_by(
+    return await _metrics_overview(db)
+
+
+async def _metrics_overview(db: DbSession, *scope):
+    stmt = select(CodeMetricsSnapshot).where(*scope).order_by(
         CodeMetricsSnapshot.snapshot_date.desc()
     ).limit(1)
     result = await db.execute(stmt)
@@ -519,10 +523,14 @@ async def get_trends(
     days: int = Query(30, ge=1, le=365),
 ):
     """获取代码度量趋势数据"""
+    return await _metrics_trends(db, days)
+
+
+async def _metrics_trends(db: DbSession, days: int, *scope):
     cutoff = date.today() - timedelta(days=days)
     stmt = (
         select(CodeMetricsSnapshot)
-        .where(CodeMetricsSnapshot.snapshot_date >= cutoff)
+        .where(CodeMetricsSnapshot.snapshot_date >= cutoff, *scope)
         .order_by(CodeMetricsSnapshot.snapshot_date.asc())
     )
     result = await db.execute(stmt)

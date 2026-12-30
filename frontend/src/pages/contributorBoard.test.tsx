@@ -66,7 +66,13 @@ describe('贡献者分析子页面', () => {
   it('仅有社区只读或独立操作权限时不加载完整分析页和个人详情', () => {
     for (const page of [...contributorViews.map(item => item.id), 'detail' as const]) {
       const html = render(page, ['contributor.summary', 'contributor.analyze', 'contributor.export'])
-      expect(html).toContain('无权查看贡献者分析')
+      if (page === 'quadrant') {
+        expect(html).toContain('贡献分布筛选')
+        expect(html).toContain('创建 PR 与开放 PR')
+        expect(html).not.toContain('贡献分数')
+      } else {
+        expect(html).toContain('无权查看贡献者分析')
+      }
       expect(html).not.toContain('生成新报告')
     }
   })

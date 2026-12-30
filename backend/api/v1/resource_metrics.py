@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from api.deps import CurrentAdminUser, CurrentSuperAdminUser, CurrentUser, DbSession
+from api.deps import CurrentAdminUser, CurrentUser, DbSession
 from contracts.schemas import (
     NodeMetricsResponse,
     NpuMetricsResponse,
@@ -86,7 +86,7 @@ async def get_metrics_config(
 @router.put("/metrics/config", response_model=ResourceMetricsConfigResponse)
 async def update_metrics_config(
     db: DbSession,
-    current_user: CurrentSuperAdminUser,
+    current_user: CurrentAdminUser,
     config_update: ResourceMetricsConfigUpdate,
 ):
     service = ResourceMetricsQueryService(db)

@@ -18,8 +18,19 @@ import type {
 /**
  * 获取模型列表
  */
-export const getModels = async (params?: ModelListParams): Promise<ModelConfig[]> => {
-  const response = await api.get<ModelConfig[]>('/models', { params })
+type ModelListItem = ModelConfig & {
+  has_document?: boolean
+  result?: {
+    status: string | null
+    accuracy: number | null
+    throughput: number | null
+    first_token_latency: number | null
+    created_at: string | null
+  }
+}
+
+export const getModels = async (params?: ModelListParams, limited = false): Promise<ModelListItem[]> => {
+  const response = await api.get<ModelListItem[]>(limited ? '/community/models/list' : '/models', { params })
   return response.data
 }
 

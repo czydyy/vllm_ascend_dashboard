@@ -95,7 +95,7 @@ export default function ReportEmailModal({
         description={
           <span>
             若发送失败提示「SMTP 未配置」，请先在「管理 → 通知服务」完成配置。
-            {can('notify.read') && (
+            {can('notify.smtp_view') && (
               <Typography.Link onClick={() => navigate('/admin/notifications')}>
                 前往通知服务配置
               </Typography.Link>

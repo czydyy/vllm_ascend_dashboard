@@ -1,6 +1,7 @@
 import { ArrowRightOutlined, BranchesOutlined, CloseCircleOutlined, InfoCircleOutlined, PlusCircleOutlined, PullRequestOutlined } from '@ant-design/icons'
 import { Alert, Empty, Pagination, Tag, Tooltip } from 'antd'
-import type { ReactNode } from 'react'
+import { usePermissions } from '../hooks/usePermissions'
+import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { LoadingState } from '../components/LoadingFeedback'
 import { PRBranchSelect, PRRefreshButton } from '../components/PRPipelineActions'
@@ -27,6 +28,7 @@ function ActivitySummary({ scope, queue, onDrillDown }: {
   queue: PRWorkQueue
   onDrillDown: (criteria: Pick<PRListParams, 'state' | 'scope' | 'date_basis'>) => void
 }) {
+  const full = usePermissions()('pr.read')
   const { data, isLoading, isLoadingError } = usePRActivity(scope)
   const cards = [
     {
@@ -54,7 +56,7 @@ function ActivitySummary({ scope, queue, onDrillDown }: {
           <button
             key={title}
             className={`ws-kpi-item ws-kpi-item--interactive ws-kpi-item--quiet pr-volume-item ws-kpi-item--${tone} pr-volume-item--${tone}`}
-            type="button" disabled={count == null} onClick={() => onDrillDown(filters)}
+            type="button" disabled={!full || count == null} onClick={() => onDrillDown(filters)}
           >
             <span className="ws-kpi-label pr-volume-label">
               <span className="ws-kpi-dot" aria-hidden />{title}<Icon className="pr-volume-icon" aria-hidden />
@@ -78,12 +80,13 @@ function ReasonTags({ keys }: { keys: PRWorkReason[] }) {
 }
 
 function WorkRows({ items, compact = false }: { items: PRWorkQueue['items']; compact?: boolean }) {
+  const full = usePermissions()('pr.read')
   if (!items.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有符合条件的待办 PR" />
   return (
     <ul className={`pr-work-rows${compact ? ' is-compact' : ''}`}>
       {items.map(pr => (
         <li key={pr.pr_number}>
-          <Link to={`/pr-pipeline/${pr.pr_number}`} state={{ prOrigin: compact ? 'overview' : 'kanban' }}>
+          <Link to={full ? `/pr-pipeline/${pr.pr_number}` : `https://github.com/vllm-project/vllm-ascend/pull/${pr.pr_number}`} target={full ? undefined : "_blank"} rel="noreferrer" state={{ prOrigin: compact ? 'overview' : 'kanban' }}>
             <span className="pr-work-subject">
               <strong title={pr.title}>{pr.title}</strong>
               <span className="pr-work-meta">
@@ -103,7 +106,7 @@ function WorkRows({ items, compact = false }: { items: PRWorkQueue['items']; com
   )
 }
 
-function ReasonChart({ queue }: { queue: PRWorkQueue }) {
+function ReasonChart({ queue, onFilter }: { queue: PRWorkQueue; onFilter?: (key: PRWorkReason) => void }) {
   const order = [...reasonKeys].sort((a, b) => queue.counts[b] - queue.counts[a])
   return (
     <section className="ws-section-card pr-work-card">
@@ -113,13 +116,17 @@ function ReasonChart({ queue }: { queue: PRWorkQueue }) {
       </div>
       {queue.total ? (
         <div className="pr-work-bars">
-          {order.map(key => (
-            <Link key={key} to={`${queuePath}?reason=${key}`} className={`pr-work-bar is-${reasons[key].tone}`} title={reasons[key].hint}>
+          {order.map(key => {
+            const content = <>
               <span>{reasons[key].label}</span>
               <span className="pr-work-track"><span style={{ width: `${queue.counts[key] / queue.total * 100}%` }} /></span>
               <strong>{queue.counts[key].toLocaleString()}</strong>
-            </Link>
-          ))}
+            </>
+            const className = `pr-work-bar is-${reasons[key].tone}`
+            return onFilter
+              ? <button key={key} type="button" className={className} title={reasons[key].hint} onClick={() => onFilter(key)}>{content}</button>
+              : <Link key={key} to={`${queuePath}?reason=${key}`} className={className} title={reasons[key].hint}>{content}</Link>
+          })}
         </div>
       ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待办原因" />}
     </section>
@@ -131,7 +138,10 @@ type CommonProps = { scope: PRScope; fallback: ReactNode }
 export function DeliveryOverview({ scope, fallback, onDrillDown }: CommonProps & {
   onDrillDown: (criteria: Pick<PRListParams, 'state' | 'scope' | 'date_basis'>) => void
 }) {
-  const { data, isLoading } = usePRWorkQueue({ base_branch: scope.base_branch, page: 1, page_size: 4 })
+  const full = usePermissions()('pr.read')
+  const [page, setPage] = useState(1)
+  const [reason, setReason] = useState<PRWorkReason>()
+  const { data, isLoading } = usePRWorkQueue({ base_branch: scope.base_branch, page, page_size: 4, reason })
   if (data === null) return fallback
   if (isLoading) return <LoadingState />
   if (!data) return <Alert type="error" showIcon message="当前待办读取失败，请刷新重试" />
@@ -142,11 +152,14 @@ export function DeliveryOverview({ scope, fallback, onDrillDown }: CommonProps &
         <section className="ws-section-card pr-work-card">
           <div className="ws-section-header">
             <h4 className="ws-section-title">当前待办 <Tooltip title="按创建时间从早到晚排列，包含所选日期前创建且仍开启的非草稿 PR"><InfoCircleOutlined /></Tooltip></h4>
-            <Link className="pr-inline-link" to={queuePath}>查看全部 <ArrowRightOutlined /></Link>
+            {full ? <Link className="pr-inline-link" to={queuePath}>查看全部 <ArrowRightOutlined /></Link>
+              : reason && <Tag closable onClose={() => { setReason(undefined); setPage(1) }}>{reasons[reason].label}</Tag>}
           </div>
           <WorkRows items={data.items} compact />
+          {!full && data.matched > 4 && <Pagination current={page} pageSize={4} total={data.matched}
+            showSizeChanger={false} onChange={setPage} className="pr-work-pagination" />}
         </section>
-        <ReasonChart queue={data} />
+        <ReasonChart queue={data} onFilter={full ? undefined : key => { setReason(key); setPage(1) }} />
       </div>
     </div>
   )

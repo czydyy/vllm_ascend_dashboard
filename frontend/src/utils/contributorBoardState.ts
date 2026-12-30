@@ -40,8 +40,8 @@ export interface DistributionAxis {
 
 export function distributionAxis(data?: {
   y_axis_type: string
-  quad_y: number
-  points: Pick<QuadrantPoint, 'y_axis_type' | 'y_value' | 'quadrant'>[]
+  quad_y?: number
+  points?: Pick<QuadrantPoint, 'y_axis_type' | 'y_value' | 'quadrant'>[]
 }): DistributionAxis {
   const key = data?.y_axis_type || data?.points?.[0]?.y_axis_type || ''
   const label = verticalMetrics[key]
@@ -54,7 +54,7 @@ export function distributionAxis(data?: {
   // Respect the server's quadrant assignment and actual divider, including for reversed axes.
   const divider = data?.quad_y
   const directions = new Set<boolean>()
-  if (data && divider != null) {
+  if (data?.points && divider != null) {
     for (const point of data.points) {
       if (!Number.isFinite(point.y_value) || point.y_value === divider) continue
       const incentiveSide = point.quadrant === 'INCENTIVE' || point.quadrant === 'ENCOURAGE'

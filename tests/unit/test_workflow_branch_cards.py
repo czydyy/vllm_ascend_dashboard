@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from api.v1.ci import list_workflow_status_branch_cards
+from api.v1.ci import list_workflow_status_branch_cards, list_workflow_status_runs
 from infrastructure.persistence.models import CIJob, CIResult
 from infrastructure.persistence.models.ci_workflow_watch import (
     CIRunInputsCache,
@@ -1108,9 +1108,183 @@ async def test_branch_cards_merge_presmoke_image_build_and_nightly_release_runs(
             max_runs_per_workflow=20,
         )
         assert [c.branch for c in resp.cards] == ["presmoke-releases/v0.34.0"]
+        assert resp.branches == ["presmoke-releases/v0.34.0"]
         card = resp.cards[0]
         assert card.total_workflows == 2
         assert {w.workflow_name for w in card.workflows} == {"Nightly-A2", "nightly_image_build"}
+    finally:
+        await db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_workflow_status_runs_returns_sorted_branches_and_filters_multi_branch() -> None:
+    engine, db = _create_sqlite_session()
+    try:
+        cfg = WorkflowWatchConfigSchema(
+            defaultRepository="vllm-project/vllm-ascend",
+            filterEnabled=False,
+            rules=[],
+        )
+        await save_watch_config(db, cfg, updated_by="tester")  # type: ignore[arg-type]
+
+        ts = datetime(2026, 12, 30, 10, 0, 0)
+        rows = [
+            (7001, "Nightly Image Build (with base)", "main", "presmoke-cann-latest"),
+            (7002, "Nightly Image Build (with base)", "main", "presmoke-main"),
+            (7003, "Nightly-A3 (scheduled)", "releases/v0.34.0", None),
+            (7004, "Nightly-A3 (scheduled)", "releases/v0.33.0", None),
+            (7005, "Nightly-A2 (scheduled)", "main", None),
+        ]
+        for idx, (rid, display_name, raw_branch, renamed) in enumerate(rows):
+            payload: dict[str, object] = {
+                "name": display_name,
+                "path": ".github/workflows/nightly.yaml",
+                "head_branch": raw_branch,
+                "event": "workflow_dispatch",
+                "run_attempt": 1,
+            }
+            if renamed:
+                payload["dashboard_evidence"] = {"renamed_branch": renamed}
+            db.add(
+                CIResult(
+                    workflow_name=display_name,
+                    run_id=rid,
+                    run_number=rid,
+                    status="completed",
+                    conclusion="success",
+                    event="workflow_dispatch",
+                    branch=raw_branch,
+                    started_at=ts,
+                    created_at=ts,
+                    data="" if idx == 4 else json.dumps(payload),
+                )
+            )
+        await db.commit()
+
+        expected_branches = [
+            "main",
+            "releases/v0.34.0",
+            "releases/v0.33.0",
+            "presmoke-cann-latest",
+            "presmoke-main",
+        ]
+
+        # Unfiltered fast-path populates sorted distinct branches including renamed branches
+        unfiltered = await list_workflow_status_runs(
+            db=db,  # type: ignore[arg-type]
+            _=SimpleNamespace(username="tester"),  # type: ignore[arg-type]
+            include_cases=False,
+            page=1,
+            page_size=20,
+        )
+        assert unfiltered.total == 5
+        assert unfiltered.branches == expected_branches
+
+        # Single renamed branch filter still preserves all available branches for the dropdown
+        single = await list_workflow_status_runs(
+            db=db,  # type: ignore[arg-type]
+            _=SimpleNamespace(username="tester"),  # type: ignore[arg-type]
+            branch="presmoke-cann-latest",
+            include_cases=False,
+            page=1,
+            page_size=20,
+        )
+        assert [item.run_id for item in single.items] == [7001]
+        assert single.branches == expected_branches
+
+        # Multi-branch filter matches both raw and renamed branches
+        multi = await list_workflow_status_runs(
+            db=db,  # type: ignore[arg-type]
+            _=SimpleNamespace(username="tester"),  # type: ignore[arg-type]
+            branch="main,presmoke-main",
+            include_cases=False,
+            page=1,
+            page_size=20,
+        )
+        assert {item.run_id for item in multi.items} == {7002, 7005}
+        assert multi.branches == expected_branches
+
+        # Category + branch filter scopes available branches to the active category
+        image_only = await list_workflow_status_runs(
+            db=db,  # type: ignore[arg-type]
+            _=SimpleNamespace(username="tester"),  # type: ignore[arg-type]
+            categories="Image",
+            branch="presmoke-cann-latest",
+            include_cases=False,
+            page=1,
+            page_size=20,
+        )
+        assert [item.run_id for item in image_only.items] == [7001]
+        assert image_only.branches == ["presmoke-cann-latest", "presmoke-main"]
+    finally:
+        await db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_branch_cards_supports_multi_branch_filter_and_preserves_available_branches() -> None:
+    engine, db = _create_sqlite_session()
+    try:
+        cfg = WorkflowWatchConfigSchema(
+            defaultRepository="vllm-project/vllm-ascend",
+            filterEnabled=True,
+            rules=[
+                WorkflowWatchRuleSchema(
+                    id="r-agg",
+                    workflowFile="schedule_nightly_test_a3.yaml",
+                    workflowBranch=r"^(main|releases/v0\.3.*)$",
+                    displayName="Nightly-A3",
+                    participateAggregation=True,
+                    enabled=True,
+                ),
+            ],
+        )
+        await save_watch_config(db, cfg, updated_by="tester")  # type: ignore[arg-type]
+
+        ts = datetime(2026, 12, 30, 10, 0, 0)
+        for rid, br in [(8001, "main"), (8002, "releases/v0.34.0"), (8003, "releases/v0.33.0")]:
+            db.add(
+                CIResult(
+                    workflow_name="Nightly-A3",
+                    run_id=rid,
+                    run_number=rid,
+                    status="completed",
+                    conclusion="success",
+                    event="schedule",
+                    branch=br,
+                    started_at=ts,
+                    created_at=ts,
+                    data=json.dumps(
+                        {
+                            "name": "Nightly-A3 (scheduled)",
+                            "path": ".github/workflows/schedule_nightly_test_a3.yaml",
+                            "head_branch": br,
+                            "event": "schedule",
+                            "run_attempt": 1,
+                        }
+                    ),
+                )
+            )
+        await db.commit()
+
+        multi = await list_workflow_status_branch_cards(
+            db=db,  # type: ignore[arg-type]
+            _=SimpleNamespace(username="tester"),  # type: ignore[arg-type]
+            branch="main,releases/v0.33.0",
+            max_runs_per_workflow=20,
+        )
+        assert [c.branch for c in multi.cards] == ["main", "releases/v0.33.0"]
+        assert multi.branches == ["main", "releases/v0.34.0", "releases/v0.33.0"]
+
+        empty = await list_workflow_status_branch_cards(
+            db=db,  # type: ignore[arg-type]
+            _=SimpleNamespace(username="tester"),  # type: ignore[arg-type]
+            branch="nonexistent-branch",
+            max_runs_per_workflow=20,
+        )
+        assert empty.cards == []
+        assert empty.branches == ["main", "releases/v0.34.0", "releases/v0.33.0"]
     finally:
         await db.close()
         engine.dispose()

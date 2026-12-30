@@ -2,7 +2,8 @@ import dayjs from 'dayjs'
 import type { Member, Permission, Role } from '../../services/iam'
 
 export const canDelegate = (item: Permission, baseRole?: string) =>
-  item.level === 'O' || item.level === 'D' || (baseRole === 'admin' && item.level === 'M')
+  item.level === 'O' || item.level === 'D' || (baseRole === 'admin' && item.level === 'M') ||
+  (item.level === 'G' && (baseRole === undefined || baseRole === 'admin'))
 
 // Only add dependencies, never optional sibling operations. Removing a prerequisite
 // clears downstream actions so a hidden selection cannot become active later.

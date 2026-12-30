@@ -212,8 +212,8 @@ export interface UpstreamLandscape {
   issues_summary?: Record<string, number>
 }
 
-export async function getUpstreamOverview(): Promise<UpstreamOverview> {
-  const { data } = await api.get<UpstreamOverview>('/upstream-test/overview')
+export async function getUpstreamOverview(limited = false): Promise<UpstreamOverview> {
+  const { data } = await api.get<UpstreamOverview>(limited ? '/community/upstream-tests/overview' : '/upstream-test/overview')
   return data
 }
 

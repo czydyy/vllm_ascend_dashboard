@@ -180,10 +180,11 @@ export type PRListParams = {
   page_size?: number
 }
 
-async function readPipeline<T>(path: string, params: object, signal: AbortSignal): Promise<T> {
+async function readPipeline<T>(path: string, params: object, signal: AbortSignal, limited = false): Promise<T> {
   // FastAPI accepts repeated base_branch keys. Keep slashes and commas in branch names intact.
   const timeout = AbortSignal.timeout(15_000)
-  const response = await api.get<T>(`/pr-pipeline/${path}`, {
+  const prefix = limited ? '/community/pull-requests' : '/pr-pipeline'
+  const response = await api.get<T>(`${prefix}/${path}`, {
     params,
     paramsSerializer: { indexes: null },
     signal: AbortSignal.any([signal, timeout]),
@@ -191,11 +192,12 @@ async function readPipeline<T>(path: string, params: object, signal: AbortSignal
   return response.data
 }
 
-export async function getBranches(signal: AbortSignal) {
+export async function getBranches(signal: AbortSignal, limited = false) {
   try {
-    const branches = await readPipeline<string[]>('branches', {}, signal)
+    const branches = await readPipeline<string[]>('branches', {}, signal, limited)
     return { branches, legacy: false }
   } catch (error) {
+    if (limited) throw error
     // Older servers route /branches to /{pr_number}. Never downgrade on an auth or network error.
     if (!isAxiosError(error) || ![404, 422].includes(error.response?.status ?? 0)) throw error
     const recent = await readPipeline<PRPipelineListResponse>('list', { page_size: 20 }, signal)
@@ -232,13 +234,14 @@ export interface PRWorkQueue {
 
 export type PRQueueParams = { base_branch?: string[]; reason?: PRWorkReason; page: number; page_size: number }
 
-export const getActivity = (scope: PRScope, signal: AbortSignal) =>
-  readPipeline<PRActivity>('activity', scope, signal)
+export const getActivity = (scope: PRScope, signal: AbortSignal, limited = false) =>
+  readPipeline<PRActivity>('activity', scope, signal, limited)
 
-export async function getWorkQueue(params: PRQueueParams, signal: AbortSignal) {
+export async function getWorkQueue(params: PRQueueParams, signal: AbortSignal, limited = false) {
   try {
-    return await readPipeline<PRWorkQueue>('work-queue', params, signal)
+    return await readPipeline<PRWorkQueue>('work-queue', params, signal, limited)
   } catch (error) {
+    if (limited) throw error
     // A pre-queue server may route the name to the integer PR detail endpoint.
     if (!isAxiosError(error) || ![404, 422].includes(error.response?.status ?? 0)) throw error
     return null
