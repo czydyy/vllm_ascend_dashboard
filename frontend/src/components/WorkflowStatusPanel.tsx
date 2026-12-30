@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { QueryFailure } from './QueryFailure'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -21,6 +21,7 @@ import {
   Modal,
   Popconfirm,
   Segmented,
+  Select,
   Space,
   Switch,
   Table,
@@ -50,6 +51,12 @@ import {
 import { getMyActionsPermission } from '../services/workflowActions'
 import { formatTimezone } from '../utils/timezone'
 import type { CIDatePreset } from './CIDateRefreshBar'
+import {
+  buildBranchFilterOptions,
+  normalizeSelectedBranches,
+  parseUrlBranches,
+  serializeUrlBranches,
+} from './workflowBranchFilter'
 import { getDateRangeForPreset } from './workflowDateRanges'
 import WorkflowBranchArchivesDrawer from './WorkflowBranchArchivesDrawer'
 import WorkflowBranchCardsView from './WorkflowBranchCardsView'
@@ -233,6 +240,10 @@ export default function WorkflowStatusPanel() {
   const [categories, setCategories] = useState<WorkflowStatusCategory[]>(() => (
     parseUrlCategories(searchParams.get('categories')) ?? readStoredCategories()
   ))
+  const [branches, setBranches] = useState<string[]>(() => (
+    parseUrlBranches(searchParams.get('branch'))
+  ))
+  const branchSelectId = useId()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [autoRefresh, setAutoRefresh] = useState(() => readStoredBoolean(AUTO_REFRESH_STORAGE_KEY, false))
@@ -259,18 +270,22 @@ export default function WorkflowStatusPanel() {
   })
   const canOperateActions = canRerunFailed && !actionsPermissionQuery.isError && actionsPermissionQuery.data === true
 
+  const branchParam = useMemo(() => serializeUrlBranches(branches), [branches])
+
   const queryParams = useMemo(() => ({
     start_time: dateRange[0] ? dateRange[0].startOf('day').toISOString() : undefined,
     end_time: dateRange[1] ? dateRange[1].endOf('day').toISOString() : undefined,
     categories: categories.length > 0 ? categories.join(',') : undefined,
+    branch: branchParam ?? undefined,
     page,
     page_size: pageSize,
-  }), [categories, dateRange, page, pageSize])
+  }), [branchParam, categories, dateRange, page, pageSize])
 
   const branchQueryParams = useMemo(() => ({
     start_time: dateRange[0] ? dateRange[0].startOf('day').toISOString() : undefined,
     end_time: dateRange[1] ? dateRange[1].endOf('day').toISOString() : undefined,
-  }), [dateRange])
+    branch: branchParam ?? undefined,
+  }), [branchParam, dateRange])
 
   const runsQuery = useWorkflowStatusRuns(queryParams, viewMode === 'list')
   const branchCardsQuery = useWorkflowStatusBranchCards(branchQueryParams, viewMode === 'branch')
@@ -307,10 +322,12 @@ export default function WorkflowStatusPanel() {
     const startStr = datePreset === 'custom' && customDateRange[0] ? customDateRange[0].format('YYYY-MM-DD') : null
     const endStr = datePreset === 'custom' && customDateRange[1] ? customDateRange[1].format('YYYY-MM-DD') : null
     const categoriesStr = categories.length > 0 ? categories.join(',') : null
+    const branchStr = branchParam
     const viewStr = viewMode === 'branch' ? 'branch' : null
 
     const currentView = searchParams.get('view')
     const currentCategories = searchParams.get('categories')
+    const currentBranch = searchParams.get('branch')
     const currentStart = searchParams.get('start')
     const currentEnd = searchParams.get('end')
     const currentPreset = searchParams.get('preset')
@@ -318,6 +335,7 @@ export default function WorkflowStatusPanel() {
     if (
       currentView === viewStr
       && currentCategories === categoriesStr
+      && currentBranch === branchStr
       && currentStart === startStr
       && currentEnd === endStr
       && currentPreset === presetStr
@@ -334,6 +352,8 @@ export default function WorkflowStatusPanel() {
         else next.delete('view')
         if (categoriesStr) next.set('categories', categoriesStr)
         else next.delete('categories')
+        if (branchStr) next.set('branch', branchStr)
+        else next.delete('branch')
         if (startStr) next.set('start', startStr)
         else next.delete('start')
         if (endStr) next.set('end', endStr)
@@ -342,7 +362,7 @@ export default function WorkflowStatusPanel() {
       },
       { replace: true },
     )
-  }, [categories, customDateRange, datePreset, searchParams, setSearchParams, viewMode])
+  }, [branchParam, categories, customDateRange, datePreset, searchParams, setSearchParams, viewMode])
 
   const refetchRuns = runsQuery.refetch
   const refetchBranchCards = branchCardsQuery.refetch
@@ -443,6 +463,13 @@ export default function WorkflowStatusPanel() {
 
   const visibleRuns = runsQuery.data?.items || []
   const totalRuns = runsQuery.data?.total ?? 0
+  const availableBranches = viewMode === 'branch'
+    ? (branchCardsQuery.data?.branches ?? runsQuery.data?.branches)
+    : (runsQuery.data?.branches ?? branchCardsQuery.data?.branches)
+  const branchOptions = useMemo(
+    () => buildBranchFilterOptions(availableBranches, branches),
+    [availableBranches, branches],
+  )
 
   const handleRefreshRun = async (run: WorkflowStatusRun) => {
     if (!canSync) return
@@ -906,6 +933,31 @@ export default function WorkflowStatusPanel() {
 
         <div className="ci-wf-filter-strip">
           <div className="ci-wf-filter-strip__start">
+            <div className="ci-wf-branch-filter">
+              <label htmlFor={branchSelectId} className="ci-filter-label">分支筛选</label>
+              <Select<string[]>
+                id={branchSelectId}
+                className="ci-wf-branch-select"
+                mode="multiple"
+                size="small"
+                allowClear
+                showSearch
+                placeholder="全部分支"
+                notFoundContent="暂无可选分支"
+                maxTagCount="responsive"
+                popupMatchSelectWidth={false}
+                value={branches}
+                options={branchOptions}
+                filterOption={(input, option) =>
+                  String(option?.value ?? '').toLowerCase().includes(input.trim().toLowerCase())
+                }
+                onChange={(nextValues) => {
+                  setPage(1)
+                  setBranches(normalizeSelectedBranches(nextValues))
+                }}
+              />
+            </div>
+            <span className="ws-command-bar__divider" aria-hidden="true" />
             {viewMode === 'list' ? (
               <>
                 <span className="ci-filter-label">分类筛选</span>
@@ -940,8 +992,9 @@ export default function WorkflowStatusPanel() {
                   onClick={() => {
                     setPage(1)
                     setCategories([])
+                    setBranches([])
                   }}
-                  disabled={categories.length === 0}
+                  disabled={categories.length === 0 && branches.length === 0}
                 >
                   清空
                 </Button>
@@ -1070,7 +1123,12 @@ export default function WorkflowStatusPanel() {
               refreshingRunId={refreshingRunId}
               rerunningRunId={rerunningRunId}
               hasDateFilter={Boolean(dateRange[0] || dateRange[1])}
+              hasBranchFilter={branches.length > 0}
               onClearDateFilter={handleAllDates}
+              onClearBranchFilter={() => {
+                setPage(1)
+                setBranches([])
+              }}
               onRefreshRun={(run) => void handleRefreshRun(run)}
               onRerunFailedJobs={(run) => void handleRerunFailedJobs(run)}
             />

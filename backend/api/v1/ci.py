@@ -1600,6 +1600,51 @@ def _workflow_status_state(item: WorkflowStatusRun) -> str:
     return "failure"
 
 
+def _branch_name_sort_key(branch_name: str) -> tuple[int, tuple[int, ...], str]:
+    """Order branch names: main -> main* custom -> releases/v* desc -> others asc."""
+    name = (branch_name or "").strip()
+    low = name.lower()
+    if low == "main":
+        return (0, (), low)
+    if low.startswith("main"):
+        return (1, (), low)
+    ver_match = re.match(r"^releases/v(\d+(?:\.\d+)*)", low)
+    if ver_match:
+        nums = tuple(-int(p) for p in ver_match.group(1).split("."))
+        return (2, nums, low)
+    if low.startswith("releases/"):
+        return (3, (), low)
+    return (4, (), low)
+
+
+def _parse_branch_filters(branch: str | None) -> list[str]:
+    if branch is None:
+        return []
+    branch_filters: list[str] = []
+    seen_branches: set[str] = set()
+    for raw_br in branch.split(","):
+        cleaned_br = raw_br.strip()
+        if not cleaned_br:
+            continue
+        lowered_br = cleaned_br.lower()
+        if lowered_br == "all":
+            return []
+        if lowered_br not in seen_branches:
+            seen_branches.add(lowered_br)
+            branch_filters.append(lowered_br)
+    return branch_filters
+
+
+def _branch_matches_filters(branch_name: str, branch_filters: list[str]) -> bool:
+    if not branch_filters:
+        return True
+    eff_lower = (branch_name or "").strip().lower()
+    return any(
+        eff_lower.startswith("releases") if target == "releases" else eff_lower == target
+        for target in branch_filters
+    )
+
+
 @router.get("/workflow-status", response_model=WorkflowStatusPageResponse)
 async def list_workflow_status_runs(
     db: DbSession,
@@ -1619,20 +1664,7 @@ async def list_workflow_status_runs(
     if categories is not None:
         parsed_categories = {c.strip() for c in categories.split(",") if c.strip()}
         selected_categories = parsed_categories or None
-    branch_filters: list[str] = []
-    if branch is not None:
-        seen_branches: set[str] = set()
-        for raw_br in branch.split(","):
-            cleaned_br = raw_br.strip()
-            if not cleaned_br:
-                continue
-            lowered_br = cleaned_br.lower()
-            if lowered_br == "all":
-                branch_filters = []
-                break
-            if lowered_br not in seen_branches:
-                seen_branches.add(lowered_br)
-                branch_filters.append(lowered_br)
+    branch_filters = _parse_branch_filters(branch)
     hardware_filter = (hardware or "").strip() or None
 
     watch_config = await get_watch_config(db)
@@ -1650,6 +1682,7 @@ async def list_workflow_status_runs(
         base_conditions.append(CIResult.hardware == hardware_filter)
 
     ci_runs_by_id: dict[int, CIResult] = {}
+    available_branches: list[str] = []
     success_count = 0
     failure_count = 0
     running_count = 0
@@ -1673,6 +1706,31 @@ async def list_workflow_status_runs(
                 running_count += c
             else:
                 failure_count += c
+
+        renamed_expr = case(
+            (
+                func.json_valid(CIResult.data),
+                func.json_extract(CIResult.data, "$.dashboard_evidence.renamed_branch"),
+            ),
+            else_=None,
+        )
+        branch_stmt = select(CIResult.branch, renamed_expr).distinct()
+        if base_conditions:
+            branch_stmt = branch_stmt.where(*base_conditions)
+        branch_rows = (await db.execute(branch_stmt)).all()
+        available_branch_map: dict[str, str] = {}
+        for raw_branch, raw_renamed in branch_rows:
+            renamed = _unquote_json_scalar(raw_renamed)
+            eff_branch = (
+                normalize_hyphen_release_branch(renamed)
+                if renamed
+                else (_normalize_daily_failure_branch(raw_branch) or "")
+            ).strip()
+            if eff_branch:
+                low = eff_branch.lower()
+                if low not in available_branch_map:
+                    available_branch_map[low] = eff_branch
+        available_branches = sorted(available_branch_map.values(), key=_branch_name_sort_key)
 
         offset = (page - 1) * page_size
         page_stmt = select(CIResult)
@@ -1842,25 +1900,33 @@ async def list_workflow_status_runs(
         else:
             matched_candidates = candidates
 
+        available_branch_map: dict[str, str] = {}
+        eff_branch_by_run: dict[int, str] = {}
+        for entry in matched_candidates:
+            rid = entry["run_id"]
+            meta = run_meta.get(rid, {})
+            eff_branch = (
+                resolved_branch_by_run.get(rid)
+                or meta.get("renamed_branch")
+                or _normalize_daily_failure_branch(meta.get("head_branch"))
+                or ""
+            ).strip()
+            eff_branch_by_run[rid] = eff_branch
+            if eff_branch:
+                low = eff_branch.lower()
+                if low not in available_branch_map:
+                    available_branch_map[low] = eff_branch
+        available_branches = sorted(available_branch_map.values(), key=_branch_name_sort_key)
+
         if branch_filters:
-            filtered_by_branch: list[dict[str, Any]] = []
-            for entry in matched_candidates:
-                rid = entry["run_id"]
-                meta = run_meta.get(rid, {})
-                eff_branch = (
-                    resolved_branch_by_run.get(rid)
-                    or meta.get("renamed_branch")
-                    or _normalize_daily_failure_branch(meta.get("head_branch"))
-                    or ""
+            matched_candidates = [
+                entry
+                for entry in matched_candidates
+                if _branch_matches_filters(
+                    eff_branch_by_run.get(entry["run_id"], ""),
+                    branch_filters,
                 )
-                eff_lower = eff_branch.lower()
-                if not any(
-                    eff_lower.startswith("releases") if target == "releases" else eff_lower == target
-                    for target in branch_filters
-                ):
-                    continue
-                filtered_by_branch.append(entry)
-            matched_candidates = filtered_by_branch
+            ]
 
         for entry in matched_candidates:
             concl = entry["conclusion"]
@@ -1931,6 +1997,7 @@ async def list_workflow_status_runs(
             failure=failure_count,
             running=running_count,
         ),
+        branches=available_branches,
         filter_enabled=apply_watch_filter,
         enabled_rule_count=len(active_rules),
     )
@@ -2014,19 +2081,7 @@ async def _load_workflow_case_stats_by_run(
 
 def _branch_card_sort_key(card: WorkflowBranchCard) -> tuple[int, tuple[int, ...], str]:
     """Order branch cards: main -> main* custom -> releases/v* desc -> others asc."""
-    name = (card.branch or "").strip()
-    low = name.lower()
-    if low == "main":
-        return (0, (), low)
-    if low.startswith("main"):
-        return (1, (), low)
-    ver_match = re.match(r"^releases/v(\d+(?:\.\d+)*)", low)
-    if ver_match:
-        nums = tuple(-int(p) for p in ver_match.group(1).split("."))
-        return (2, nums, low)
-    if low.startswith("releases/"):
-        return (3, (), low)
-    return (4, (), low)
+    return _branch_name_sort_key(card.branch)
 
 
 @router.get("/workflow-status/branch-cards", response_model=WorkflowStatusBranchCardsResponse)
@@ -2157,7 +2212,8 @@ async def list_workflow_status_branch_cards(
             fetch_missing=False,
         )
 
-    branch_filter = (branch or "").strip()
+    branch_filters = _parse_branch_filters(branch)
+    available_branch_map: dict[str, str] = {}
     grouped: dict[str, dict[str, dict[str, Any]]] = {}
     branch_is_custom: dict[str, bool] = {}
     total_matched_runs = 0
@@ -2218,7 +2274,12 @@ async def list_workflow_status_branch_cards(
             resolved_branch = _normalize_daily_failure_branch(head_branch) or (head_branch or "").strip() or "unknown"
             is_custom = False
 
-        if branch_filter and resolved_branch != branch_filter:
+        if resolved_branch and resolved_branch != "unknown":
+            low = resolved_branch.lower()
+            if low not in available_branch_map:
+                available_branch_map[low] = resolved_branch
+
+        if branch_filters and not _branch_matches_filters(resolved_branch, branch_filters):
             continue
 
         rule_display_name: str | None = None
@@ -2264,6 +2325,8 @@ async def list_workflow_status_branch_cards(
         if len(wf_bucket["run_ids"]) < max_runs_per_workflow:
             wf_bucket["run_ids"].append(rid)
 
+    available_branches = sorted(available_branch_map.values(), key=_branch_name_sort_key)
+
     included_run_ids = [
         rid
         for wf_map in grouped.values()
@@ -2273,6 +2336,7 @@ async def list_workflow_status_branch_cards(
     if not included_run_ids:
         return WorkflowStatusBranchCardsResponse(
             cards=[],
+            branches=available_branches,
             aggregation_rule_count=len(agg_rules),
             total_branches=0,
             total_workflows=0,
@@ -2403,6 +2467,7 @@ async def list_workflow_status_branch_cards(
     cards.sort(key=_branch_card_sort_key)
     return WorkflowStatusBranchCardsResponse(
         cards=cards,
+        branches=available_branches,
         aggregation_rule_count=len(agg_rules),
         total_branches=len(cards),
         total_workflows=total_workflows,

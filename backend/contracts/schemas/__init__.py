@@ -502,6 +502,7 @@ class WorkflowStatusPageResponse(BaseModel):
     page: int
     page_size: int
     stats: WorkflowStatusSummary
+    branches: list[str] = Field(default_factory=list)
     filter_enabled: bool = False
     enabled_rule_count: int = 0
 
@@ -538,6 +539,7 @@ class WorkflowStatusBranchCardsResponse(BaseModel):
     """Workflow 状态按分支聚合卡片响应。"""
 
     cards: list[WorkflowBranchCard] = Field(default_factory=list)
+    branches: list[str] = Field(default_factory=list)
     aggregation_rule_count: int = 0
     total_branches: int = 0
     total_workflows: int = 0

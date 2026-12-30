@@ -1204,6 +1204,31 @@
   min-width: 0;
 }
 
+.ci-wf-branch-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ci-wf-branch-select {
+  width: clamp(200px, 22vw, 280px);
+  max-width: 100%;
+}
+
+@container (max-width: 720px) {
+  .ci-wf-branch-filter {
+    flex: 1 1 220px;
+  }
+
+  .ci-wf-branch-select {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 160px;
+  }
+}
+
 .ci-wf-filter-strip__end {
   display: flex;
   align-items: center;

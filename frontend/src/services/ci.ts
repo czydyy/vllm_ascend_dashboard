@@ -105,6 +105,7 @@ export interface WorkflowStatusPageResponse {
   page: number
   page_size: number
   stats: WorkflowStatusSummary
+  branches?: string[]
   filter_enabled?: boolean
   enabled_rule_count?: number
 }
@@ -135,6 +136,7 @@ export interface WorkflowBranchCard {
 
 export interface WorkflowStatusBranchCardsResponse {
   cards: WorkflowBranchCard[]
+  branches?: string[]
   aggregation_rule_count: number
   total_branches: number
   total_workflows: number
