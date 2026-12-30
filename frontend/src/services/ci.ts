@@ -1,5 +1,4 @@
 import api from './api'
-import { longTimeoutApiClient } from './api'
 
 // ============ Types ============
 
@@ -226,98 +225,6 @@ export interface StepSummary {
   number: number
 }
 
-export interface ComparisonField {
-  field: string
-  start: unknown
-  end: unknown
-  changed: boolean | null
-  availability?: 'available' | 'unknown'
-  source: string
-}
-
-export interface FailureStageEvidence {
-  last_successful_step: string | null
-  first_failed_step: string | null
-  direct_error: string | null
-  source: string
-}
-
-export interface JobFailureSummary {
-  summary: string | null
-  failed_step: string | null
-  source: 'github_log' | 'steps' | 'success'
-  reason?: string | null
-}
-
-export interface JobLogRootCause {
-  job_id: number
-  run_id: number
-  status: 'analyzing' | 'completed' | 'failed'
-  summary: string | null
-  log_excerpt: string | null
-  llm_provider: string | null
-  llm_model: string | null
-  generation_time_seconds: number | null
-  error_message: string | null
-  created_at: string | null
-  updated_at: string | null
-}
-
-export interface CIJobComparison {
-  start: { started_at: string | null; conclusion: string | null; duration_seconds: number | null; vllm_ascend_commit?: string | null; vllm_ascend_commit_date?: string | null; vllm_ascend_commit_message?: string | null; version_evidence_status?: string | null }
-  end: { started_at: string | null; conclusion: string | null; duration_seconds: number | null; vllm_ascend_commit?: string | null; vllm_ascend_commit_date?: string | null; vllm_ascend_commit_message?: string | null; version_evidence_status?: string | null }
-  pr_changes: {
-    source: string
-    precision: 'candidate_only' | 'commit_range' | 'job_file_intersection'
-    compare_url: string | null
-    error?: string | null
-    items: Array<{
-      number: number | null
-      sha?: string
-      title: string
-      author: string | null
-      url: string | null
-      commit_url?: string | null
-      matched_files?: string[]
-      merged_at?: string | null
-      net_status?: 'effective' | 'fully_reverted' | 'revert_commit'
-    }>
-    effective_prs?: CIJobComparison['pr_changes']['items']
-    reverted_prs?: CIJobComparison['pr_changes']['items']
-    revert_prs?: CIJobComparison['pr_changes']['items']
-    revert_commits?: Array<{ sha: string; target_sha: string | null; revert_pr?: number | null; reverted_pr: number; title: string; url?: string; original_in_window?: boolean; revert_in_window?: boolean; cancellation_status?: 'cancelled' | 'not_cancelled' }>
-    partial?: boolean
-  }
-  version_differences: ComparisonField[]
-  failure_stage_difference: { start: FailureStageEvidence; end: FailureStageEvidence }
-  test_difference: { status: 'unknown' | 'available'; summary: string; source: string }
-  configuration_differences: ComparisonField[]
-  warnings: string[]
-}
-
-export interface CIJobPerformanceMetric {
-  job_id: number
-  run_id: number
-  started_at: string | null
-  conclusion: string | null
-  github_job_url: string
-  case_name: string
-  metric_type: 'ott' | 'accuracy'
-  value: number | null
-  baseline: number | null
-  threshold_ratio?: number | null
-  threshold_tolerance?: number | null
-  reason?: string | null
-  unit: string
-  source_step: 'run_pytest' | 'stream_logs'
-  source_excerpt: string
-}
-
-export interface CIJobPerformanceTrends {
-  items: CIJobPerformanceMetric[]
-  unavailable: Array<{ job_id: number; reason: string }>
-}
-
 export interface CIStats {
   total_runs: number
   passed_runs: number
@@ -407,23 +314,6 @@ export const getRuns = async (params?: {
 }): Promise<CIResult[]> => {
   const response = await api.get<CIResult[]>('/ci/runs', { params })
   return response.data
-}
-
-/**
- * 按 run_id 获取单个 CI 运行详情（兼容尚未重启的旧后端回退）
- */
-export const getRunById = async (runId: number): Promise<CIResult | null> => {
-  try {
-    const response = await api.get<CIResult>(`/ci/runs/${runId}`)
-    return response.data
-  } catch (error) {
-    const status = (error as { response?: { status?: number } })?.response?.status
-    if (status === 404 || status === 405) {
-      const runs = await getRuns({ limit: 500 })
-      return runs.find(r => r.run_id === runId) ?? null
-    }
-    throw error
-  }
 }
 
 /**
@@ -635,14 +525,6 @@ export const getTrends = async (params: {
   return response.data
 }
 
-/**
- * 获取指定 workflow run 的所有 jobs
- */
-export const getJobsByRun = async (runId: number): Promise<CIJob[]> => {
-  const response = await api.get<CIJob[]>(`/ci/runs/${runId}/jobs`)
-  return response.data
-}
-
 export const getJobs = async (params?: {
   days?: number
   workflow_name?: string
@@ -653,53 +535,6 @@ export const getJobs = async (params?: {
   limit?: number
 }): Promise<CIJob[]> => {
   const response = await api.get<CIJob[]>('/ci/jobs', { params })
-  return response.data
-}
-
-export const getJobComparison = async (startJobId: number, endJobId: number): Promise<CIJobComparison> => {
-  const response = await api.get<CIJobComparison>('/ci/job-comparison', {
-    params: { start_job_id: startJobId, end_job_id: endJobId },
-  })
-  return response.data
-}
-
-export const getJobPerformanceTrends = async (jobIds: number[]): Promise<CIJobPerformanceTrends> => {
-  const response = await api.get<CIJobPerformanceTrends>('/ci/job-performance-trends', {
-    params: { job_ids: jobIds },
-    paramsSerializer: { indexes: null },
-  })
-  return response.data
-}
-
-export const refreshRunVersionSnapshot = async (runId: number) => {
-  const response = await api.post(`/ci/runs/${runId}/version-snapshot/refresh`)
-  return response.data
-}
-
-export const getJobFailureSummary = async (jobId: number): Promise<JobFailureSummary> => {
-  const response = await api.get<JobFailureSummary>(`/ci/jobs/${jobId}/failure-summary`)
-  return response.data
-}
-
-export const getJobLogRootCause = async (jobId: number): Promise<JobLogRootCause | null> => {
-  const response = await api.get<JobLogRootCause | null>(`/ci/jobs/${jobId}/log-root-cause`)
-  return response.data
-}
-
-export const createJobLogRootCause = async (jobId: number, regenerate = false): Promise<JobLogRootCause> => {
-  const response = await longTimeoutApiClient.post<JobLogRootCause>(
-    `/ci/jobs/${jobId}/log-root-cause`,
-    undefined,
-    { params: { regenerate } },
-  )
-  return response.data
-}
-
-/**
- * 获取 job 详情
- */
-export const getJobDetail = async (jobId: number): Promise<CIJob> => {
-  const response = await api.get<CIJob>(`/ci/jobs/${jobId}`)
   return response.data
 }
 

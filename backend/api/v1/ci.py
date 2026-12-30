@@ -39,7 +39,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import CurrentAdminUser, CurrentSuperAdminUser, CurrentUser, DbSession
 from contracts.schemas import (
-    CIJobDetailResponse,
     CIJobResponse,
     CIResultResponse,
     CIRunJobStats,
@@ -1266,76 +1265,6 @@ async def list_runs(
         return response
 
     return [_to_run_response(run) for run in runs]
-
-
-@router.get("/runs/{run_id}", response_model=CIResultResponse)
-async def get_run_by_id(
-    run_id: int,
-    db: DbSession,
-):
-    """按 run_id 获取单个 Workflow 运行详情（含当前 attempt 的 job 统计）。"""
-    stmt = (
-        select(CIResult)
-        .where(CIResult.run_id == run_id)
-        .order_by(CIResult.id.desc())
-        .limit(1)
-    )
-    run = (await db.execute(stmt)).scalar_one_or_none()
-    if run is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"未找到 run_id={run_id} 的 Workflow 运行记录",
-        )
-
-    job_rows = (await db.execute(
-        select(
-            CIJob.job_id,
-            CIJob.job_name,
-            CIJob.status,
-            CIJob.conclusion,
-            CIJob.started_at,
-            CIJob.completed_at,
-            CIJob.data,
-        ).where(CIJob.run_id == run.run_id)
-    )).all()
-    current_attempt = extract_run_attempt(run.data)
-    effective_rows = (
-        resolve_effective_run_jobs(
-            job_rows,
-            prefer_in_progress=(run.status or "").lower() != "completed",
-        )
-        if (current_attempt is None or current_attempt > 1)
-        else job_rows
-    )
-    counts = {
-        "total": 0,
-        "executed": 0,
-        "skipped": 0,
-        "success": 0,
-        "failure": 0,
-        "in_progress": 0,
-        "cancelled": 0,
-    }
-    for row in effective_rows:
-        counts["total"] += 1
-        conclusion = row.conclusion
-        if conclusion is not None and conclusion != "skipped":
-            counts["executed"] += 1
-        if conclusion == "skipped":
-            counts["skipped"] += 1
-        elif conclusion == "success":
-            counts["success"] += 1
-        elif conclusion == "failure":
-            counts["failure"] += 1
-        elif conclusion == "cancelled":
-            counts["cancelled"] += 1
-        if row.status == "in_progress":
-            counts["in_progress"] += 1
-
-    response = CIResultResponse.model_validate(run)
-    if counts["total"] > 0:
-        response.job_stats = CIRunJobStats(**counts)
-    return response
 
 
 _WORKFLOW_INFRA_JOB_KEYWORDS = (
@@ -4264,58 +4193,6 @@ async def create_job_log_root_cause(
     """
 
 
-@router.get("/jobs/{job_id}", response_model=CIJobDetailResponse)
-async def get_job_detail(
-    job_id: int,
-    db: DbSession
-):
-    """获取 job 详细信息"""
-    stmt = select(CIJob).where(CIJob.job_id == job_id)
-    result = await db.execute(stmt)
-    job = result.scalar_one_or_none()
-
-    if not job:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Job {job_id} not found"
-        )
-
-    # 解析数据
-    steps_data = []
-    if job.steps_data:
-        try:
-            steps_data = json.loads(job.steps_data)
-        except Exception:
-            pass
-
-    runner_labels = []
-    if job.runner_labels:
-        try:
-            runner_labels = json.loads(job.runner_labels)
-        except Exception:
-            pass
-
-    return CIJobDetailResponse(
-        id=job.id,
-        job_id=job.job_id,
-        run_id=job.run_id,
-        workflow_name=job.workflow_name,
-        job_name=job.job_name,
-        status=job.status,
-        conclusion=job.conclusion,
-        hardware=job.hardware,
-        runner_name=job.runner_name,
-        started_at=job.started_at,
-        completed_at=job.completed_at,
-        duration_seconds=job.duration_seconds,
-        runner_labels=runner_labels,
-        steps_summary=steps_data,
-        steps_data=steps_data,
-        logs_url=job.logs_url,
-        created_at=job.created_at,
-    )
-
-
 # ============ CI 每日综合报错报告（失败详情为核心，支持 PDF / Excel 导出）===========
 
 @router.get("/reports/comprehensive")
@@ -6915,8 +6792,7 @@ async def sync_test_cases_from_yaml(
 
 # ============ 模型-FO 映射主库（ModelFoMaster）============
 # 团队维护的「Suite / 节点类型 / yaml / 模型 / 机型 / 模型FO」六元组。
-# 通过 Excel 批量导入或单条 CRUD 维护，CI 模块（每日综合报告 / Job 详情 /
-# 失败记录）在 owner / model_fo 缺失时按本表 fallback 查询。
+# 通过 Excel 批量导入或单条 CRUD 维护。每日综合报告和失败记录在缺少模型 FO 时查本表。
 
 _MODEL_FO_MASTER_IMPORT_HEADERS = [
     "Suite",

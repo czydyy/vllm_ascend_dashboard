@@ -96,7 +96,6 @@ const overrides: Record<string, string> = {
   'daily.config.contacts': '专项查看', 'notify.contacts': '配置与管理',
   'system.status': '专项查看', 'iam.user.status': '配置与管理',
   'code.maintain': '配置与管理', 'project.force_merge': '执行与调度',
-  'config.ci.workflow_edit': '编辑与分派', 'config.ci.workflow_delete': '删除与回退',
 }
 
 export function permissionKind(page: PermissionPage, code: string) {

@@ -440,7 +440,8 @@ async def test_demotion_rechecks_actor_and_last_admin(iam):
 
 async def test_non_delegable_stored_permissions_never_grant_admin_rights(iam):
     db = iam.db
-    db.add(CustomRole(id=1, code="old", name="旧角色", permissions=["iam.role.read", "project.read"]))
+    legacy = ["iam.role.read", "project.read", "config.ci.read", "ci.workflow.owners"]
+    db.add(CustomRole(id=1, code="old", name="旧角色", permissions=legacy))
     db.add(UserRole(user_id=2, role_id=1))
     await db.commit()
     assert (await effective_access(db, db.sync.get(User, 2)))["permissions"] == sorted(MEMBER_DEFAULTS + ["project.read"])

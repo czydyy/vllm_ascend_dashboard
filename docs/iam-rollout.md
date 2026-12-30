@@ -25,8 +25,7 @@
 | 运营总览 | CI、模型、PR 数量、项目动态和服务状态汇总 | 其他页面详情、原始日志、生成和同步 |
 | 项目动态、PR 流水线 | 各自的列表、统计和详情 | 认领、强合、诊断、回填、导出 |
 | CI 运行 → 配置 | 采集设置和关注规则 | 分析模型、修改配置、增删规则、开关自动分析 |
-| CI 看板配置 | Workflow 列表、Job 归属及显示规则 | Workflow 维护与删除、Job 维护与删除分别授权 |
-| 综合报告、Workflow 状态 | 各自的报告、运行和 Job 数据 | 跨页运行明细、日志、版本补采、重跑 |
+| 综合报告、Workflow 状态 | 各自的报告、运行和 Job 数据 | 日志、版本补采、重跑 |
 | 失败追踪、Daily 问题跟踪 | 各自的记录、进展 | 分析报告、分析、编辑、转派、分享 |
 | 模型验证、测试质量、代码健康 | 验证报告及性能、测试统计、代码指标 | 启动命令、源码、安全和文件明细 |
 | 模型看板配置、项目看板配置 | 模型列表与同步源、项目支持矩阵 | 验证报告原文、强合记录、矩阵修改 |
@@ -35,7 +34,9 @@
 
 **已有角色升级核对**：保留原有有效的页面权限和空清单，旧编码不再单独生效，不据此新增权限。仅有 `home.read` 或 `model.read` 的角色现在分别可看总览全部汇总、模型性能。原 `home.metrics`、`model.performance` 无需再选；`ci.workflow.watch_view` 不授予 CI 配置。通过角色调整页面重点复核：
 
-- 原来维护看板 Workflow 的管理员需要 `config.ci.read`，按职责再选 `config.ci.workflow_edit`、`config.ci.workflow_delete`。原 `ci.config.edit/delete` 只管 CI 运行的关注规则，需有 `ci.config.watch`。自动分析仍单独校验。
+- 旧 CI 看板配置、Workflow 运行详情、Job 详情和独立 Job 运行历史已下线。原 `config.ci.*` 和 `ci.workflow.owners` 授权失效，不自动转换。查看运行情况请使用「Nightly 冒烟 → Workflow 状态」。
+- 综合报告使用用例和模型 FO 映射并保留失败记录已有的负责人。新测试用例不再复制旧 Job 责任人，已有用例的负责人和邮箱保持不变。
+- 「CI 运行 → 配置」继续使用 `ci.config.watch` 管理关注规则，编辑、删除规则还需相应的 `ci.config.edit` 或 `ci.config.delete`。自动分析仍单独校验。
 - 支持矩阵的两个写入口统一使用 `project.matrix`，不再使用 `config.project.edit`。它和 `project.merge_history` 均依赖 `config.project.read`，只读项目动态不再满足该依赖。启动命令生成依赖 `model.commands`。
 
 ### 社区成员的协作范围

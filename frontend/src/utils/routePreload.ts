@@ -42,7 +42,6 @@ const ROUTE_LOADERS: ReadonlyArray<readonly [string, Loader]> = [
   ['/admin/feedback', () => import('../pages/FeedbackManagement')],
   ['/admin/notifications', () => import('../pages/SmtpConfig')],
   ['/admin/daily-report', () => import('../pages/DailyReportConfig')],
-  ['/admin/ci-board-config', () => import('../pages/CIBoardConfig')],
   ['/admin/model-board-config', () => import('../pages/ModelBoardConfig')],
   ['/admin/project-board-config', () => import('../pages/ProjectBoardConfig')],
   ['/admin/resource-dashboard-config', () => import('../pages/ResourceDashboardConfig')],

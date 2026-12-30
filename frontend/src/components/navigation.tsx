@@ -102,14 +102,7 @@ const navigation: NavItem[] = [
           { path: '/ci/config', name: '配置' },
           { path: '/ci/daily-report', name: '综合报告' },
           { path: '/ci/nightly-cases', name: 'Nightly 用例' },
-          {
-            path: '/ci/workflow-status',
-            name: 'Workflow 状态',
-            details: {
-              '/ci/runs': 'Workflow 运行详情',
-              '/ci/jobs': 'Job 详情',
-            },
-          },
+          { path: '/ci/workflow-status', name: 'Workflow 状态' },
           { path: '/ci/daily-failure', name: '每日失败追踪' },
           { path: '/ci/agent-evaluation', name: 'Agent 评价' },
         ],
@@ -173,7 +166,6 @@ const navigation: NavItem[] = [
         name: '看板配置',
         children: [
           { path: '/admin/project-board-config', name: '项目看板配置' },
-          { path: '/admin/ci-board-config', name: 'CI 看板配置' },
           { path: '/admin/model-board-config', name: '模型看板配置' },
           { path: '/admin/resource-dashboard-config', name: '资源看板配置' },
         ],

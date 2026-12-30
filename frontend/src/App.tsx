@@ -27,13 +27,10 @@ const CIBoard = lazy(() => import('./pages/CIBoard'))
 const CIRouteLayout = lazy(() => import('./pages/CIBoard').then((m) => ({ default: m.CIRouteLayout })))
 const WorkflowRuleEditorPage = lazy(() => import('./components/WorkflowRuleEditorPage'))
 const RunnerMonitoring = lazy(() => import('./pages/RunnerMonitoring'))
-const WorkflowDetail = lazy(() => import('./pages/WorkflowDetail'))
 const WorkflowCreatePage = lazy(() => import('./components/ActionFunctions').then((m) => ({ default: m.WorkflowCreatePage })))
 const WorkflowCommands = lazy(() => import('./pages/WorkflowActions').then((m) => ({ default: m.WorkflowCommands })))
 const WorkflowActionLogs = lazy(() => import('./pages/WorkflowActions').then((m) => ({ default: m.WorkflowActionLogs })))
 const WorkflowActionSchedules = lazy(() => import('./pages/WorkflowActionSchedules'))
-const JobDetail = lazy(() => import('./pages/JobDetail'))
-const JobRuns = lazy(() => import('./pages/JobRuns'))
 const DailyPipelineOverview = lazy(() => import('./pages/daily-pipeline/overview'))
 const DailyPipelineConfiguration = lazy(() => import('./pages/daily-pipeline/configuration'))
 const DailyPipelineCollection = lazy(() => import('./pages/daily-pipeline/collection'))
@@ -54,7 +51,6 @@ const FeedbackManagement = lazy(() => import('./pages/FeedbackManagement'))
 const Models = lazy(() => import('./pages/Models'))
 const ModelDetail = lazy(() => import('./pages/ModelDetail'))
 const ModelBoardConfig = lazy(() => import('./pages/ModelBoardConfig'))
-const CIBoardConfig = lazy(() => import('./pages/CIBoardConfig'))
 const GitHubActivityDetail = lazy(() => import('./pages/GitHubActivityDetail'))
 const CommitAnalysisDetail = lazy(() => import('./pages/CommitAnalysisDetail'))
 const Main2MainUpgrades = lazy(() => import('./pages/Main2MainUpgrades'))
@@ -400,9 +396,6 @@ function App() {
                     <Route path="config" element={<CIBoard section="config" />} />
                     <Route path="config/rules/new" element={<WorkflowRuleEditorPage />} />
                     <Route path="config/rules/:ruleId/edit" element={<WorkflowRuleEditorPage />} />
-                    <Route path="runs/:runId" element={<WorkflowDetail />} />
-                    <Route path="jobs/:jobId" element={<JobDetail />} />
-                    <Route path="jobs/:workflowName/:jobName" element={<JobRuns />} />
                   </Route>
                   <Route path="runners" element={<RunnerMonitoring />} />
                   <Route path="workflow-actions">
@@ -487,7 +480,6 @@ function App() {
                   <Route path="admin/users/stats" element={<UserStats />} />
                   <Route path="admin/system" element={<SystemConfig />} />
                   <Route path="admin/github-operations" element={<GitHubOperations />} />
-                  <Route path="admin/ci-board-config" element={<CIBoardConfig />} />
                   <Route path="admin/model-board-config" element={<ModelBoardConfig />} />
                   <Route path="admin/project-board-config" element={<ProjectBoardConfig />} />
                   <Route path="admin/resource-dashboard-config" element={<ResourceDashboardConfig />} />

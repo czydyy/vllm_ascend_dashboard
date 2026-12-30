@@ -2,9 +2,8 @@
 
 import os
 import time
-from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -13,7 +12,7 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("JWT_SECRET", "testing-only-ci-watch-permissions-123456789")
 
 from api.deps import get_current_user, get_db
-from api.v1 import ci, workflows
+from api.v1 import ci
 from iam import guard
 from services import ci_agent_config
 
@@ -44,9 +43,6 @@ def watch(monkeypatch):
 
     app = FastAPI()
     app.include_router(ci.router, prefix="/api/v1/ci", dependencies=[Depends(guard.authorize_request)])
-    app.include_router(
-        workflows.router, prefix="/api/v1/workflows", dependencies=[Depends(guard.authorize_request)]
-    )
     app.dependency_overrides[get_db] = lambda: None
     app.dependency_overrides[get_current_user] = lambda: actor
     with TestClient(app, headers={"Authorization": "Bearer test"}) as client:
@@ -134,79 +130,41 @@ def test_model_update_cannot_change_automatic_analysis_without_permission(
     assert save.await_args.args[1].automatic is not enabled
 
 
-WORKFLOWS = "/api/v1/workflows"
-WORKFLOW_DATA = {"workflow_name": "Nightly-A3", "workflow_file": "nightly.yml", "hardware": "A3"}
+OWNERS = "/api/v1/job-owners"
 
 
-@pytest.fixture
-def board(watch):
-    client, grants, _, _ = watch
+def test_retired_board_grants_cannot_read_contacts_or_change_watch_rules(watch):
+    client, grants, save, _ = watch
     grants.clear()
-    now = datetime.now(UTC)
-    record = SimpleNamespace(
-        **WORKFLOW_DATA, id=1, created_at=now, updated_at=now, auto_failure_analysis_enabled=True,
-    )
-    result = MagicMock()
-    result.scalars.return_value.all.return_value = [record]
-    result.scalar_one_or_none.return_value = record
-    db = SimpleNamespace(
-        execute=AsyncMock(return_value=result), commit=AsyncMock(), refresh=AsyncMock(),
-        add=MagicMock(), delete=AsyncMock(),
-    )
-    client.app.dependency_overrides[get_db] = lambda: db
-    return client, grants, db
-
-
-def test_board_access_is_separate_from_watch_settings_and_job_edits(board):
-    client, grants, db = board
-    item = f"{WORKFLOWS}/1"
-    grants.update({"ci.config.read", "ci.config.edit", "ci.config.delete"})
-    assert client.get(WORKFLOWS).status_code == 403
-    grants.clear()
-    grants.add("config.ci.read")
-    assert client.get(WORKFLOWS).json()[0]["workflow_name"] == "Nightly-A3"
-    assert client.get(item).json()["workflow_name"] == "Nightly-A3"
+    grants.update({
+        "config.ci.read", "config.ci.edit", "config.ci.delete",
+        "config.ci.workflow_edit", "config.ci.workflow_delete",
+    })
     assert client.get(WATCH).status_code == 403
-    grants.update({"config.ci.edit", "config.ci.delete", "ci.config.read", "ci.config.edit", "ci.config.delete"})
-    assert client.post(WORKFLOWS, json=WORKFLOW_DATA).status_code == 403
-    assert client.put(item, json={"enabled": False}).status_code == 403
-    assert client.post(f"{item}/toggle").status_code == 403
-    assert client.delete(item).status_code == 403
-    db.commit.assert_not_awaited()
-    grants.add("config.ci.workflow_delete")
-    assert client.delete(item).status_code == 200
-    db.delete.assert_awaited_once()
+    assert client.put(WATCH, json={"rules": []}).status_code == 403
+    assert client.get(OWNERS, params={"workflow_name": "Example"}).status_code == 404
+    save.assert_not_awaited()
 
 
-def test_workflow_editor_may_not_change_automatic_analysis(board):
-    client, grants, db = board
-    item = f"{WORKFLOWS}/1"
-    grants.update({"config.ci.read", "config.ci.workflow_edit"})
-    assert client.delete(item).status_code == 403
-    assert client.put(item, json={"auto_failure_analysis_enabled": False}).status_code == 403
-    assert client.put(item, json={"auto_failure_analysis_enabled": None}).status_code == 422
-    db.commit.assert_not_awaited()
-    assert client.put(item, json={"description": "edited"}).json()["auto_failure_analysis_enabled"]
-    assert client.put(item, json={"auto_failure_analysis_enabled": True}).status_code == 200
-    grants.update({"ci.config.read", "ci.config.auto_analysis"})
-    reply = client.put(item, json={"auto_failure_analysis_enabled": False})
-    assert reply.json()["auto_failure_analysis_enabled"] is False
+def test_retired_job_contact_grant_cannot_change_rules_or_trigger_history_analysis(watch, monkeypatch):
+    client, grants, save, _ = watch
+    grants.update({"ci.workflow.read", "ci.workflow.owners", "config.ci.workflow_edit"})
+    payload = client.get(WATCH).json()
+    assert client.put(WATCH, json={**payload, "rules": [A, B, C]}).status_code == 403
+    assert client.put(WATCH, json={**payload, "rules": []}).status_code == 403
+    monkeypatch.setattr(ci_agent_config, "get_ci_auto_analysis_state", AsyncMock(return_value=(True, None)))
+    extended = {**payload, "syncDaysBack": payload["syncDaysBack"] + 1}
+    assert client.put(WATCH, json=extended).status_code == 403
+    grants.add("ci.config.auto_analysis")
+    assert client.put(WATCH, json=extended).status_code == 409
+    save.assert_not_awaited()
+    assert client.put(WATCH, params={"confirm_history_from": payload["syncDaysBack"]}, json=extended).status_code == 200
+    save.assert_awaited_once()
 
 
-def test_creating_a_workflow_does_not_implicitly_enable_automatic_analysis(board):
-    client, grants, db = board
-    grants.update({"config.ci.read", "config.ci.workflow_edit"})
-    db.execute.return_value.scalar_one_or_none.return_value = None
-
-    async def set_generated_fields(record):
-        record.id = 1
-        record.created_at = datetime.now(UTC)
-
-    db.refresh.side_effect = set_generated_fields
-    enabled = {**WORKFLOW_DATA, "auto_failure_analysis_enabled": True}
-    assert client.post(WORKFLOWS, json=enabled).status_code == 403
-    db.add.assert_not_called()
-    for body in [WORKFLOW_DATA, {**WORKFLOW_DATA, "auto_failure_analysis_enabled": False}]:
-        assert client.post(WORKFLOWS, json=body).json()["auto_failure_analysis_enabled"] is False
-    grants.update({"ci.config.read", "ci.config.auto_analysis"})
-    assert client.post(WORKFLOWS, json=enabled).json()["auto_failure_analysis_enabled"] is True
+@pytest.mark.parametrize("path", [OWNERS, f"{OWNERS}/jobs/runs"])
+def test_retired_contacts_and_job_history_stay_unavailable_with_stale_grants(watch, path):
+    client, grants, _, _ = watch
+    grants.update({"ci.workflow.read", "ci.workflow.owners"})
+    assert not guard.allows(grants, "ci.workflow.owners")
+    assert client.get(path, params={"workflow_name": "Example", "job_name": "Test"}).status_code == 404

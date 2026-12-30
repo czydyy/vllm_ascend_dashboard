@@ -17,7 +17,7 @@ export interface EntityShortcut {
   path: string
   title: string
   subtitle: string
-  badge: 'PR' | 'Run' | 'Job' | 'Model'
+  badge: 'PR' | 'Model'
 }
 
 export type QuickActionId =
@@ -105,7 +105,6 @@ const ROUTE_KEYWORDS: Record<string, readonly string[]> = {
   '/admin/users/permissions': ['admin', 'permission', 'permissions', 'actions', 'auth', 'rbac', 'role', 'grant', '权限与授权', '权限中心', '权限', '授权', '角色', '矩阵'],
   '/admin/users/stats': ['admin', 'user', 'stats', 'analytics', 'usage', 'dau', 'active', '使用统计', '用户统计', '活跃', '统计'],
   '/admin/project-board-config': ['admin', 'project', 'board', 'config', '项目看板配置', '看板配置'],
-  '/admin/ci-board-config': ['admin', 'ci', 'board', 'config', 'CI 看板配置', '看板配置'],
   '/admin/model-board-config': ['admin', 'model', 'board', 'config', '模型看板配置', '看板配置'],
   '/admin/resource-dashboard-config': ['admin', 'resource', 'board', 'config', '资源看板配置', '看板配置'],
   '/admin/system': ['admin', 'system', 'config', 'settings', 'llm', 'sync', 'skills', '系统配置', '系统', '配置', '管理'],
@@ -188,28 +187,6 @@ function parseEntity(rawQuery: string): EntityShortcut | null {
     }
   }
 
-  const runExplicit = query.match(/^run[\s#/-]*(\d{5,15})$/i)
-  if (runExplicit) {
-    const id = runExplicit[1]
-    return {
-      path: `/ci/runs/${id}`,
-      title: `直达 CI Run #${id}`,
-      subtitle: `打开 Workflow 运行详情 (/ci/runs/${id})`,
-      badge: 'Run',
-    }
-  }
-
-  const jobExplicit = query.match(/^job[\s#/-]*(\d{4,15})$/i)
-  if (jobExplicit) {
-    const id = jobExplicit[1]
-    return {
-      path: `/ci/jobs/${id}`,
-      title: `直达 CI Job #${id}`,
-      subtitle: `打开 Job 执行详情 (/ci/jobs/${id})`,
-      badge: 'Job',
-    }
-  }
-
   const modelExplicit = query.match(/^model[\s#/-]*(\d{1,7})$/i)
   if (modelExplicit) {
     const id = modelExplicit[1]
@@ -218,18 +195,6 @@ function parseEntity(rawQuery: string): EntityShortcut | null {
       title: `直达模型 #${id}`,
       subtitle: `打开模型验证详情 (/models/${id})`,
       badge: 'Model',
-    }
-  }
-
-  // Bare 8-13 digit numbers match GitHub Actions Run IDs.
-  const bareRunId = query.match(/^(\d{8,13})$/)
-  if (bareRunId) {
-    const id = bareRunId[1]
-    return {
-      path: `/ci/runs/${id}`,
-      title: `直达 CI Run #${id}`,
-      subtitle: `打开 Workflow 运行详情 (/ci/runs/${id})`,
-      badge: 'Run',
     }
   }
 

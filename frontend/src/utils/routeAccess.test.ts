@@ -6,6 +6,14 @@ import communityPages from '../communityPages.json'
 import { canVisit, communityPageFor, firstAllowedPage, permissionCheck } from './routeAccess'
 
 describe('workspace authorization', () => {
+  it.each(['/ci/runs/42?view=summary#logs', '/ci/jobs/123', '/ci/jobs/name/case/'])(
+    'rejects retired detail path %s even with full access',
+    path => {
+      expect(canVisit(path, () => true)).toBe(false)
+      expect(canVisit('/ci/workflow-status', permissionCheck(['ci.workflow.read']))).toBe(true)
+    },
+  )
+
   it('keeps each community grant scoped to its menu, giving complete access precedence', () => {
     for (const [path, page] of Object.entries(communityPages)) {
       const can = permissionCheck([page.permission])
@@ -120,9 +128,6 @@ describe('workspace authorization', () => {
     ['/main2main/upgrades?type=commit', 'main2main'],
     ['/main2main/upgrades?type=tag', 'main2main'],
     ['/pr-pipeline/3', 'pr'],
-    ['/ci/runs/42?view=summary#logs', 'ci.workflow'],
-    ['/ci/jobs/123', 'ci.workflow'],
-    ['/ci/jobs/name/case/', 'ci.workflow'],
     ['/image-build/collection/runs/2', 'image.build'],
     ['/daily-pipeline/issue-tracking/issues/12/progress', 'daily.issue'],
     ['/daily-pipeline/issue-tracking/cases/12/progress', 'daily.issue'],

@@ -43,7 +43,6 @@
   "/admin/users/permissions": "iam.role.read",
   "/admin/users/stats": "usage.read",
   "/admin/project-board-config": "config.project.read",
-  "/admin/ci-board-config": "config.ci.read",
   "/admin/model-board-config": "config.model.read",
   "/admin/resource-dashboard-config": "config.resource.read",
   "/admin/system": "system.read",

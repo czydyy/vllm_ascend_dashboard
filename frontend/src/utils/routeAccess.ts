@@ -35,9 +35,6 @@ const permissionRoutes: Array<readonly [pattern: string, permission: string]> = 
 const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, ...required: string[]]> = [
   ['/ci/config/rules/new', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
   ['/ci/config/rules/:ruleId/edit', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
-  ['/ci/runs/:runId', '/ci/workflow-status'],
-  ['/ci/jobs/:jobId', '/ci/workflow-status'],
-  ['/ci/jobs/:workflowName/:jobName', '/ci/workflow-status'],
   ['/workflow-actions/commands/new', '/workflow-actions/commands', 'actions.command.edit'],
   ['/workflow-actions/commands/:id/edit', '/workflow-actions/commands', 'actions.command.edit'],
   ['/image-build/collection/runs/:runId', '/image-build'],

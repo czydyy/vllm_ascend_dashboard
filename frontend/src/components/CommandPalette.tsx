@@ -152,7 +152,6 @@ function CommandPaletteDialog({
   const can = usePermissions()
   const hints = [
     ...(can('pr.read') ? ['#PR号'] : []),
-    ...(can('ci.workflow.read') ? ['run ID', 'job ID'] : []),
     ...(can('model.read') ? ['model ID'] : []),
   ]
   const allEntries = useMemo(() => flattenNavigationCommands(navigation), [navigation])
@@ -539,7 +538,7 @@ function CommandPaletteDialog({
               <p className="command-palette-empty-title">未找到匹配「{query.trim()}」的页面或操作</p>
               <p className="command-palette-empty-hint">
                 试试搜索 <code>暗色</code>、<code>外观</code>、<code>runner</code>、<code>模型</code>，或直接输入{' '}
-                <code>#584</code> / <code>run 1234567890</code>
+                <code>#584</code> / <code>model 42</code>
               </p>
             </div>
           ) : (

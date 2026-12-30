@@ -19,7 +19,7 @@ __all__ = [
     # Auth
     "Token", "LoginRequest", "RegisterRequest",
     # CI
-    "CIResultBase", "CIResultResponse", "CIJobResponse", "CIJobDetailResponse", "CIStats",
+    "CIResultBase", "CIResultResponse", "CIJobResponse", "CIStats",
     "WorkflowCaseStats", "WorkflowStatusRun", "WorkflowLatestResult", "WorkflowLatestRun",
     "WorkflowStatusDeleteRequest", "WorkflowStatusRestoreRequest", "WorkflowStatusDeletedPageResponse",
     "DailyFailureRestoreRequest", "DailyFailureDeletedPageResponse",
@@ -32,8 +32,6 @@ __all__ = [
     "ModelSyncConfigBase", "ModelSyncConfigCreate", "ModelSyncConfigUpdate", "ModelSyncConfigResponse",
     # Performance
     "PerformanceDataBase", "PerformanceDataCreate", "PerformanceDataResponse", "PerformanceComparison",
-    # Job Owner
-    "JobOwnerBase", "JobOwnerCreate", "JobOwnerUpdate", "JobOwnerResponse",
     # Project Dashboard
     "ProjectDashboardConfigResponse", "ProjectDashboardConfigUpdate",
     "ReleaseInfo", "VllmVersionInfo", "ModelSupportMatrix", "ModelSupportEntry",
@@ -652,12 +650,6 @@ class CIJobResponse(CIJobBase):
         return f"https://github.com/{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}/actions/runs/{self.run_id}/job/{self.job_id}"
 
 
-class CIJobDetailResponse(CIJobResponse):
-    """CI Job 详细响应 Schema"""
-    steps_data: list[dict] | None = None
-    logs_url: str | None = None
-
-
 class CIStats(BaseModel):
     """CI 统计信息"""
     total_runs: int
@@ -1136,58 +1128,6 @@ class PerformanceComparison(BaseModel):
     change: dict
 
 
-# ============ Workflow Config Schemas ============
-
-class WorkflowConfigBase(BaseModel):
-    """Workflow 配置基础 Schema"""
-    workflow_name: str = Field(..., description="显示名称，如 'Nightly-A2'")
-    workflow_file: str = Field(..., description="workflow 文件名，如 'schedule_nightly_test_a2.yaml'")
-    hardware: str = Field(..., description="硬件类型：A2, A3, 310P 等")
-    event: str | None = "schedule"  # 采集的事件类型，空字符串=不过滤
-    actor: str | None = None  # 触发人过滤（GitHub actor login），空=不过滤
-    description: str | None = None
-    enabled: bool = True
-    display_order: int = 0
-    stats_start_hour: int | None = Field(None, description="统计和失败物化时间窗口起始小时（0-23），None=不过滤")
-    stats_end_hour: int | None = Field(None, description="统计和失败物化时间窗口结束小时（0-23），None=不过滤")
-    materialize_name_regex: str | None = Field(
-        None,
-        description="CI 采集时匹配 GitHub 原始 Workflow 名称的正则；仅决定是否入库，不用于页面展示",
-    )
-    auto_failure_analysis_enabled: bool = Field(True, description="是否自动分析该 Workflow 的失败 Job；不影响手动分析")
-    last_sync_at: datetime | None = Field(None, description="上次同步时间")
-
-
-class WorkflowConfigCreate(WorkflowConfigBase):
-    """创建 Workflow 配置 Schema"""
-    pass
-
-
-class WorkflowConfigUpdate(BaseModel):
-    """更新 Workflow 配置 Schema"""
-    workflow_name: str | None = None
-    workflow_file: str | None = None
-    hardware: str | None = None
-    event: str | None = None
-    actor: str | None = None
-    description: str | None = None
-    enabled: bool | None = None
-    display_order: int | None = None
-    stats_start_hour: int | None = None
-    stats_end_hour: int | None = None
-    materialize_name_regex: str | None = None
-    auto_failure_analysis_enabled: bool | None = None
-
-
-class WorkflowConfigResponse(WorkflowConfigBase):
-    """Workflow 配置响应 Schema"""
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-
-
 # ============ Model Sync Config Schemas ============
 
 class ModelSyncConfigBase(BaseModel):
@@ -1367,63 +1307,6 @@ class PaginatedResponse(BaseModel):
     items: list[Any]
     page: int
     page_size: int
-
-
-# ============ Job Owner Schemas ============
-
-class JobOwnerBase(BaseModel):
-    """Job 责任人基础 Schema"""
-    workflow_name: str = Field(..., description="Workflow 名称")
-    job_name: str = Field(..., description="Job 名称")
-    display_name: str | None = Field(None, description="Job 显示名")
-    owner: str = Field(..., description="责任人姓名")
-    email: str | None = Field(None, description="责任人邮箱")
-    notes: str | None = Field(None, description="备注信息")
-    is_hidden: bool = Field(False, description="是否隐藏")
-
-
-class JobOwnerCreate(JobOwnerBase):
-    """创建 Job 责任人 Schema"""
-    pass
-
-
-class JobOwnerUpdate(BaseModel):
-    """更新 Job 责任人 Schema"""
-    owner: str | None = None
-    email: str | None = None
-    notes: str | None = None
-    display_name: str | None = None
-    is_hidden: bool | None = None
-
-
-class JobOwnerResponse(JobOwnerBase):
-    """Job 责任人响应 Schema"""
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    created_at: datetime
-    updated_at: datetime
-
-
-# ============ Job Stats Schemas ============
-
-class JobStats(BaseModel):
-    """Job 统计数据"""
-    workflow_name: str
-    job_name: str
-    display_name: str | None = None
-    owner: str | None = None
-    owner_email: str | None = None
-    total_runs: int
-    success_runs: int
-    failure_runs: int
-    success_rate: float
-    avg_duration_seconds: float | None = None
-    min_duration_seconds: int | None = None
-    max_duration_seconds: int | None = None
-    last_run_at: datetime | None = None
-    last_status: str | None = None
-    last_conclusion: str | None = None
 
 
 # ============ Project Dashboard Schemas ============

@@ -1252,25 +1252,6 @@ class CIDailyReportBuilder:
         ]
         return max(newer, key=self._job_started) if newer else None
 
-    async def _query_job_owners(self, pairs: set[tuple[str, str]]) -> list[tuple[str, str, str, str | None]]:
-        """批量查 JobOwner，按 (workflow_name, job_name) 取责任人。
-        返回 [(workflow_name, job_name, owner, email), ...]"""
-        if not pairs:
-            return []
-        from infrastructure.persistence.models import JobOwner
-
-        wf_names = {wf for wf, _ in pairs}
-        jn_names = {jn for _, jn in pairs}
-        stmt = select(
-            JobOwner.workflow_name, JobOwner.job_name, JobOwner.owner, JobOwner.email
-        ).where(
-            JobOwner.workflow_name.in_(list(wf_names)),
-            JobOwner.job_name.in_(list(jn_names)),
-            JobOwner.is_hidden.is_(False),
-        )
-        result = await self.db.execute(stmt)
-        return [r for r in result.all() if (r[0], r[1]) in pairs]
-
     async def _query_model_fo_master(
         self,
         test_yamls: set[str],
@@ -1433,17 +1414,6 @@ class CIDailyReportBuilder:
         # 实时关联 Nightly 用例与 model_fo_mappings，与「每日失败追踪」口径 100% 一致
         live_fo_map, nightly_fo_by_case, nightly_case_names = await self._load_live_fo_lookup()
 
-        owner_pairs = set()
-        for rec in failure_records:
-            owner_pairs.add((rec.workflow_name, rec.job_name))
-        for job in failed_jobs:
-            owner_pairs.add((job.workflow_name, job.job_name))
-        owner_map: dict[tuple[str, str], str] = {}
-        if owner_pairs:
-            owners = await self._query_job_owners(owner_pairs)
-            for (wf, jn, owner, _email) in owners:
-                owner_map[(wf, jn)] = owner
-
         master_test_yamls: set[str] = set()
         master_model_names: set[str] = set()
         for rec in failure_records:
@@ -1481,8 +1451,6 @@ class CIDailyReportBuilder:
         steps_data_by_job_id = await self._query_job_steps_data(steps_job_ids)
 
         def _resolve_live_fo(
-            wf: str,
-            jn: str,
             case_name: str | None,
             model_fo_direct: str | None,
             test_model: str | None,
@@ -1496,9 +1464,6 @@ class CIDailyReportBuilder:
                     return model_fo_direct or None
             if model_fo_direct:
                 return model_fo_direct
-            owner = owner_map.get((wf, jn))
-            if owner:
-                return owner
             mn, ty = _parse_model_and_yaml(test_model)
             return self._lookup_model_fo(master_map, ty, mn) or None
 
@@ -1546,10 +1511,8 @@ class CIDailyReportBuilder:
                 or _parse_model_and_yaml(model_name)[0]
                 or rec.job_name
             )
-            resolved_fo = _resolve_live_fo(
-                rec.workflow_name, rec.job_name, case_name, rec.model_fo, model_name,
-            )
-            owner = rec.owner or resolved_fo or owner_map.get((rec.workflow_name, rec.job_name))
+            resolved_fo = _resolve_live_fo(case_name, rec.model_fo, model_name)
+            owner = rec.owner or resolved_fo
 
             items.append(self._failure_item(
                 id=rec.id,
@@ -1625,8 +1588,7 @@ class CIDailyReportBuilder:
                 or _parse_model_and_yaml(job_test_model)[0]
                 or job.job_name
             )
-            resolved_fo = _resolve_live_fo(job.workflow_name, job.job_name, case_name, None, job_test_model)
-            owner = resolved_fo or owner_map.get((job.workflow_name, job.job_name))
+            resolved_fo = _resolve_live_fo(case_name, None, job_test_model)
             job_steps_data = _resolve_job_steps_data(job, steps_data_by_job_id)
             failed_step = _extract_first_failed_step(job_steps_data)
             if not job.job_id and job.run_id in seen_run:
@@ -1648,7 +1610,7 @@ class CIDailyReportBuilder:
                 model_fo=resolved_fo,
                 deployment_type=None,
                 hardware=job.hardware or (run.hardware if run else None) or "未知",
-                owner=owner,
+                owner=resolved_fo,
                 failed_step=failed_step,
                 steps_data=job_steps_data,
                 job=job,

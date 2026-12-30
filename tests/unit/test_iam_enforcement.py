@@ -43,13 +43,22 @@ def test_every_registered_api_has_an_explicit_policy():
         "/contributor-board", "/contributor-board/ranking", "/contributor-board/reports",
         "/contributor-board/sync", "/contributor-board/settings",
     }
-    assert len(menus) == 51
-    assert len(set(menus.values())) == 43
+    assert "/admin/ci-board-config" not in menus
+    assert not any(code.startswith("config.ci.") for code in PERMISSIONS)
+    assert len(menus) == 50
+    assert len(set(menus.values())) == 42
     assert all(code.endswith(".read") and code in builtin_permissions("super_admin") for code in menus.values())
     paths = create_app().openapi()["paths"]
     methods = {"get", "post", "patch", "put", "delete", "head", "options"}
     actual = {f"{m.upper()} {path}" for path, spec in paths.items() for m in spec if m in methods}
     assert actual == set(ROUTE_PERMISSIONS)
+    assert not any(path.startswith("/api/v1/workflows") for path in paths)
+    assert not any(" /api/v1/job-owners" in key for key in actual)
+    assert "GET /api/v1/ci/jobs/{job_id}" not in actual
+    assert "GET /api/v1/ci/runs/{run_id}" not in actual
+    assert "ci.workflow.owners" not in PERMISSIONS
+    for role in ("user", "admin", "super_admin"):
+        assert "ci.workflow.owners" not in builtin_permissions(role)
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/branches"] == "pr.read"
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/activity"] == "pr.read"
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/work-queue"] == "pr.read"
@@ -121,8 +130,8 @@ def test_page_grants_are_self_contained_and_only_include_reads():
     }
     for path, grant in {
         "GET /api/v1/ci/workflow-watch-config": "ci.config.read",
-        "GET /api/v1/workflows": "config.ci.read",
-        "GET /api/v1/workflows/{workflow_id}": "config.ci.read",
+        "GET /api/v1/ci/workflow-status": "ci.workflow.read",
+        "GET /api/v1/ci/runs/{run_id}/jobs": "ci.workflow.read",
         "GET /api/v1/models/board/configs": "config.model.read",
         "GET /api/v1/models/{model_id}/reports": "model.read",
         "GET /api/v1/performance": "model.read",
