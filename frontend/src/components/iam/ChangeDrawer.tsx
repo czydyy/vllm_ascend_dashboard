@@ -186,7 +186,10 @@ export default function ChangeDrawer({ target, roles, catalog, onClose }: Props)
         ) : role?.builtin ? (
           <>
             <Alert showIcon type="info" style={{ marginBottom: 16 }}
-              message={`当前有 ${role.user_count} 名${role.name}。调整适用于现有和新增成员，不影响附加角色授权。`} />
+              message={`当前有 ${role.user_count} 名${role.name}。调整适用于现有和新增成员，不影响附加角色授权。`}
+              description={role.code === 'user'
+                ? '如需开放管理中心，请在「成员与授权」中为指定成员添加自定义角色。'
+                : '管理中心需单独勾选。「用户与权限」仅限超级管理员。'} />
             <Form.Item name="permissions">
               <PermissionList catalog={catalog} baseRole={role.code} original={role.permissions}
                 automatic={automatic} onAutomaticChange={setAutomatic} />

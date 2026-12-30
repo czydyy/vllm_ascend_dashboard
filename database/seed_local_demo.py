@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 
 repository_root = Path(__file__).resolve().parents[1]
@@ -48,14 +48,16 @@ from infrastructure.persistence.models import (
     CodeMetricsFileHeatmap,
     CodeMetricsSnapshot,
     CodeSecurityDetail,
+    Contributor,
+    ContributorProfile,
     DailyFailureRecord,
     DailyReportHistory,
+    FailureAnnotation,
     FeatureCompatibility,
     FeatureUsageLog,
-    FailureAnnotation,
+    ImageBuildPlan,
     IssueDiagnosisHistory,
     JobFailureAnalysis,
-    JobOwner,
     KubernetesClusterConfig,
     LLMProviderConfig,
     ModelConfig,
@@ -65,7 +67,6 @@ from infrastructure.persistence.models import (
     ModelReport,
     ModelSyncConfig,
     NightlyTestCase,
-    NotificationAction,
     NotificationContact,
     NotificationDelivery,
     NotificationEvent,
@@ -83,9 +84,6 @@ from infrastructure.persistence.models import (
     User,
     UserLoginLog,
     WorkflowConfig,
-    Contributor,
-    ContributorProfile,
-    ImageBuildPlan,
 )
 from infrastructure.storage.failure_analysis_file_store import FailureAnalysisFileStore
 
@@ -309,7 +307,7 @@ async def seed_contributor_board(db: Any, now: datetime) -> None:
     )
     used_pr_numbers: set[int] = {r[0] for r in existing_qr.fetchall()}
     next_pr = max(used_pr_numbers, default=0) + 1
-    for c_info in _CB_CONTRIBUTORS:
+    for _contributor in _CB_CONTRIBUTORS:
         for _ in range(random.randint(3, 8)):
             db.add(ImageBuildPlan(
                 pr_number=next_pr,
@@ -415,7 +413,7 @@ async def seed_models(
     registries: dict[str, ModelRegistry] = {}
     features = ["prefix_caching", "chunked_prefill", "speculative_decoding", "multimodal"]
 
-    for index, spec in enumerate(MODEL_SPECS):
+    for spec in MODEL_SPECS:
         config = await upsert(
             db,
             ModelConfig,
@@ -670,7 +668,7 @@ async def seed_nightly_and_failures(
     ]
     for offset in range(4):
         report_date = today - timedelta(days=offset)
-        for workflow_name, job_name, model, fo, hardware, owner in nightly_jobs:
+        for workflow_name, job_name, model, fo, _hardware, owner in nightly_jobs:
             await upsert(
                 db,
                 NightlyTestCase,
@@ -732,26 +730,6 @@ async def seed_nightly_and_failures(
                     "updated_at": now,
                 },
             )
-
-    for workflow_name, job_name, owner in [
-        ("Nightly-A2", "Qwen2.5-7B nightly benchmark", "Alice Zhang"),
-        ("Nightly-A3", "DeepSeek-R1 compatibility suite", "Bob Li"),
-        ("Nightly-A5", "A5 nightly validation suite", "Avery Chen"),
-        ("PR-Validation", "Llama-3.1 serving regression", "Charlie Wang"),
-    ]:
-        await upsert(
-            db,
-            JobOwner,
-            {"workflow_name": workflow_name, "job_name": job_name},
-            {
-                "display_name": job_name,
-                "owner": owner,
-                "email": f"{owner.split()[0].lower()}@example.com",
-                "notes": f"{DEMO_PREFIX} owner mapping",
-                "is_hidden": False,
-                "updated_at": now,
-            },
-        )
 
 
 async def seed_model_reports(

@@ -342,8 +342,8 @@ function Workspace({
     [navigation],
   )
   const page = useMemo(
-    () => getPageContext(navigation, location.pathname, location.state?.prOrigin),
-    [navigation, location.pathname, location.state?.prOrigin],
+    () => getPageContext(navigation, location.pathname, location.state?.prOrigin ?? location.state?.contributorFrom),
+    [navigation, location.pathname, location.state?.prOrigin, location.state?.contributorFrom],
   )
   const activeSection = useMemo(
     () => navigation.find(item => item.key === page.sectionKey),

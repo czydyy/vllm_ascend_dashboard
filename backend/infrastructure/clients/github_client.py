@@ -5,6 +5,7 @@ GitHub API 客户端
 import asyncio
 import base64
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1313,81 +1314,52 @@ class GitHubClient:
 
     # ============ 每日总结相关 API ============
 
+    async def iter_pull_request_pages(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        state: str = "all",
+        sort: str = "created",
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield summary pages, leaving the date predicate to the caller."""
+        page = 1
+        while True:
+            rows = await self._request(
+                "GET",
+                f"/repos/{owner}/{repo}/pulls",
+                params={
+                    "state": state, "sort": sort, "direction": "desc",
+                    "per_page": 100, "page": page,
+                },
+            )
+            if not rows:
+                break
+            yield rows
+            if len(rows) < 100:
+                break
+            page += 1
+
     async def get_pull_requests_by_date_range(
         self,
         owner: str,
         repo: str,
         start_time: datetime,
-        end_time: datetime
+        end_time: datetime,
     ) -> list[dict[str, Any]]:
-        """
-        获取指定时间范围内的 PR 列表
-
-        Args:
-            owner: GitHub 组织名
-            repo: 仓库名
-            start_time: 开始时间（UTC 时间）
-            end_time: 结束时间（UTC 时间）
-
-        Returns:
-            PR 列表，每个 PR 包含 commits 信息
-        """
-        url = f"/repos/{owner}/{repo}/pulls"
-        params = {
-            "state": "all",  # 获取所有状态的 PR
-            "sort": "created",
-            "direction": "desc",
-            "per_page": 100,
-            "page": 1,
-        }
-
-        logger.info(f"Fetching pull requests by date range ({start_time} to {end_time})")
-
-        # 将 start_time 和 end_time 转换为 UTC 进行比较
-        start_time_utc = start_time.astimezone(UTC) if start_time.tzinfo else start_time.replace(tzinfo=UTC)
-        end_time_utc = end_time.astimezone(UTC) if end_time.tzinfo else end_time.replace(tzinfo=UTC)
-
+        """Created-time range, including both endpoints and the commits used by reports."""
+        start = start_time.astimezone(UTC) if start_time.tzinfo else start_time.replace(tzinfo=UTC)
+        end = end_time.astimezone(UTC) if end_time.tzinfo else end_time.replace(tzinfo=UTC)
         prs = []
-        page = 1
-
-        while True:
-            params["page"] = page
-            result = await self._request("GET", url, params=params)
-
-            if not result:
-                break
-
-            found_in_range = False
-            for pr in result:
-                # GitHub API 返回的 created_at 是 UTC 时间（格式：2026-04-08T12:34:56Z）
-                created_at = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
-                created_at_utc = created_at.astimezone(UTC)
-
-                if created_at_utc < start_time_utc:
-                    # 因为是按 created 降序排列，一旦找到早于 start_time 的 PR，后面的都更早，可以停止
-                    logger.info(f"Stopping pagination at page {page} - PR {pr['number']} created at {created_at_utc} is before start time {start_time_utc}")
-                    found_in_range = False
-                    break
-
-                if start_time_utc <= created_at_utc <= end_time_utc:
-                    # 获取该 PR 的 commits 列表
-                    commits = await self.get_pr_commits(owner, repo, pr["number"])
-                    pr["commits"] = commits
+        async for page in self.iter_pull_request_pages(owner, repo):
+            for pr in page:
+                created = datetime.fromisoformat(pr["created_at"].replace("Z", "+00:00"))
+                if created < start:
+                    return prs
+                # Entire pages can be newer than a historical window.
+                if created <= end:
+                    pr["commits"] = await self.get_pr_commits(owner, repo, pr["number"])
                     prs.append(pr)
-                    found_in_range = True
-
-            if not found_in_range and page > 1:
-                # 如果这一页没有找到在时间范围内的 PR，且不是第一页，说明已经遍历完了
-                break
-
-            if len(result) < 100:
-                # 如果这一页的结果少于 100，说明是最后一页
-                break
-
-            page += 1
-            logger.info(f"Fetching page {page} for pull requests")
-
-        logger.info(f"Found {len(prs)} pull requests in date range")
         return prs
 
     async def get_pull_requests_by_updated_range(
@@ -1399,6 +1371,8 @@ class GitHubClient:
         max_items: int | None = None,
         resume_before: datetime | None = None,
         progress_callback=None,
+        *,
+        seen_updates: dict[int, datetime] | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch PR summaries incrementally, ordered by GitHub ``updated_at``.
 
@@ -1422,6 +1396,7 @@ class GitHubClient:
             else None
         )
         results: list[dict[str, Any]] = []
+        selected: set[int] = set()
         page = 1
 
         while True:
@@ -1464,6 +1439,8 @@ class GitHubClient:
                         str(updated_raw).replace("Z", "+00:00")
                     ).astimezone(UTC)
                 except (TypeError, ValueError):
+                    if seen_updates is not None:
+                        raise GitHubAPIError("Missing or invalid PR update timestamp")
                     logger.warning(
                         "Skipping PR #%s with invalid updated_at=%r",
                         pr.get("number"),
@@ -1474,14 +1451,16 @@ class GitHubClient:
                 if updated_at < start:
                     reached_watermark = True
                     break
-                # A capped backlog uses the previous batch's oldest
-                # timestamp as an exclusive continuation cursor.  Newer PRs
-                # are skipped until the backlog is drained, then normal
-                # watermark+overlap processing resumes.
-                if resume is not None:
-                    if updated_at > resume:
-                        continue
+                # The continuation boundary is inclusive. Several PRs can
+                # share one timestamp and their relative order may change.
+                if resume is not None and updated_at > resume:
+                    continue
                 if updated_at <= end:
+                    if seen_updates is not None:
+                        number = pr["number"]
+                        if number in selected or seen_updates.get(number) == updated_at:
+                            continue
+                        selected.add(number)
                     results.append(pr)
                     if limit is not None and len(results) >= limit:
                         break

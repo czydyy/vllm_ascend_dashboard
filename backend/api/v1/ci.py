@@ -16,7 +16,17 @@ from xml.sax.saxutils import escape as xml_escape
 from zoneinfo import ZoneInfo
 
 import yaml
-from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -39,7 +49,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import CurrentAdminUser, CurrentSuperAdminUser, CurrentUser, DbSession
 from contracts.schemas import (
-    CIJobDetailResponse,
     CIJobResponse,
     CIResultResponse,
     CIRunJobStats,
@@ -1268,76 +1277,6 @@ async def list_runs(
     return [_to_run_response(run) for run in runs]
 
 
-@router.get("/runs/{run_id}", response_model=CIResultResponse)
-async def get_run_by_id(
-    run_id: int,
-    db: DbSession,
-):
-    """按 run_id 获取单个 Workflow 运行详情（含当前 attempt 的 job 统计）。"""
-    stmt = (
-        select(CIResult)
-        .where(CIResult.run_id == run_id)
-        .order_by(CIResult.id.desc())
-        .limit(1)
-    )
-    run = (await db.execute(stmt)).scalar_one_or_none()
-    if run is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"未找到 run_id={run_id} 的 Workflow 运行记录",
-        )
-
-    job_rows = (await db.execute(
-        select(
-            CIJob.job_id,
-            CIJob.job_name,
-            CIJob.status,
-            CIJob.conclusion,
-            CIJob.started_at,
-            CIJob.completed_at,
-            CIJob.data,
-        ).where(CIJob.run_id == run.run_id)
-    )).all()
-    current_attempt = extract_run_attempt(run.data)
-    effective_rows = (
-        resolve_effective_run_jobs(
-            job_rows,
-            prefer_in_progress=(run.status or "").lower() != "completed",
-        )
-        if (current_attempt is None or current_attempt > 1)
-        else job_rows
-    )
-    counts = {
-        "total": 0,
-        "executed": 0,
-        "skipped": 0,
-        "success": 0,
-        "failure": 0,
-        "in_progress": 0,
-        "cancelled": 0,
-    }
-    for row in effective_rows:
-        counts["total"] += 1
-        conclusion = row.conclusion
-        if conclusion is not None and conclusion != "skipped":
-            counts["executed"] += 1
-        if conclusion == "skipped":
-            counts["skipped"] += 1
-        elif conclusion == "success":
-            counts["success"] += 1
-        elif conclusion == "failure":
-            counts["failure"] += 1
-        elif conclusion == "cancelled":
-            counts["cancelled"] += 1
-        if row.status == "in_progress":
-            counts["in_progress"] += 1
-
-    response = CIResultResponse.model_validate(run)
-    if counts["total"] > 0:
-        response.job_stats = CIRunJobStats(**counts)
-    return response
-
-
 _WORKFLOW_INFRA_JOB_KEYWORDS = (
     "build",
     "parse",
@@ -1659,6 +1598,17 @@ async def list_workflow_status_runs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=5000),
 ):
+    return await _workflow_status_page(
+        db, start_time, end_time, categories, hardware, branch, tracked_only, include_cases, page, page_size,
+    )
+
+
+async def _workflow_status_page(
+    db: AsyncSession, start_time: datetime | None, end_time: datetime | None,
+    categories: str | None, hardware: str | None, branch: str | None,
+    tracked_only: bool, include_cases: bool, page: int, page_size: int,
+    *, scope: tuple[Any, ...] = (),
+):
     """Workflow Status 分页列表：仅查询 CI 运行自身采集的 CIResult，服务端分页与统计，仅按当前页加载 Job 用例明细。"""
     selected_categories: set[str] | None = None
     if categories is not None:
@@ -1673,7 +1623,7 @@ async def list_workflow_status_runs(
     need_input_rules = rules_need_inputs(active_rules) if (apply_watch_filter or tracked_only) else False
 
     belonging_time = func.coalesce(CIResult.started_at, CIResult.created_at)
-    base_conditions: list[Any] = [CIResult.deleted_at.is_(None)]
+    base_conditions: list[Any] = [CIResult.deleted_at.is_(None), *scope]
     if start_time:
         base_conditions.append(belonging_time >= start_time)
     if end_time:
@@ -1946,7 +1896,7 @@ async def list_workflow_status_runs(
         page_items = []
         if page_run_ids:
             fetched_runs = list(
-                (await db.execute(select(CIResult).where(CIResult.run_id.in_(page_run_ids))))
+                (await db.execute(select(CIResult).where(CIResult.run_id.in_(page_run_ids), *scope)))
                 .scalars()
                 .all()
             )
@@ -2093,6 +2043,13 @@ async def list_workflow_status_branch_cards(
     branch: str | None = None,
     max_runs_per_workflow: int = Query(20, ge=1, le=50),
 ):
+    return await _workflow_branch_cards(db, start_time, end_time, branch, max_runs_per_workflow)
+
+
+async def _workflow_branch_cards(
+    db: AsyncSession, start_time: datetime | None, end_time: datetime | None,
+    branch: str | None, max_runs_per_workflow: int, *, scope: tuple[Any, ...] = (),
+):
     """按分支聚合展示已启用且开启「参与聚合」开关的规则所匹配的 Workflow 卡片（不限制分类，完全由规则决定）。"""
     watch_config = await get_watch_config(db)
     active_rules = [r for r in watch_config.rules if r.enabled]
@@ -2107,7 +2064,7 @@ async def list_workflow_status_branch_cards(
         )
 
     belonging_time = func.coalesce(CIResult.started_at, CIResult.created_at)
-    base_conditions: list[Any] = [CIResult.deleted_at.is_(None)]
+    base_conditions: list[Any] = [CIResult.deleted_at.is_(None), *scope]
     if start_time:
         base_conditions.append(belonging_time >= start_time)
     if end_time:
@@ -4329,59 +4286,16 @@ async def create_job_log_root_cause(
     """
 
 
-@router.get("/jobs/{job_id}", response_model=CIJobDetailResponse)
-async def get_job_detail(
-    job_id: int,
-    db: DbSession
-):
-    """获取 job 详细信息"""
-    stmt = select(CIJob).where(CIJob.job_id == job_id)
-    result = await db.execute(stmt)
-    job = result.scalar_one_or_none()
-
-    if not job:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Job {job_id} not found"
-        )
-
-    # 解析数据
-    steps_data = []
-    if job.steps_data:
-        try:
-            steps_data = json.loads(job.steps_data)
-        except Exception:
-            pass
-
-    runner_labels = []
-    if job.runner_labels:
-        try:
-            runner_labels = json.loads(job.runner_labels)
-        except Exception:
-            pass
-
-    return CIJobDetailResponse(
-        id=job.id,
-        job_id=job.job_id,
-        run_id=job.run_id,
-        workflow_name=job.workflow_name,
-        job_name=job.job_name,
-        status=job.status,
-        conclusion=job.conclusion,
-        hardware=job.hardware,
-        runner_name=job.runner_name,
-        started_at=job.started_at,
-        completed_at=job.completed_at,
-        duration_seconds=job.duration_seconds,
-        runner_labels=runner_labels,
-        steps_summary=steps_data,
-        steps_data=steps_data,
-        logs_url=job.logs_url,
-        created_at=job.created_at,
-    )
-
-
 # ============ CI 每日综合报错报告（失败详情为核心，支持 PDF / Excel 导出）===========
+
+def _report_log_access(
+    request: Request,
+    collect_raw_logs: bool = Query(False, description="同时抓取原始日志（需单独授权）"),
+) -> bool:
+    if collect_raw_logs:
+        require(request, "ci.report.collect")
+    return collect_raw_logs
+
 
 @router.get("/reports/comprehensive")
 async def get_comprehensive_report(
@@ -4391,7 +4305,7 @@ async def get_comprehensive_report(
     all_time: bool = Query(default=False, description="为 true 时查询全部保留周期内的数据"),
     hardware: str | None = Query(default=None, description="硬件过滤（如 A3），缺省全部"),
     branch: str | None = Query(default=None, description="分支过滤（支持逗号分隔多选，如 main,releases/v0.34.0），缺省全部"),
-    collect_raw_logs: bool = Query(default=False, description="自动抓取 GitHub 原始日志并解析报错线索（失败项较多时较慢）"),
+    collect_raw_logs: bool = Depends(_report_log_access),
     include_charts: bool = Query(default=False, description="是否同步生成 matplotlib base64 图表（前端页面默认关闭以提速）"),
 ):
     """聚合指定时间窗口内的 CI 综合报告数据。"""
@@ -4524,7 +4438,7 @@ async def export_comprehensive_report_pdf(
     all_time: bool = Query(default=False, description="为 true 时导出全部保留周期内的数据"),
     hardware: str | None = Query(default=None, description="硬件过滤"),
     branch: str | None = Query(default=None, description="分支过滤"),
-    collect_raw_logs: bool = Query(default=False, description="导出前自动抓取 GitHub 原始日志并解析报错线索（失败项较多时较慢）"),
+    collect_raw_logs: bool = Depends(_report_log_access),
 ):
     """导出 CI 每日综合报错报告为 PDF（含 matplotlib 图表 + 失败明细表）。"""
     from reporting.ci_daily_report_builder import (
@@ -4582,7 +4496,7 @@ async def export_comprehensive_report_excel(
     all_time: bool = Query(default=False, description="为 true 时导出全部保留周期内的数据"),
     hardware: str | None = Query(default=None, description="硬件过滤"),
     branch: str | None = Query(default=None, description="分支过滤"),
-    collect_raw_logs: bool = Query(default=False, description="导出前自动抓取 GitHub 原始日志并解析报错线索（失败项较多时较慢）"),
+    collect_raw_logs: bool = Depends(_report_log_access),
 ):
     """导出 CI 每日综合报错报告为 Excel（多 Sheet：失败详情/失败维度统计/运行记录）。"""
     from reporting.ci_daily_report_builder import (
@@ -6980,8 +6894,7 @@ async def sync_test_cases_from_yaml(
 
 # ============ 模型-FO 映射主库（ModelFoMaster）============
 # 团队维护的「Suite / 节点类型 / yaml / 模型 / 机型 / 模型FO」六元组。
-# 通过 Excel 批量导入或单条 CRUD 维护，CI 模块（每日综合报告 / Job 详情 /
-# 失败记录）在 owner / model_fo 缺失时按本表 fallback 查询。
+# 通过 Excel 批量导入或单条 CRUD 维护。每日综合报告和失败记录在缺少模型 FO 时查本表。
 
 _MODEL_FO_MASTER_IMPORT_HEADERS = [
     "Suite",

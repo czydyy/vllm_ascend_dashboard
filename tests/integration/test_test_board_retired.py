@@ -30,12 +30,12 @@ from tooling.analytics.test_health_calculator import TestHealthCalculator
 
 @pytest.fixture
 async def rich_db():
-    from infrastructure.persistence.models import CIResult, JobOwner
+    from infrastructure.persistence.models import CIResult
     from infrastructure.persistence.models.test_board import TestSuiteSnapshot
 
     engine = create_test_engine()
     await reset_tables(engine, [
-        CIResult.__table__, JobOwner.__table__, TestCase.__table__,
+        CIResult.__table__, TestCase.__table__,
         TestRun.__table__, TestSuiteSnapshot.__table__,
     ])
     sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)

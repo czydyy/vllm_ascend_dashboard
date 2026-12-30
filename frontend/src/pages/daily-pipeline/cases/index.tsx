@@ -48,6 +48,14 @@ function getDailyCaseColumns(
       render: (_, record) => <DailyCaseText value={record.isAgentRecommended ? `${record.name}（推荐）` : record.name} />,
     },
     {
+      title: '分支',
+      dataIndex: 'branch',
+      key: 'branch',
+      width: 140,
+      search: false,
+      ellipsis: true,
+    },
+    {
       title: '硬件类型',
       dataIndex: 'hardware',
       key: 'hardware',
@@ -184,7 +192,10 @@ function DailyPipelineCases() {
     pageSize,
   }), [currentPage, filters, pageSize])
 
-  const casesQuery = useDailyCasesPage(queryParams, { staleTime: 0 })
+  const publicCases = !can('daily.case.read') && can('daily.case.summary')
+  const casesQuery = useDailyCasesPage(queryParams, {
+    staleTime: 0, enabled: publicCases || can('daily.case.read'),
+  }, publicCases)
   useDailyQueryError(casesQuery, 'Daily 用例加载失败')
   const { data: pageData, isFetching, refetch } = casesQuery
   const cases = pageData?.items ?? []
@@ -371,7 +382,7 @@ function DailyPipelineCases() {
             applyCaseFilters({}, true)
           }}
           rowKey="id"
-          columns={columns}
+          columns={publicCases ? columns.filter(column => column.key !== 'executionTimes') : columns}
           dataSource={cases}
           rowSelection={canEdit || canRemove ? {
             type: 'checkbox',
@@ -382,7 +393,7 @@ function DailyPipelineCases() {
             onChange: (keys) => setSelectedRowKeys(keys.map(String)),
           } : undefined}
 
-          scroll={{ x: 1380 }}
+          scroll={{ x: publicCases ? 1330 : 1520 }}
         />
       </ConfigProvider>
     </Space>

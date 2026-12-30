@@ -320,7 +320,7 @@ function NightlyTestCaseConfig() {
         <div>
           <Typography.Title level={3} style={{ margin: 0 }}>模型-FO 映射主库</Typography.Title>
           <Text type="secondary">
-            Suite / 节点类型 / 测试内容（yaml）/ 模型 / 覆盖机型 / 模型FO 六元组，CI 报告与 Job 详情按本表回退解析责任人
+            Suite / 节点类型 / 测试内容（yaml）/ 模型 / 覆盖机型 / 模型FO 六元组，CI 报告按本表回退解析模型 FO
           </Text>
         </div>
         <Space wrap>

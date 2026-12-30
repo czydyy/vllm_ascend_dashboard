@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { permissionCheck } from '../utils/routeAccess'
+import { canVisit, firstAllowedPage, permissionCheck } from '../utils/routeAccess'
 import { appUrl } from '../utils/basePath'
 import {
   filterNavigationItems,
@@ -38,7 +38,9 @@ describe('workspace navigation', () => {
     expect(getSectionTarget(admin, partial, '/admin/system?panel=info')).toBe('/admin/users/permissions')
     expect(getSectionTarget(admin, partial, '/admin/notifications?tab=email')).toBe('/admin/notifications?tab=email')
     const delivery = getNavigation(standard).find(item => item.key === 'delivery')!
-    expect(getSectionTarget(delivery, standard, '/ci/runs/42?mode=detail')).toBe('/ci/runs/42?mode=detail')
+    for (const path of ['/ci/runs/42?mode=detail', '/ci/jobs/98765432', '/ci/jobs/Nightly-A3/test-qwen']) {
+      expect(getSectionTarget(delivery, standard, path)).toBe('/ci/workflow-status')
+    }
     expect(getSectionTarget(delivery, standard, '/contributor-board')).toBe('/ci/workflow-status')
     expect(getSectionTarget(delivery, standard, '/ci/config/rules/new')).toBe('/ci/workflow-status')
     expect(getSectionTarget(delivery, standard, '/ci/daily-failure')).toBe('/ci/workflow-status')
@@ -51,9 +53,25 @@ describe('workspace navigation', () => {
       const drawer = getDrawerItems(items)
       expect(drawer.map(item => item?.key)).toEqual(items.map(item => item.key))
       expect(items.some(item => item.key === 'management')).toBe(can !== standard)
-      expect(items.some(item => item.children?.some(child => child.key === '/contributor-board')))
+      expect(items.some(item => item.children?.some(child => child.key === 'contributor-board')))
         .toBe(can === all)
     }
+  })
+
+  it('keeps the three active board settings and drops retired CI links and saved destinations', () => {
+    const menu = getSectionMenu(getNavigation(all), 'management')
+    expect(menu.find(item => item.key === 'admin-boards')?.children?.map(child => child.key)).toEqual([
+      '/admin/project-board-config', '/admin/model-board-config', '/admin/resource-dashboard-config',
+    ])
+    const retired = '/admin/ci-board-config'
+    expect(canVisit(retired, all)).toBe(false)
+    const legacy = permissionCheck(['config.ci.read', 'config.ci.workflow_edit', 'config.ci.edit'])
+    expect(firstAllowedPage(legacy, '/admin')).toBeUndefined()
+    expect(getNavigation(legacy).some(item => item.key === 'management')).toBe(false)
+    const can = permissionCheck(['config.model.read', 'config.ci.read'])
+    const admin = getNavigation(can).find(item => item.key === 'management')!
+    expect(getSectionTarget(admin, can, retired)).toBe('/admin/model-board-config')
+    expect(canVisit('/ci/config', permissionCheck(['ci.config.read']))).toBe(true)
   })
 
   it('keeps the PR overview as the landing page and highlights the source of a detail link', () => {
@@ -61,12 +79,12 @@ describe('workspace navigation', () => {
     const [group] = getSectionMenu(items, 'delivery')
     expect(group.key).toBe('pr-pipeline')
     expect(group.children?.map(child => child.name)).toEqual([
-      '流水线概览', '阶段看板', 'PR 列表', '效能指标', '作者与评审人',
+      '流水线概览', '待办看板', 'PR 列表', '效能分析',
     ])
     expect(getFirstLeafPath(group)).toBe('/pr-pipeline')
     expect(getPageContext(items, '/pr-pipeline/metrics')).toMatchObject({
       key: '/pr-pipeline/metrics', parents: ['pr-pipeline'], isDetail: false,
-      titles: ['研发交付', 'PR 流水线', '效能指标'],
+      titles: ['研发交付', 'PR 流水线', '效能分析'],
     })
     expect(getPageContext(items, '/pr-pipeline/42')).toMatchObject({
       key: '/pr-pipeline/list', parents: ['pr-pipeline'], isDetail: true,
@@ -74,6 +92,23 @@ describe('workspace navigation', () => {
     })
     expect(getPageContext(items, '/pr-pipeline/42', 'kanban').key).toBe('/pr-pipeline/kanban')
     expect(getPageContext(items, '/pr-pipeline/42', 'metrics').key).toBe('/pr-pipeline/metrics')
+    expect(getPageContext(items, '/pr-pipeline/42', 'overview').key).toBe('/pr-pipeline')
+  })
+
+  it('keeps contributor analytics beside PR delivery and preserves only the selected repo between views', () => {
+    const items = getNavigation(permissionCheck(['pr.read', 'contributor.read']))
+    const delivery = getSectionMenu(items, 'delivery')
+    expect(delivery.map(group => group.name)).toEqual(['PR 流水线', '贡献者分析'])
+    expect(delivery[1].children?.map(entry => entry.name)).toEqual([
+      '贡献分布', '贡献排行', '综合报告', '数据同步', '分析设置',
+    ])
+    expect(getPageContext(items, '/contributor-board/detail/demo', 'ranking')).toMatchObject({
+      key: '/contributor-board/ranking', parents: ['contributor-board'], isDetail: true,
+    })
+    const current = { pathname: '/contributor-board/ranking', search: '?repo=demo%2Ftest&page=3', hash: '' }
+    expect(getMenuDestination('/contributor-board/reports', current, appUrl(current.pathname)))
+      .toBe('/contributor-board/reports?repo=demo%2Ftest')
+    expect(getMenuDestination('/pr-pipeline', current, appUrl(current.pathname))).toBe('/pr-pipeline')
   })
 
   it('places Main2Main immediately after Runner management under delivery for authorized readers', () => {
@@ -119,9 +154,6 @@ describe('workspace navigation', () => {
   it.each([
     ['/', '/', '/', [], '运营总览', false],
     ['/ci/config/rules/3/edit', '/ci/config', 'delivery', ['/ci'], '配置', false],
-    ['/ci/runs/51689768091', '/ci/workflow-status', 'delivery', ['/ci'], 'Workflow 运行详情', true],
-    ['/ci/jobs/98765432', '/ci/workflow-status', 'delivery', ['/ci'], 'Job 详情', true],
-    ['/ci/jobs/Nightly-A3/test-qwen', '/ci/workflow-status', 'delivery', ['/ci'], 'Job 详情', true],
     ['/github-activity/vllm-ascend', '/', '/', [], '项目动态', true],
     ['/runners', '/runners', 'delivery', [], 'Runner 管理', false],
     ['/image-build-monitor', '/image-build-monitor', 'delivery', ['images'], '定时监控', false],
@@ -132,7 +164,6 @@ describe('workspace navigation', () => {
     ['/admin/users/permissions', '/admin/users/permissions', 'management', ['admin-iam'], '权限中心', false],
     ['/admin/users/stats', '/admin/users/stats', 'management', ['admin-iam'], '使用统计', false],
     ['/admin/project-board-config', '/admin/project-board-config', 'management', ['admin-boards'], '项目看板配置', false],
-    ['/admin/ci-board-config', '/admin/ci-board-config', 'management', ['admin-boards'], 'CI 看板配置', false],
     ['/admin/model-board-config', '/admin/model-board-config', 'management', ['admin-boards'], '模型看板配置', false],
     ['/admin/resource-dashboard-config', '/admin/resource-dashboard-config', 'management', ['admin-boards'], '资源看板配置', false],
     ['/admin/system', '/admin/system', 'management', [], '系统配置', false],

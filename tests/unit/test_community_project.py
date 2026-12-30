@@ -91,6 +91,7 @@ async def test_project_result_limits(project_db):
     session.add_all([_pr(i, author=f"author-{i}") for i in range(1, 202)])
     assert len(await views.pull_requests(db, None)) == 200
     assert len(await views.contributors(db, None)) == 100
+    assert len(await views._contributor_activity(db)) == 201
 
 
 @pytest.fixture

@@ -36,10 +36,10 @@ EXCLUDED_PATHS = (
 
 FEATURE_NAME_MAP = {
     "/api/v1/ci": "CI看板", "/api/v1/models": "模型看板", "/api/v1/performance": "性能数据",
-    "/api/v1/workflows": "Workflow配置", "/api/v1/model-sync-configs": "模型同步配置",
+    "/api/v1/model-sync-configs": "模型同步配置",
     "/api/v1/auth/me": "用户信息", "/api/v1/auth/change-password": "修改密码",
     "/api/v1/users": "用户管理", "/api/v1/project-dashboard": "项目看板",
-    "/api/v1/resource-dashboard": "资源看板", "/api/v1/job-owners": "Job责任人",
+    "/api/v1/resource-dashboard": "资源看板",
     "/api/v1/issue-diagnosis": "问题定位", "/api/v1/alert": "告警规则",
     "/api/v1/issue-board": "Issue看板",
     "/api/v1/pr-pipeline": "PR流水线", "/api/v1/commit-analysis": "Commit分析",

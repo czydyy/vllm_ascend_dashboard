@@ -31,6 +31,29 @@ from infrastructure.core.security import create_access_token, create_refresh_tok
         ("DELETE", "/api/v1/job-owners/1", None),
         ("POST", "/api/v1/job-owners/1/toggle-hidden", None),
         ("POST", "/api/v1/job-owners/toggle-hidden?workflow_name=w&job_name=j&is_hidden=true", None),
+        ("GET", "/api/v1/workflows", None),
+        ("GET", "/api/v1/workflows/1", None),
+        ("GET", "/api/v1/job-owners?workflow_name=w", None),
+        ("GET", "/api/v1/job-owners/jobs/runs?workflow_name=w&job_name=j", None),
+        ("GET", "/api/v1/ci/runs/12345", None),
+        ("GET", "/api/v1/ci/jobs/12345", None),
+        ("GET", "/api/v1/job-owners/1", None),
+        ("GET", "/api/v1/job-owners/hidden", None),
+        ("GET", "/api/v1/job-owners/available-jobs", None),
+        ("GET", "/api/v1/job-owners/stats/job-summary", None),
+    ],
+)
+def test_retired_ci_board_endpoints_are_not_registered(method: str, path: str, body: dict | None):
+    client = TestClient(create_app(), raise_server_exceptions=False)
+    response = client.request(method, path, json=body)
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/api/v1/ci/workflow-status", None),
+        ("GET", "/api/v1/ci/runs/12345/jobs", None),
         ("POST", "/api/v1/ci/reports/comprehensive/collect-raw-logs", None),
         ("POST", "/api/v1/ci/reports/comprehensive/auto-analyze", None),
         ("PUT", "/api/v1/contributor-board/settings/quadrant", {"y_axis_mode": "weighted"}),

@@ -48,7 +48,6 @@ from api.v1 import (
     image_build_monitor,
     issue_board,
     issue_diagnosis,
-    job_owners,
     logs,
     main2main_bugfix,
     model_sync_configs,
@@ -69,7 +68,6 @@ from api.v1 import (
     upstream_test,
     users,
     workflow_actions,
-    workflows,
 )
 from daily_pipeline.logging import setup_daily_file_logging
 from daily_pipeline.recommendation_events import watch_daily_recommendations
@@ -569,10 +567,8 @@ def create_app() -> FastAPI:
     app.include_router(model_sync_configs.router, prefix="/api/v1/model-sync-configs", tags=["模型同步配置"])
     app.include_router(performance.router, prefix="/api/v1/performance", tags=["性能数据"])
     app.include_router(users.router, prefix="/api/v1/users", tags=["用户管理"])
-    app.include_router(workflows.router, prefix="/api/v1/workflows", tags=["Workflow 配置"])
     app.include_router(action_functions.router, prefix="/api/v1/action-functions", tags=["Actions 函数"])
     app.include_router(workflow_actions.router, prefix="/api/v1/workflow-actions", tags=["Actions 操作"])
-    app.include_router(job_owners.router, prefix="/api/v1/job-owners", tags=["Job 责任人"])
     app.include_router(system_config.router, prefix="/api/v1/system/config", tags=["系统配置"])
     app.include_router(project_dashboard.router, prefix="/api/v1/project-dashboard", tags=["项目看板"])
     app.include_router(

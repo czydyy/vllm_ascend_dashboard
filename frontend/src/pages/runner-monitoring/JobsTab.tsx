@@ -11,7 +11,7 @@ import {
   type RunnerJob,
   type RunnerJobFilters,
 } from '../../services/runnerMonitoring'
-import { formatDuration, formatTime, JobDetailLink, JobStatusTag, RunnerLink, TimeText } from './shared'
+import { formatDuration, formatTime, JobStatusTag, RunnerLink, TimeText } from './shared'
 
 const { Text } = Typography
 
@@ -302,14 +302,11 @@ export default function JobsTab({
     },
     {
       title: '操作',
-      width: 140,
+      width: 90,
       fixed: 'right',
-      render: (_, record) => (
-        <Space size={8}>
-          {record.detail_url && <JobDetailLink to={record.detail_url}>看板详情</JobDetailLink>}
-          {record.job_url && <a href={record.job_url} target="_blank" rel="noreferrer">GitHub</a>}
-        </Space>
-      ),
+      render: (_, record) => record.job_url
+        ? <a href={record.job_url} target="_blank" rel="noreferrer">GitHub</a>
+        : '—',
     },
   ]
 

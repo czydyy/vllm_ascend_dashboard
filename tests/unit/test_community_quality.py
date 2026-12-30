@@ -15,6 +15,7 @@ from api.v1.community_quality import (
     list_model_results,
     list_suite_snapshots,
     list_upstream_summaries,
+    model_list,
 )
 from infrastructure.persistence.models import (
     CodeMetricsSnapshot,
@@ -100,6 +101,13 @@ async def test_models_only_expose_latest_active_metrics(quality_db):
     assert (second.model_name, second.status, second.accuracy) == ("B", "failure", 0.9)
     assert (second.first_token_latency, second.throughput) == (42, None)
     assert missing.model_name == "C" and missing.created_at is None and missing.status is None
+
+    rows = await model_list(db, None)
+    assert [row["model_name"] for row in rows] == ["A", "B", "C", "D"]
+    assert rows[0]["result"] == first
+    assert await model_list(db, None, status="inactive") == [rows[3]]
+    assert all(set(row) == {"id", "model_name", "series", "status", "result", "updated_at", "has_document"} for row in rows)
+    assert "private" not in str(rows) and "internal" not in str(rows)
 
 
 async def test_upstream_scopes_only_include_counts_from_successful_official_snapshots(quality_db):

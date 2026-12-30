@@ -6,13 +6,14 @@ import { Button, ConfigProvider, Result } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 
 import { usePermissions } from './hooks/usePermissions'
-import { canVisit, communityPageFor, firstAllowedPage } from './utils/routeAccess'
+import { canVisit, firstAllowedPage } from './utils/routeAccess'
 import { useCurrentUser } from './hooks/useCurrentUser'
 import { loadingTheme } from './components/appearance'
 import { LoadingRing, LoadingState } from './components/LoadingFeedback'
 import { clearSession, credentialsRejected, serviceUnavailable } from './services/api'
 import { appBasePath } from './utils/basePath'
 import { prPipelineViews } from './utils/prPipelineViews'
+import { contributorViews } from './utils/contributorViews'
 
 // Route-level code splitting: keeps the initial JS payload lean while preserving every route.
 const Layout = lazy(() => import('./components/Layout'))
@@ -21,18 +22,14 @@ const GitHubCallback = lazy(() => import('./pages/GitHubCallback'))
 const Register = lazy(() => import('./pages/Register'))
 const AccountSettings = lazy(() => import('./pages/AccountSettings'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
-const CommunityBoard = lazy(() => import('./pages/community/CommunityBoard'))
 const CIBoard = lazy(() => import('./pages/CIBoard'))
 const CIRouteLayout = lazy(() => import('./pages/CIBoard').then((m) => ({ default: m.CIRouteLayout })))
 const WorkflowRuleEditorPage = lazy(() => import('./components/WorkflowRuleEditorPage'))
 const RunnerMonitoring = lazy(() => import('./pages/RunnerMonitoring'))
-const WorkflowDetail = lazy(() => import('./pages/WorkflowDetail'))
 const WorkflowCreatePage = lazy(() => import('./components/ActionFunctions').then((m) => ({ default: m.WorkflowCreatePage })))
 const WorkflowCommands = lazy(() => import('./pages/WorkflowActions').then((m) => ({ default: m.WorkflowCommands })))
 const WorkflowActionLogs = lazy(() => import('./pages/WorkflowActions').then((m) => ({ default: m.WorkflowActionLogs })))
 const WorkflowActionSchedules = lazy(() => import('./pages/WorkflowActionSchedules'))
-const JobDetail = lazy(() => import('./pages/JobDetail'))
-const JobRuns = lazy(() => import('./pages/JobRuns'))
 const DailyPipelineOverview = lazy(() => import('./pages/daily-pipeline/overview'))
 const DailyPipelineConfiguration = lazy(() => import('./pages/daily-pipeline/configuration'))
 const DailyPipelineCollection = lazy(() => import('./pages/daily-pipeline/collection'))
@@ -53,7 +50,6 @@ const FeedbackManagement = lazy(() => import('./pages/FeedbackManagement'))
 const Models = lazy(() => import('./pages/Models'))
 const ModelDetail = lazy(() => import('./pages/ModelDetail'))
 const ModelBoardConfig = lazy(() => import('./pages/ModelBoardConfig'))
-const CIBoardConfig = lazy(() => import('./pages/CIBoardConfig'))
 const GitHubActivityDetail = lazy(() => import('./pages/GitHubActivityDetail'))
 const CommitAnalysisDetail = lazy(() => import('./pages/CommitAnalysisDetail'))
 const Main2MainUpgrades = lazy(() => import('./pages/Main2MainUpgrades'))
@@ -153,8 +149,6 @@ function PermissionBoundary() {
   }
 
   if (path === '/' && !can('home.read')) return <Navigate to={landing} replace />
-  const summary = communityPageFor(path, can)
-  if (summary) return <CommunityBoard key={summary.source} page={summary} />
   if (canVisit(path, can)) return <Outlet />
 
   if (['/main2main', '/ci', '/workflow-actions', '/daily-pipeline', '/admin'].includes(path)) {
@@ -399,9 +393,6 @@ function App() {
                     <Route path="config" element={<CIBoard section="config" />} />
                     <Route path="config/rules/new" element={<WorkflowRuleEditorPage />} />
                     <Route path="config/rules/:ruleId/edit" element={<WorkflowRuleEditorPage />} />
-                    <Route path="runs/:runId" element={<WorkflowDetail />} />
-                    <Route path="jobs/:jobId" element={<JobDetail />} />
-                    <Route path="jobs/:workflowName/:jobName" element={<JobRuns />} />
                   </Route>
                   <Route path="runners" element={<RunnerMonitoring />} />
                   <Route path="workflow-actions">
@@ -438,7 +429,9 @@ function App() {
                     <Route path="bugfix" element={<Main2MainBugfix />} />
                   </Route>
                   {/* Contributor Board */}
-                  <Route path="contributor-board" element={<ContributorBoard />} />
+                  {contributorViews.map(view => (
+                    <Route key={view.id} path={view.path} element={<ContributorBoard view={view} />} />
+                  ))}
                   <Route path="contributor-board/detail/:login" element={<ContributorDetailPage />} />
                   {/* 模型管理页面 */}
                   <Route path="models" element={<Models />} />
@@ -464,6 +457,7 @@ function App() {
                   {/* GitHub 动态详情页面 */}
                   <Route path="github-activity/:project" element={<GitHubActivityDetail />} />
                   <Route path="github-activity/:project/commits/:sha" element={<CommitAnalysisDetail />} />
+                  <Route path="pr-pipeline/contributors" element={<Navigate replace to="/pr-pipeline/metrics?tab=collaboration" />} />
                   {prPipelineViews.map(view => (
                     <Route key={view.id} path={view.path} element={<PRPipelineBoard view={view} />} />
                   ))}
@@ -483,7 +477,6 @@ function App() {
                   <Route path="admin/users/stats" element={<UserStats />} />
                   <Route path="admin/system" element={<SystemConfig />} />
                   <Route path="admin/github-operations" element={<GitHubOperations />} />
-                  <Route path="admin/ci-board-config" element={<CIBoardConfig />} />
                   <Route path="admin/model-board-config" element={<ModelBoardConfig />} />
                   <Route path="admin/project-board-config" element={<ProjectBoardConfig />} />
                   <Route path="admin/resource-dashboard-config" element={<ResourceDashboardConfig />} />

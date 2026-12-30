@@ -183,7 +183,7 @@ function renderConclusionTag(run: WorkflowStatusRun) {
         : run.status !== 'completed'
           ? 'processing'
           : 'default'
-  return <Tag color={color}>{conclusion || '--'}</Tag>
+  return <Tag color={color} title={conclusion === 'failure' ? '失败' : undefined}>{conclusion || '--'}</Tag>
 }
 
 function renderStatusTag(run: WorkflowStatusRun) {
@@ -260,9 +260,11 @@ export default function WorkflowStatusPanel() {
   const syncStartedAtRef = useRef<number>(0)
   const [modal, modalHolder] = Modal.useModal()
   const can = usePermissions()
+  const full = can('ci.workflow.read')
   const canSync = can('ci.workflow.refresh')
   const canRerunFailed = can('ci.workflow.rerun_failed')
   const canDelete = can('ci.workflow.delete')
+  const showActions = canSync || canRerunFailed || canDelete
   const actionsPermissionQuery = useQuery({
     queryKey: ['workflow-actions-permission'],
     queryFn: getMyActionsPermission,
@@ -597,7 +599,6 @@ export default function WorkflowStatusPanel() {
       title: 'Workflow',
       dataIndex: 'display_name',
       key: 'display_name',
-      width: 250,
       ellipsis: true,
       render: (name: string, run: WorkflowStatusRun) => (
         <Tooltip title={name}>
@@ -609,7 +610,7 @@ export default function WorkflowStatusPanel() {
       title: '分支',
       dataIndex: 'branch',
       key: 'branch',
-      width: 170,
+      width: 140,
       ellipsis: { showTitle: false },
       render: (branch: string | null | undefined) => (
         branch ? (
@@ -660,7 +661,7 @@ export default function WorkflowStatusPanel() {
       title: 'Cases (T/S/F/R)',
       dataIndex: 'cases',
       key: 'cases',
-      width: 190,
+      width: 155,
       render: (_: unknown, run: WorkflowStatusRun) => renderCases(run),
     },
     {
@@ -683,7 +684,11 @@ export default function WorkflowStatusPanel() {
       key: 'created_at',
       width: 180,
       className: 'ci-num',
-      render: (createdAt: string | null) => createdAt ? formatTimezone(createdAt, 'YYYY-MM-DD HH:mm:ss') : '--',
+      render: (createdAt: string | null, run: WorkflowStatusRun) => (
+        <span title={run.duration_seconds != null ? `耗时 ${run.duration_seconds} 秒` : undefined}>
+          {createdAt ? formatTimezone(createdAt, 'YYYY-MM-DD HH:mm:ss') : '--'}
+        </span>
+      ),
     },
     {
       title: '操作',
@@ -708,15 +713,15 @@ export default function WorkflowStatusPanel() {
                 : ''
         return (
           <Space size={4}>
-            <Button
+            {canSync && <Button
               size="small"
-              disabled={!canSync || isSucceeded}
+              disabled={isSucceeded}
               loading={refreshingRunId === run.run_id}
               onClick={() => void handleRefreshRun(run)}
             >
               Update
-            </Button>
-            {canRerun ? (
+            </Button>}
+            {canRerunFailed && (canRerun ? (
               <Popconfirm
                 title={`确认重跑 Run #${run.run_id} 的失败用例？`}
                 description="将联动 Actions 提交重跑，并在操作日志留痕。"
@@ -744,8 +749,8 @@ export default function WorkflowStatusPanel() {
                   </Button>
                 </span>
               </Tooltip>
-            )}
-            {canDelete ? (
+            ))}
+            {canDelete && (
               <Popconfirm
                 title={`确定标记删除 Run #${run.run_id}？`}
                 description="将从列表、失败追踪及综合报告统计中排除，可在「已删除」中恢复。"
@@ -762,19 +767,6 @@ export default function WorkflowStatusPanel() {
                   aria-label={`删除 Run #${run.run_id}`}
                 />
               </Popconfirm>
-            ) : (
-              <Tooltip title="仅管理员可删除">
-                <span>
-                  <Button
-                    size="small"
-                    danger
-                    type="text"
-                    icon={<DeleteOutlined />}
-                    disabled
-                    aria-label={`删除 Run #${run.run_id}`}
-                  />
-                </span>
-              </Tooltip>
             )}
           </Space>
         )
@@ -877,7 +869,8 @@ export default function WorkflowStatusPanel() {
               />
               <span className="ci-filter-label">秒</span>
             </div>
-            <span className="ws-command-bar__divider" aria-hidden="true" />
+            {(can('ci.config.read') || canDelete || viewMode === 'branch' || canSync) &&
+              <span className="ws-command-bar__divider" aria-hidden="true" />}
             {can('ci.config.read') && <Button size="small" icon={<SettingOutlined />} onClick={() => navigate('/ci/config?tab=rules')}>
               关注配置
             </Button>}
@@ -892,13 +885,13 @@ export default function WorkflowStatusPanel() {
             )}
             {viewMode === 'branch' && (
               <>
-                <Button
+                {full && <Button
                   size="small"
                   icon={<HistoryOutlined />}
                   onClick={() => setArchivesOpen(true)}
                 >
                   历史归档
-                </Button>
+                </Button>}
                 <Tooltip title="仅从数据库重新读取当前内容">
                   <Button
                     size="small"
@@ -1013,6 +1006,7 @@ export default function WorkflowStatusPanel() {
           </div>
 
           <div className="ci-wf-filter-strip__end">
+            {!full && <Text type="secondary">仅公开运行</Text>}
             {viewMode === 'list' && runsQuery.data?.filter_enabled && (runsQuery.data?.enabled_rule_count ?? 0) > 0 && (
               <Tag color="blue" style={{ marginInlineEnd: 0 }}>
                 已启用规则过滤（{runsQuery.data.enabled_rule_count} 条）
@@ -1068,7 +1062,7 @@ export default function WorkflowStatusPanel() {
                   table={(
                     <Table
                       size="middle"
-                      columns={columns}
+                      columns={showActions ? columns : columns.filter(column => column.key !== 'action')}
                       dataSource={visibleRuns}
                       rowKey="run_id"
                       rowSelection={canDelete ? {
@@ -1094,7 +1088,7 @@ export default function WorkflowStatusPanel() {
                           setPageSize(nextPageSize)
                         },
                       }}
-                      scroll={visibleRuns.length > 0 ? { x: 1320 } : undefined}
+                      scroll={visibleRuns.length > 0 ? { x: showActions ? 1400 : 1130 } : undefined}
                     />
                   )}
                 />
@@ -1136,10 +1130,10 @@ export default function WorkflowStatusPanel() {
         </>
       )}
 
-      <WorkflowBranchArchivesDrawer
+      {full && <WorkflowBranchArchivesDrawer
         open={archivesOpen}
         onClose={() => setArchivesOpen(false)}
-      />
+      />}
 
       {canDelete && (
         <WorkflowDeletedDrawer

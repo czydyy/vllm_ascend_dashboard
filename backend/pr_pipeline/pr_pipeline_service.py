@@ -1,12 +1,12 @@
 import json
 import logging
 import re
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from math import ceil
-from statistics import median
 from typing import Any
 
 from sqlalchemy import and_, case, desc, extract, func, literal_column, select
@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import Unicode
 
 from contracts.schemas.pr_pipeline import (
+    PRActivity,
+    PRDateBasis,
     PRPipelineContributor,
     PRPipelineContributorsResponse,
     PRPipelineKanban,
@@ -27,12 +29,13 @@ from contracts.schemas.pr_pipeline import (
     PullRequestResponse,
 )
 from infrastructure.persistence.models import CIJob, CIResult, PullRequest, ResourceNpuMetrics
+from pr_pipeline.rules import CI_RUNNING_STATUSES, reviewer_login
 from tooling.company_detector import detect_company
 
 logger = logging.getLogger(__name__)
 BEIJING = timezone(timedelta(hours=8))
 
-ACTIVE_CI_JOB_STATUSES = {"queued", "in_progress", "pending", "waiting", "requested"}
+ACTIVE_CI_JOB_STATUSES = set(CI_RUNNING_STATUSES)
 PR_CI_EVENTS = {"pull_request", "pull_request_target", "push"}
 NPU_CARD_PATTERNS = (
     re.compile(r"\b(\d+)\s*cards?\b", re.IGNORECASE),
@@ -87,19 +90,47 @@ class PRPipelineService:
         self.end_date = end_date
         self.by_creation = all_time or start_date is not None
 
-    def _scope(self, owner: str, repo: str, days: int | None = None) -> list[Any]:
+    def _repository(self, owner: str, repo: str) -> list[Any]:
         filters = [PullRequest.owner == owner, PullRequest.repo == repo]
         if self.base_branches:
             filters.append(PullRequest.base_branch.in_(self.base_branches))
+        return filters
+
+    def _event_filters(self, basis: PRDateBasis, days: int | None = None) -> list[Any]:
+        column = {"created": PullRequest.created_at, "merged": PullRequest.merged_at, "closed": PullRequest.closed_at}[basis]
+        filters: list[Any] = []
+        if basis != "created":
+            # GitHub sets closed_at on a merge too. Keep the two outcomes disjoint.
+            filters.extend([PullRequest.state == basis, column.is_not(None)])
+            if basis == "closed":
+                filters.append(PullRequest.merged_at.is_(None))
         if self.start_date and self.end_date:
             # The picker includes the whole last Beijing day. DB timestamps are UTC.
             start = datetime.combine(self.start_date, time.min, BEIJING)
             end = datetime.combine(self.end_date + timedelta(days=1), time.min, BEIJING)
-            filters.extend([PullRequest.created_at >= start.astimezone(UTC), PullRequest.created_at < end.astimezone(UTC)])
+            filters.extend([column >= start.astimezone(UTC), column < end.astimezone(UTC)])
         elif not self.by_creation and days is not None:
             # Scheduled reports and older API clients still use a rolling window.
-            filters.append(PullRequest.created_at >= datetime.now(UTC) - timedelta(days=days))
+            filters.append(column >= datetime.now(UTC) - timedelta(days=days))
         return filters
+
+    def _scope(
+        self, owner: str, repo: str, days: int | None = None, *, basis: PRDateBasis = "created",
+    ) -> list[Any]:
+        return self._repository(owner, repo) + self._event_filters(basis, days)
+
+    async def get_activity(self, db: AsyncSession, owner: str, repo: str) -> PRActivity:
+        """Each event has its own clock. Use the same predicates for the drill-down."""
+        def count_events(basis: PRDateBasis):
+            conditions = self._event_filters(basis)
+            return func.count(case((and_(*conditions), 1))) if conditions else func.count()
+
+        statement = select(
+            count_events("created").label("created"),
+            count_events("merged").label("merged"),
+            count_events("closed").label("closed"),
+        ).where(*self._repository(owner, repo))
+        return PRActivity.model_validate((await db.execute(statement)).mappings().one())
 
     async def get_branches(self, db: AsyncSession, owner: str, repo: str) -> list[str]:
         """All target branches present in this repository's PR records."""
@@ -223,8 +254,9 @@ class PRPipelineService:
         sort_order: str = "desc",
         page: int = 1,
         page_size: int = 20,
+        date_basis: PRDateBasis = "created",
     ) -> PRPipelineListResponse:
-        conditions = self._scope(owner, repo)
+        conditions = self._scope(owner, repo, basis=date_basis)
         if state and state != "all":
             conditions.append(PullRequest.state == state)
         if author:
@@ -242,7 +274,11 @@ class PRPipelineService:
         if label:
             conditions.append(PullRequest.labels.cast(Unicode).like(f"%{label}%"))
         if search:
-            conditions.append(PullRequest.title.ilike(f"%{search}%"))
+            term = search.strip()
+            if re.fullmatch(r"#?[0-9]{1,18}", term):
+                conditions.append(PullRequest.pr_number == int(term.removeprefix("#")))
+            else:
+                conditions.append(PullRequest.title.icontains(term, autoescape=True))
         if date_from:
             try:
                 df = datetime.fromisoformat(date_from).replace(tzinfo=UTC)
@@ -260,19 +296,30 @@ class PRPipelineService:
         total_result = await db.execute(count_stmt)
         total = total_result.scalar() or 0
 
-        sort_col = getattr(PullRequest, sort_by, PullRequest.updated_at)
+        list_columns = [
+            PullRequest.id, PullRequest.owner, PullRequest.repo, PullRequest.pr_number,
+            PullRequest.title, PullRequest.author, PullRequest.author_avatar_url, PullRequest.html_url,
+            PullRequest.state, PullRequest.is_draft, PullRequest.labels, PullRequest.head_sha,
+            PullRequest.head_branch, PullRequest.base_branch, PullRequest.pipeline_stage,
+            PullRequest.additions, PullRequest.deletions, PullRequest.changed_files,
+            PullRequest.review_status, PullRequest.ci_status, PullRequest.ci_workflow_run_id,
+            PullRequest.created_at, PullRequest.updated_at, PullRequest.first_review_at,
+            PullRequest.first_approved_at, PullRequest.ci_started_at, PullRequest.ci_completed_at,
+            PullRequest.closed_at, PullRequest.merged_at,
+        ]
+        sort_col = {col.key: col for col in list_columns}.get(sort_by, PullRequest.updated_at)
         if sort_order == "desc":
             sort_col = desc(sort_col)
 
         stmt = (
-            select(PullRequest).where(*conditions)
+            select(*list_columns).where(*conditions)
             .order_by(sort_col, PullRequest.id.desc()).offset((page - 1) * page_size).limit(page_size)
         )
         result = await db.execute(stmt)
-        prs = result.scalars().all()
-
+        # Detail payloads, raw commits, reviewer identities and avatar blobs stay out of list queries.
+        prs = [PullRequestResponse.model_validate(row) for row in result.mappings()]
         npu_stats = await self._get_npu_stats(db, prs)
-        items = [self._pr_response_with_npu(pr, npu_stats) for pr in prs]
+        items = [pr.model_copy(update=npu_stats.get(pr.pr_number, {})) for pr in prs]
 
         return PRPipelineListResponse(
             total=total,
@@ -289,25 +336,49 @@ class PRPipelineService:
         days: int = 30,
     ) -> PRPipelineMetrics:
         conditions = self._scope(owner, repo, days)
+        # Use one set of timestamps for the four metrics, the distribution and
+        # the slowest PRs. Fetch display fields only for the ten selected IDs.
+        stmt = select(
+            PullRequest.id,
+            PullRequest.created_at,
+            PullRequest.first_review_at,
+            PullRequest.first_approved_at,
+            PullRequest.ci_started_at,
+            PullRequest.ci_completed_at,
+            case((PullRequest.state == "merged", PullRequest.merged_at)).label("merged_at"),
+        ).where(*conditions)
+        responses: list[float] = []
+        approvals: list[float] = []
+        ci_durations: list[float] = []
+        merged: list[tuple[float, int]] = []
+        for row in await db.execute(stmt):
+            if row.first_review_at is not None and row.first_review_at >= row.created_at:
+                responses.append((row.first_review_at - row.created_at).total_seconds() / 3600)
+                if row.first_approved_at is not None and row.first_approved_at >= row.first_review_at:
+                    approvals.append((row.first_approved_at - row.first_review_at).total_seconds() / 3600)
+            if (
+                row.ci_started_at is not None and row.ci_completed_at is not None
+                and row.ci_completed_at >= row.ci_started_at
+            ):
+                ci_durations.append((row.ci_completed_at - row.ci_started_at).total_seconds() / 3600)
+            if row.merged_at is not None and row.merged_at >= row.created_at:
+                merged.append(((row.merged_at - row.created_at).total_seconds() / 3600, row.id))
 
-        first_response = await self._percentile(db, conditions, "first_review_at", "created_at")
-        review_to_approval = await self._percentile(db, conditions, "first_approved_at", "first_review_at")
-        ci_duration = await self._percentile(db, conditions, "ci_completed_at", "ci_started_at")
-        total_cycle = await self._percentile(db, conditions, "merged_at", "created_at", require_state="merged")
-
+        merged.sort()
+        cycle_hours = [hours for hours, _ in merged]
+        total_cycle = self._percentile(cycle_hours)
         volume = await self._volume(db, owner, repo, days)
-        survival = await self._survival_distribution(db, owner, repo, days)
-        slowest = await self._slowest_prs(db, owner, repo, days)
+        slowest = await self._slowest_prs(db, conditions, merged[-10:])
 
         return PRPipelineMetrics(
-            first_response_hours=first_response,
-            review_to_approval_hours=review_to_approval,
-            ci_duration_hours=ci_duration,
+            first_response_hours=self._percentile(sorted(responses)),
+            review_to_approval_hours=self._percentile(sorted(approvals)),
+            ci_duration_hours=self._percentile(sorted(ci_durations)),
             merge_hours=total_cycle,
             total_cycle_hours=total_cycle,
             merge_rate=volume.merge_rate,
             backlog_index=volume.backlog_index,
-            survival_distribution=survival,
+            survival_distribution=self._survival_distribution(cycle_hours),
             slowest_prs=slowest,
         )
 
@@ -322,21 +393,16 @@ class PRPipelineService:
         limit: int = 20,
         company: str | None = None,
         sort_by: str = "pr_count",
+        *,
+        include_emails: bool = True,
     ) -> PRPipelineContributorsResponse:
-        # Map sort_by to actual column
-        author_sort_map = {
-            "pr_count": desc("pr_count"),
-            "merged_count": desc("pr_count"),  # merged_count is a separate query, default to pr_count
-            "lines_added": desc("lines_added"),
-            "lines_removed": desc("lines_removed"),
-        }
-        order_clause = author_sort_map.get(sort_by, desc("pr_count"))
-
         contributors: list[PRPipelineContributor] = []
         author_total = 0
         reviewer_total = 0
 
         if type is None or type == "author":
+            sortable = {"pr_count", "merged_count", "open_count", "lines_added", "lines_removed"}
+            sort_label = sort_by if sort_by in sortable else "pr_count"
             base_stmt = select(
                 PullRequest.author,
                 func.max(PullRequest.author_avatar_url).label("author_avatar_url"),
@@ -368,7 +434,8 @@ class PRPipelineService:
                 func.sum(case((PullRequest.state == "merged", 1), else_=0)).label("merged_count"),
                 func.sum(PullRequest.additions).label("lines_added"),
                 func.sum(PullRequest.deletions).label("lines_removed"),
-            ).order_by(order_clause)
+                func.count(case((PullRequest.state == "open", 1))).label("open_count"),
+            ).order_by(desc(sort_label), PullRequest.author.asc())
 
             if type == "author":
                 data_stmt = data_stmt.offset(skip).limit(limit)
@@ -377,110 +444,90 @@ class PRPipelineService:
 
             result = await db.execute(data_stmt)
             author_rows = result.all()
-            author_names = [row[0] for row in author_rows]
-            fallback_emails = {row[0]: row[3] for row in author_rows}
-            author_emails = await self._get_authors_emails(
-                db,
-                owner,
-                repo,
-                author_names,
-                days,
-                fallback_emails,
-            )
+            # Only internal enrichment needs the full commit payloads and addresses.
+            author_emails = {}
+            if include_emails:
+                author_emails = await self._get_authors_emails(
+                    db, owner, repo, [row.author for row in author_rows], days,
+                    {row.author: row.author_email for row in author_rows},
+                )
 
             for row in author_rows:
-                emails = author_emails.get(row[0], [])
+                emails = author_emails.get(row.author, [])
                 primary_email = emails[0] if emails else None
                 contributors.append(PRPipelineContributor(
-                    username=row[0],
-                    avatar_url=row[1],
+                    username=row.author,
+                    avatar_url=row.author_avatar_url,
                     emails=emails,
                     primary_email=primary_email,
-                    avatar_base64=row[2],
+                    avatar_base64=row.author_avatar_base64,
                     type="author",
-                    company=detect_company(primary_email),
-                    pr_count=row[4],
-                    merged_count=row[5] or 0,
-                    lines_added=row[6] or 0,
-                    lines_removed=row[7] or 0,
+                    company=detect_company(primary_email or row.author_email),
+                    pr_count=row.pr_count,
+                    merged_count=row.merged_count or 0,
+                    open_count=row.open_count,
+                    lines_added=row.lines_added or 0,
+                    lines_removed=row.lines_removed or 0,
                 ))
 
         if type is None or type == "reviewer":
-            stmt = select(PullRequest.reviewers, PullRequest.first_review_at, PullRequest.created_at).where(
-                *self._scope(owner, repo, days),
-                PullRequest.first_review_at.isnot(None),
-            )
-            result = await db.execute(stmt)
-            reviewer_stats: dict[str, dict[str, Any]] = {}
-            for row in result.all():
-                reviewers_data = row[0] or []
-                for r in reviewers_data:
-                    login = r.get("login", "")
-                    if not login:
-                        continue
-                    if login not in reviewer_stats:
-                        reviewer_stats[login] = {"count": 0, "response_hours": []}
-                    reviewer_stats[login]["count"] += 1
-                    if row[1] and row[2]:
-                        hours = (row[1] - row[2]).total_seconds() / 3600
-                        reviewer_stats[login]["response_hours"].append(hours)
+            # Project only the reviews from the source payload. The smaller
+            # reviewers snapshot has names/states but often no individual times.
+            stmt = select(
+                PullRequest.author,
+                PullRequest.created_at,
+                PullRequest.reviewers,
+                PullRequest.data["reviews"].label("reviews"),
+            ).where(*self._scope(owner, repo, days))
+            review_counts: Counter[str] = Counter()
+            response_totals: dict[str, float] = defaultdict(float)
+            response_counts: Counter[str] = Counter()
+            for row in await db.execute(stmt):
+                reviews = row.reviews if isinstance(row.reviews, list) and row.reviews else row.reviewers
+                if not isinstance(reviews, list):
+                    continue
+                counts, first_hours = self._review_activity(row.author, row.created_at, reviews)
+                review_counts.update(counts)
+                for login, hours in first_hours.items():
+                    response_totals[login] += hours
+                    response_counts[login] += 1
 
-            sorted_reviewers = sorted(reviewer_stats.items(), key=lambda x: x[1]["count"], reverse=True)
-
-            # Batch-fetch emails for reviewer logins from PullRequest author data
-            reviewer_emails: dict[str, str | None] = {}
-            if sorted_reviewers:
-                reviewer_logins = [login for login, _ in sorted_reviewers]
+            companies: dict[str, str | None] = {}
+            if review_counts:
                 email_stmt = select(
-                    PullRequest.author,
-                    PullRequest.author_email,
+                    PullRequest.author, func.max(PullRequest.author_email),
                 ).where(
-                    *self._scope(owner, repo),
-                    PullRequest.author.in_(reviewer_logins),
+                    *self._scope(owner, repo, days),
+                    PullRequest.author.in_(list(review_counts)),
                     PullRequest.author_email.isnot(None),
-                ).distinct()
-                email_result = await db.execute(email_stmt)
-                for row in email_result.all():
-                    if row[0] and row[1]:
-                        reviewer_emails[row[0]] = row[1]
+                ).group_by(PullRequest.author)
+                companies = {login: detect_company(email) for login, email in await db.execute(email_stmt)}
 
+            reviewers = []
+            for login, count in review_counts.items():
+                affiliation = companies.get(login)
+                if company == "华为" and affiliation != company:
+                    continue
+                if company == "none" and affiliation is not None:
+                    continue
+                samples = response_counts[login]
+                average = round(response_totals[login] / samples, 1) if samples else None
+                reviewers.append((login, count, average))
 
-            # Build sorted contributor list with company info
-            sorted_contribs = []
-            for login, stats in sorted_reviewers:
-                avg_response = None
-                if stats["response_hours"]:
-                    avg_response = round(sum(stats["response_hours"]) / len(stats["response_hours"]), 1)
-                sorted_contribs.append((login, stats, avg_response, detect_company(reviewer_emails.get(login))))
-
-            # Company filter at Python level (reviewer company comes from DB/GitHub lookup)
-            if company == "华为":
-                sorted_contribs = [(username, stats, avg, company) for username, stats, avg, company in sorted_contribs if company == "华为"]
-            elif company == "none":
-                sorted_contribs = [(username, stats, avg, company) for username, stats, avg, company in sorted_contribs if company is None]
-
-            # Sort reviewers
             if sort_by == "avg_first_response_hours":
-                sorted_contribs.sort(key=lambda x: x[2] or float("inf"))
+                reviewers.sort(key=lambda r: (r[2] is None, r[2], -r[1], r[0]))
             else:
-                sorted_contribs.sort(key=lambda x: x[1]["count"], reverse=True)
-
-            for login, stats, avg_response, contrib_company in sorted_contribs:
+                reviewers.sort(key=lambda r: (-r[1], r[0]))
+            reviewer_total = len(reviewers)
+            start = skip if type == "reviewer" else 0
+            for login, count, average in reviewers[start:start + limit]:
                 contributors.append(PRPipelineContributor(
                     username=login,
                     type="reviewer",
-                    company=contrib_company,
-                    review_count=stats["count"],
-                    avg_first_response_hours=avg_response,
+                    company=companies.get(login),
+                    review_count=count,
+                    avg_first_response_hours=average,
                 ))
-
-            reviewer_total = len(sorted_contribs)  # count after company filter, before pagination
-
-            # Apply pagination for reviewer-only requests (authors already added above)
-            if type == "reviewer":
-                # Keep only reviewers, apply skip/limit
-                reviewers_only = [c for c in contributors if c.type == "reviewer"]
-                contributors = [c for c in contributors if c.type == "author"] + reviewers_only[skip:skip + limit]
 
         if type is None:
             # Both types: cap each list independently
@@ -492,6 +539,42 @@ class PRPipelineService:
             total=author_total + reviewer_total,
             items=contributors,
         )
+
+    @staticmethod
+    def _review_activity(
+        author: str, created_at: datetime, reviews: list[Any],
+    ) -> tuple[Counter[str], dict[str, float]]:
+        """Count submitted reviews, but give each reviewer only one time sample per PR."""
+        created = created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)
+        seen_ids: set[str] = set()
+        counts: Counter[str] = Counter()
+        first_hours: dict[str, float] = {}
+        for review in reviews:
+            login = reviewer_login(review, author)
+            if login is None:
+                continue
+            review_id = review.get("id")
+            if review_id is not None:
+                if str(review_id) in seen_ids:
+                    continue
+                seen_ids.add(str(review_id))
+            counts[login] += 1
+
+            # Missing timestamps stay unknown. The PR's first_review_at can
+            # belong to a completely different reviewer.
+            timestamp = review.get("submitted_at")
+            if not isinstance(timestamp, str):
+                continue
+            try:
+                submitted = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if submitted.tzinfo is None:
+                submitted = submitted.replace(tzinfo=UTC)
+            hours = (submitted - created).total_seconds() / 3600
+            if hours >= 0:
+                first_hours[login] = min(first_hours.get(login, hours), hours)
+        return counts, first_hours
 
     async def _get_authors_emails(
         self,
@@ -665,7 +748,7 @@ class PRPipelineService:
     async def _get_npu_stats(
         self,
         db: AsyncSession,
-        prs: list[PullRequest],
+        prs: Sequence[PullRequest | PullRequestResponse],
     ) -> dict[int, dict[str, float | int]]:
         """Return planned, allocated and still-needed NPU cards per PR.
 
@@ -844,134 +927,74 @@ class PRPipelineService:
         start_col: str,
         days: int,
     ) -> float | None:
-        stmt = select(
-            PullRequest.id,
-            getattr(PullRequest, end_col),
-            getattr(PullRequest, start_col),
-        ).where(
+        end = getattr(PullRequest, end_col)
+        start = getattr(PullRequest, start_col)
+        stmt = select(end, start).where(
             *self._scope(owner, repo, days),
-            getattr(PullRequest, end_col).isnot(None),
-            getattr(PullRequest, start_col).isnot(None),
+            end >= start,
         )
-        result = await db.execute(stmt)
-        rows = result.all()
-        if not rows:
-            return None
-        hours_list = [
-            (row[1] - row[2]).total_seconds() / 3600
-            for row in rows
-            if row[1] is not None and row[2] is not None
-        ]
-        if not hours_list:
-            return None
-        return round(sum(hours_list) / len(hours_list), 1)
+        if end_col == "merged_at":
+            stmt = stmt.where(PullRequest.state == "merged")
+        total_hours = 0.0
+        count = 0
+        for finished, started in await db.execute(stmt):
+            total_hours += (finished - started).total_seconds() / 3600
+            count += 1
+        return round(total_hours / count, 1) if count else None
 
-    async def _percentile(
-        self,
-        db: AsyncSession,
-        base_conditions: list,
-        end_col: str,
-        start_col: str,
-        require_state: str | None = None,
-    ) -> PRPipelinePercentileMetric:
-        conditions = list(base_conditions)
-        end_attr = getattr(PullRequest, end_col)
-        start_attr = getattr(PullRequest, start_col)
-        conditions.extend([end_attr.isnot(None), start_attr.isnot(None)])
-        if require_state:
-            conditions.append(PullRequest.state == require_state)
-
-        stmt = select(
-            PullRequest.id,
-            end_attr,
-            start_attr,
-        ).where(*conditions)
-        result = await db.execute(stmt)
-        rows = result.all()
-
-        values = [
-            (row[1] - row[2]).total_seconds() / 3600
-            for row in rows
-            if row[1] is not None and row[2] is not None
-        ]
-
+    @staticmethod
+    def _percentile(values: Sequence[float]) -> PRPipelinePercentileMetric:
+        """Summarize sorted hours without rounding individual samples."""
         if not values:
             return PRPipelinePercentileMetric(p50=None, p90=None, avg=None, count=0)
 
-        values.sort()
         n = len(values)
         avg = round(sum(values) / n, 1)
-        p50 = round(median(values), 1)
+        p50 = round((values[(n - 1) // 2] + values[n // 2]) / 2, 1)
         # Nearest-rank P90 is one-based, e.g. the ninth of ten observations.
         p90 = round(values[ceil(n * 0.9) - 1], 1)
-
         return PRPipelinePercentileMetric(p50=p50, p90=p90, avg=avg, count=n)
 
+    @staticmethod
     async def _slowest_prs(
-        self,
         db: AsyncSession,
-        owner: str,
-        repo: str,
-        days: int,
-        limit: int = 10,
+        conditions: Sequence[Any],
+        slowest: list[tuple[float, int]],
     ) -> list[dict]:
-        """最慢合并的 PR（按 created_at → merged_at 耗时倒序）Top N。"""
+        if not slowest:
+            return []
         stmt = select(
+            PullRequest.id,
             PullRequest.pr_number,
             PullRequest.title,
             PullRequest.author,
             PullRequest.author_avatar_url,
             PullRequest.html_url,
-            PullRequest.merged_at,
-            PullRequest.created_at,
-        ).where(
-            *self._scope(owner, repo, days),
-            PullRequest.state == "merged",
-            PullRequest.merged_at.isnot(None),
-        )
-        result = await db.execute(stmt)
-        rows = result.all()
-        items: list[dict] = []
-        for r in rows:
-            if r[5] is None or r[6] is None:
-                continue
-            hours = round((r[5] - r[6]).total_seconds() / 3600, 1)
-            items.append({
-                "pr_number": r[0],
-                "title": r[1],
-                "author": r[2],
-                "author_avatar_url": r[3],
-                "html_url": r[4],
-                "hours": hours,
-            })
-        items.sort(key=lambda x: x["hours"], reverse=True)
-        return items[:limit]
+        ).where(*conditions, PullRequest.id.in_([pr_id for _, pr_id in slowest]))
+        by_id = {row.id: row for row in await db.execute(stmt)}
+        return [
+            {
+                "pr_number": row.pr_number,
+                "title": row.title,
+                "author": row.author,
+                "author_avatar_url": row.author_avatar_url,
+                "html_url": row.html_url,
+                "hours": round(hours, 1),
+            }
+            for hours, pr_id in reversed(slowest)
+            if (row := by_id.get(pr_id)) is not None
+        ]
 
-    async def _survival_distribution(
-        self,
-        db: AsyncSession,
-        owner: str,
-        repo: str,
-        days: int,
-    ) -> list[dict[str, Any]]:
-        stmt = select(PullRequest.created_at, PullRequest.merged_at).where(
-            *self._scope(owner, repo, days),
-            PullRequest.state == "merged",
-            PullRequest.merged_at.isnot(None),
-        )
-        result = await db.execute(stmt)
-        hours_list = [(merged - created).total_seconds() / 3600 for created, merged in result.all()]
-
+    @staticmethod
+    def _survival_distribution(hours_list: Sequence[float]) -> list[dict[str, Any]]:
         if not hours_list:
             return []
 
-        hours_list.sort()
         n = len(hours_list)
-
         distribution = []
         for day in range(0, 31):
             threshold_hours = day * 24
-            count_merged_by_day = sum(1 for h in hours_list if h <= threshold_hours)
+            count_merged_by_day = bisect_right(hours_list, threshold_hours)
             cumulative_percent = round(count_merged_by_day / n * 100, 1)
             distribution.append({
                 "day": day,

@@ -310,7 +310,6 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
         CIJob,
         CIResult,
         DailyFailureRecord,
-        JobOwner,
         ModelFoMapping,
         NightlyTestCase,
     )
@@ -322,7 +321,6 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
         CIJob.__table__,
         DailyFailureRecord.__table__,
         NightlyTestCase.__table__,
-        JobOwner.__table__,
         ModelFoMapping.__table__,
     ):
         tbl.create(engine)

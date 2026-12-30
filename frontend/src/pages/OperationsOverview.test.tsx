@@ -62,6 +62,7 @@ it('shows the operational dashboard at /, without treating missing results as su
   expect(html).not.toContain('全部模块速览')
   expect(html).toContain('已启用 1 个 Workflow')
   expect(html).toContain('暂无运行记录')
+  expect(html).not.toContain('>Nightly-A3</a>')
   expect(html).toContain('暂无模型数据')
   expect(html).not.toContain('0%')
   expect(html).not.toContain('暂无失败或阻塞')
@@ -79,7 +80,7 @@ it('distinguishes configured models without reports from failed validations', ()
   expect(html).not.toContain('最新验证成功的模型')
 })
 
-it('restores the summary, individual runs, model reports and both community projects', () => {
+it('links workflow names to the status view and keeps individual runs on GitHub', () => {
   const html = renderOverview(['success', 'timed_out', null, 'cancelled'].map((conclusion, i) => ({
     workflow_name: 'Nightly-' + i, hardware: 'A3',
     latest_run: {
@@ -98,7 +99,12 @@ it('restores the summary, individual runs, model reports and both community proj
   expect(html).toContain('95.25%')
   expect(html).toContain('0.00 tok/s')
   expect(html).toContain('41.00 ms')
-  for (const path of ['/ci/runs/101', '/ci/daily-report', '/models/42', '/github-activity/ascend', '/github-activity/vllm']) {
+  for (const i of [0, 1, 2, 3]) {
+    expect(html).toMatch(new RegExp('<a [^>]*href="/ci/workflow-status"[^>]*>Nightly-' + i + '</a>'))
+    expect(html).toContain('href="https://github.com/example/repo/actions/runs/' + (100 + i) + '"')
+  }
+  expect(html).not.toContain('href="/ci/runs/')
+  for (const path of ['/ci/daily-report', '/models/42', '/github-activity/ascend', '/github-activity/vllm']) {
     expect(html).toContain('href="' + path + '"')
   }
   expect(html).toContain('共 4 项')
@@ -120,7 +126,7 @@ it('uses the overview projection for a summary-only destination, never its cache
     [], ['home.read', 'ci.workflow.summary'])
   expect(html).toContain('Public-CI')
   expect(html).toContain('Public-Model')
-  expect(html).toContain('href="/ci/workflow-status"')
+  expect(html).toMatch(/<a [^>]*href="\/ci\/workflow-status"[^>]*>Public-CI<\/a>/)
   expect(html).not.toMatch(/Restricted-CI|最近运行 · 共|href="\/models|\/ci\/runs\//)
 })
 

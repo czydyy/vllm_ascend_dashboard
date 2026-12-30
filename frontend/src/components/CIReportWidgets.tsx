@@ -609,6 +609,7 @@ export function CIReportTrendCard({
 }
 
 export function CIReportBreakdownRow({
+  showOwners = true,
   distTab,
   setDistTab,
   dimTab,
@@ -621,6 +622,7 @@ export function CIReportBreakdownRow({
   activeDimData,
   caseRankData,
 }: {
+  showOwners?: boolean
   distTab: DistTab
   setDistTab: (tab: DistTab) => void
   dimTab: DimTab
@@ -841,7 +843,7 @@ export function CIReportBreakdownRow({
                 options={[
                   { label: '机型', value: 'hardware' },
                   { label: '分支', value: 'branch' },
-                  { label: '模型 FO', value: 'fo' },
+                  ...(showOwners ? [{ label: '模型 FO', value: 'fo' }] : []),
                 ]}
               />
             </div>

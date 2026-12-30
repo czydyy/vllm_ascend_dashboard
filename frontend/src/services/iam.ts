@@ -6,7 +6,8 @@ export interface Permission {
   name: string
   description: string
   feature: string
-  level: 'O' | 'D' | 'M' | 'S' | 'N'
+  level: 'O' | 'D' | 'M' | 'G' | 'S' | 'N'
+  recent_login?: boolean
   requires: string[]
 }
 

@@ -18,9 +18,13 @@ BUILTIN_ROLES = {"super_admin": "超级管理员", "admin": "管理员", "user":
 EDITABLE_BUILTINS = {"admin", "user"}
 
 
-def delegable_permissions(codes: list[str], *, admin: bool = False) -> set[str]:
+def delegable_permissions(codes: list[str], *, admin: bool = False, custom: bool = False) -> set[str]:
     """Revalidate stored grants against the current catalog and all transitive dependencies."""
-    levels = {"O", "D", "M"} if admin else {"O", "D"}
+    levels = {"O", "D"}
+    if admin:
+        levels.add("M")
+    if admin or custom:
+        levels.add("G")
     selected = {key for key in codes if key in PERMISSIONS and PERMISSIONS[key]["level"] in levels}
     return {key for key in selected if selected.issuperset(REQUIRED[key])}
 
@@ -28,7 +32,12 @@ def delegable_permissions(codes: list[str], *, admin: bool = False) -> set[str]:
 def base_permissions(code: str, policy: CustomRole | None) -> set[str]:
     # An explicitly empty policy revokes the defaults; only an absent row uses them.
     if code in EDITABLE_BUILTINS and policy is not None:
-        return delegable_permissions(policy.permissions, admin=code == "admin")
+        codes = policy.permissions
+        # Only a saved admin policy could legitimately include the old
+        # combined action. Translate it on read, never accept it on new writes.
+        if code == "admin" and "feedback.manage" in codes:
+            codes = [*codes, "feedback.reply", "feedback.delete"]
+        return delegable_permissions(codes, admin=code == "admin")
     return builtin_permissions(code)
 
 
@@ -54,7 +63,7 @@ class Grants:
         if user.is_active and user.role in BUILTIN_ROLES:
             permissions.update(base_permissions(user.role, self.policy))
             for role in valid:
-                permissions.update(delegable_permissions(role.permissions))
+                permissions.update(delegable_permissions(role.permissions, custom=True))
         grants = {
             "roles": roles,
             "permissions": sorted(permissions),

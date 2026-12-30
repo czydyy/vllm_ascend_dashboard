@@ -69,7 +69,6 @@ def _job_from_fact(fact: CINpuJobFact, now: datetime) -> RunnerJob:
         started_at=_iso(fact.started_at),
         completed_at=_iso(fact.completed_at),
         job_url=fact.job_url,
-        detail_url=f"/ci/jobs/{fact.job_id}",
         target_clusters=target_clusters,
         chip_types=chip_types,
     )
@@ -99,7 +98,6 @@ def _job_from_ci_job(
         completed_at=_iso(job.completed_at),
         duration_seconds=job.duration_seconds,
         job_url=job.logs_url,
-        detail_url=f"/ci/jobs/{job.job_id}",
         target_clusters=target_clusters,
         chip_types=chip_types,
     )

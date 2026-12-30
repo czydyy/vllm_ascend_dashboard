@@ -61,7 +61,9 @@ describe('commandPalette helpers', () => {
     expect(adminEntries.some(item => item.path === '/admin/users/permissions')).toBe(true)
     expect(adminEntries.some(item => item.path === '/admin/users/stats')).toBe(true)
     expect(adminEntries.some(item => item.path === '/admin/project-board-config')).toBe(true)
-    expect(adminEntries.some(item => item.path === '/admin/ci-board-config')).toBe(true)
+    expect(adminEntries.some(item => item.path === '/admin/ci-board-config')).toBe(false)
+    expect(superEntries.some(item => item.path === '/admin/ci-board-config')).toBe(false)
+    expect(superEntries.some(item => item.path === '/ci/config')).toBe(true)
     expect(adminEntries.some(item => item.path === '/admin/model-board-config')).toBe(true)
     expect(adminEntries.some(item => item.path === '/admin/resource-dashboard-config')).toBe(true)
     expect(adminEntries.some(item => item.path === '/contributor-board')).toBe(false)
@@ -98,7 +100,7 @@ describe('commandPalette helpers', () => {
     expect(actions.map(a => a.id)).toEqual(['toggle-theme', 'open-appearance'])
     expect(parseEntityShortcut('#584', standard)).toBeNull()
     expect(parseEntityShortcut('model 42', standard)).toBeNull()
-    expect(parseEntityShortcut('job 12345', standard)?.path).toBe('/ci/jobs/12345')
+    expect(parseEntityShortcut('job 12345', standard)).toBeNull()
     expect(parseEntityShortcut('run 12345', permissionCheck([]))).toBeNull()
   })
 
@@ -135,7 +137,7 @@ describe('commandPalette helpers', () => {
     expect(filterQuickActions(lightOverviewActions, '不存在的快捷操作')).toEqual([])
   })
 
-  it('parses PR, CI run, job, and model quick-jump shortcuts', () => {
+  it('parses PR and model shortcuts and rejects retired CI shortcuts', () => {
     expect(parseEntityShortcut('#584', all)).toMatchObject({
       path: '/pr-pipeline/584',
       badge: 'PR',
@@ -148,18 +150,9 @@ describe('commandPalette helpers', () => {
       path: '/pr-pipeline/584',
       badge: 'PR',
     })
-    expect(parseEntityShortcut('run 51689768091', all)).toMatchObject({
-      path: '/ci/runs/51689768091',
-      badge: 'Run',
-    })
-    expect(parseEntityShortcut('51689768091', all)).toMatchObject({
-      path: '/ci/runs/51689768091',
-      badge: 'Run',
-    })
-    expect(parseEntityShortcut('job 98765432', all)).toMatchObject({
-      path: '/ci/jobs/98765432',
-      badge: 'Job',
-    })
+    for (const query of ['run 51689768091', '51689768091', 'job 98765432']) {
+      expect(parseEntityShortcut(query, all)).toBeNull()
+    }
     expect(parseEntityShortcut('model 42', all)).toMatchObject({
       path: '/models/42',
       badge: 'Model',

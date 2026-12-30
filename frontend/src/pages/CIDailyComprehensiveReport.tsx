@@ -121,7 +121,9 @@ function CIDailyComprehensiveReport() {
     branch: serializedBranch,
     collectRawLogs: filterParams.collectRawLogs,
   }), [filterParams.collectRawLogs, filterParams.hardware, resolvedWindow, serializedBranch])
-  const canViewWorkflows = usePermissions()('ci.workflow.read')
+  const can = usePermissions()
+  const full = can('ci.report.read')
+  const canViewWorkflows = can('ci.workflow.read') || can('ci.workflow.summary')
   const [preferredTrend, setTrendMode] = useState<TrendMode>(readStoredReportTrendMode)
   const trendMode = preferredTrend === 'duration' && !canViewWorkflows ? 'failures' : preferredTrend
   const [wfCategories, setWfCategories] = useState<WorkflowStatusCategory[]>(() => readStoredReportWfCategories())
@@ -132,7 +134,8 @@ function CIDailyComprehensiveReport() {
 
   const { data: liveReport, isLoading, isFetching, isError, error, refetch } = useComprehensiveReport(
     queryParams,
-    true,
+    full || can('ci.report.summary'),
+    !full,
   )
   const durationRunsParams = useMemo(() => ({
     start_time: queryParams.allTime || !pickerValue?.[0] ? undefined : pickerValue[0].startOf('day').toISOString(),
@@ -476,6 +479,7 @@ function CIDailyComprehensiveReport() {
       />
 
       <CIReportBreakdownRow
+        showOwners={full}
         distTab={distTab}
         setDistTab={setDistTab}
         dimTab={dimTab}

@@ -186,7 +186,8 @@ export default function PermissionList({
                                       ? checked ? '自动补选' : '连带移除'
                                       : checked ? '新增' : '移除'}</Tag>
                                   )}
-                                  {onChange && (extraRead || item.level === 'D') && code !== page.summary && <Tag color="gold">单独授权</Tag>}
+                                  {onChange && (extraRead || item.level === 'D' || item.level === 'G') && code !== page.summary && <Tag color="gold">单独授权</Tag>}
+                                  {onChange && item.recent_login && <Tag>操作需近期登录</Tag>}
                                   {onChange && item.level === 'M' && <Tag color="blue">运维</Tag>}
                                   <code>{code}</code>
                                 </Flex>

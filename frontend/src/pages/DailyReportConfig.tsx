@@ -365,7 +365,7 @@ function DailyReportConfigPage() {
               message={
                 <span>
                   通知服务配置已提取至独立页面，邮件通道供每日报告和告警规则共用。
-                  <Link to="/admin/notifications" className="report-inline-link">前往配置</Link>
+                  {can('notify.smtp_view') && <Link to="/admin/notifications" className="report-inline-link">前往配置</Link>}
                 </span>
               }
               className="report-config-callout"

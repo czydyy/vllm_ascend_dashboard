@@ -101,7 +101,7 @@ async def permission_list(current_user: CurrentSuperAdminUser):
 def _role_dict(role: CustomRole) -> dict:
     return {
         "code": role.code, "name": role.name, "description": role.description,
-        "permissions": sorted(delegable_permissions(role.permissions)), "version": role.version,
+        "permissions": sorted(delegable_permissions(role.permissions, custom=True)), "version": role.version,
     }
 
 
@@ -165,7 +165,9 @@ async def _change_role(db: DbSession, actor: User, request: RoleChange, *, apply
     elif request.code in BUILTIN_ROLES or request.name in {"普通成员", *BUILTIN_ROLES.values()}:
         raise HTTPException(403, "不能将内置角色作为自定义角色操作")
     codes = set(request.permissions)
-    if not request.remove and codes != delegable_permissions(request.permissions, admin=request.code == "admin"):
+    if not request.remove and codes != delegable_permissions(
+        request.permissions, admin=request.code == "admin", custom=not request.builtin,
+    ):
         raise HTTPException(422, "存在不可委派的权限，或尚未选择依赖权限")
 
     if apply:

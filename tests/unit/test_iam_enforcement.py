@@ -17,7 +17,7 @@ from api.deps import get_current_user, get_db
 from api.main import create_app
 from api.v1 import ci, community_overview
 from iam import guard
-from iam.catalog import PERMISSIONS, REQUIRED, ROUTE_PERMISSIONS, builtin_permissions
+from iam.catalog import MANAGEMENT, PERMISSIONS, REQUIRED, ROUTE_PERMISSIONS, builtin_permissions
 from image_build_monitor.service import ImageBuildMonitorService
 
 OVERVIEW_ROUTES = {
@@ -37,17 +37,34 @@ def test_every_registered_api_has_an_explicit_policy():
     assert menus.pop("/main2main/bugfix") == "session.authenticated"
     assert {path for path, permission in menus.items() if permission == "pr.read"} == {
         "/pr-pipeline", "/pr-pipeline/kanban", "/pr-pipeline/list",
-        "/pr-pipeline/metrics", "/pr-pipeline/contributors",
+        "/pr-pipeline/metrics",
     }
-    assert len(menus) == 48
-    assert len(set(menus.values())) == 43
+    assert {path for path, permission in menus.items() if permission == "contributor.read"} == {
+        "/contributor-board", "/contributor-board/ranking", "/contributor-board/reports",
+        "/contributor-board/sync", "/contributor-board/settings",
+    }
+    assert "/admin/ci-board-config" not in menus
+    assert not any(code.startswith("config.ci.") for code in PERMISSIONS)
+    assert len(menus) == 50
+    assert len(set(menus.values())) == 42
     assert all(code.endswith(".read") and code in builtin_permissions("super_admin") for code in menus.values())
     paths = create_app().openapi()["paths"]
     methods = {"get", "post", "patch", "put", "delete", "head", "options"}
     actual = {f"{m.upper()} {path}" for path, spec in paths.items() for m in spec if m in methods}
     assert actual == set(ROUTE_PERMISSIONS)
+    assert not any(path.startswith("/api/v1/workflows") for path in paths)
+    assert not any(" /api/v1/job-owners" in key for key in actual)
+    assert "GET /api/v1/ci/jobs/{job_id}" not in actual
+    assert "GET /api/v1/ci/runs/{run_id}" not in actual
+    assert "ci.workflow.owners" not in PERMISSIONS
+    for role in ("user", "admin", "super_admin"):
+        assert "ci.workflow.owners" not in builtin_permissions(role)
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/branches"] == "pr.read"
-    for view in ("overview", "kanban", "list", "metrics", "contributors", "trends"):
+    assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/activity"] == "pr.read"
+    assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/work-queue"] == "pr.read"
+    work_params = paths["/api/v1/pr-pipeline/work-queue"]["get"]["parameters"]
+    assert {p["name"] for p in work_params if p["in"] == "query"} == {"base_branch", "reason", "page", "page_size"}
+    for view in ("overview", "activity", "kanban", "list", "metrics", "contributors", "trends"):
         query = paths[f"/api/v1/pr-pipeline/{view}"]["get"]["parameters"]
         assert {"base_branch", "start_date", "end_date", "all_time"} <= {param["name"] for param in query}
     assert not builtin_permissions("invalid")
@@ -57,6 +74,132 @@ def test_every_registered_api_has_an_explicit_policy():
     assert "iam.role.assign" not in builtin_permissions("admin")
     assert "iam.user.reset" not in builtin_permissions("admin")
     assert "ci.failure.analyze" not in builtin_permissions("admin")
+
+
+def test_pr_activity_and_queue_require_full_pr_access(monkeypatch):
+    from api.v1 import community_project, pr_pipeline
+
+    app = create_app()
+    actor = SimpleNamespace(id=7, role="user", username="viewer", is_active=True)
+    access = {"permissions": ["pr.summary", "contributor.read"], "authorization_version": "v1"}
+    app.dependency_overrides[get_db] = lambda: SimpleNamespace()
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    activity = AsyncMock(return_value={"created": 1, "merged": 0, "closed": 0})
+    queue = AsyncMock(return_value={"open_count": 0, "draft_count": 0, "total": 0, "matched": 0, "counts": {}, "items": []})
+    monkeypatch.setattr(pr_pipeline.PRPipelineService, "get_activity", activity)
+    monkeypatch.setattr(pr_pipeline, "get_work_queue", queue)
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    for path in ("activity", "work-queue"):
+        assert client.get(f"/api/v1/pr-pipeline/{path}").status_code == 403
+    activity.assert_not_awaited()
+    queue.assert_not_awaited()
+    monkeypatch.setattr(community_project, "get_work_queue", queue)
+    public = "/api/v1/community/pull-requests"
+    assert client.get(f"{public}/activity?all_time=true").json()["created"] == 1
+    assert client.get(f"{public}/work-queue?reason=ci_failed&base_branch=main").json()["total"] == 0
+    assert queue.await_args.args[3:5] == (["main"], "ci_failed")
+    access["permissions"] = []
+    assert client.get(f"{public}/activity").status_code == 403
+    assert client.get(f"{public}/work-queue").status_code == 403
+    access["permissions"] = ["pr.read"]
+    assert client.get("/api/v1/pr-pipeline/activity?all_time=true").json()["created"] == 1
+    assert client.get("/api/v1/pr-pipeline/work-queue?reason=ci_failed&base_branch=main").json()["total"] == 0
+    assert queue.await_args.args[3:5] == (["main"], "ci_failed")
+    assert client.get("/api/v1/pr-pipeline/work-queue?reason=unsupported").status_code == 422
+    assert client.get("/api/v1/pr-pipeline/list?date_basis=unsupported").status_code == 422
+    assert client.get("/api/v1/pr-pipeline/activity?start_date=2026-01-01").status_code == 422
+    contributors = AsyncMock(return_value={"total": 1, "items": [{
+        "username": "example", "type": "author", "open_count": 1,
+        "emails": ["example@example.invalid"], "primary_email": "example@example.invalid",
+    }]})
+    monkeypatch.setattr(pr_pipeline.PRPipelineService, "get_contributors", contributors)
+    item = client.get("/api/v1/pr-pipeline/contributors?type=author").json()["items"][0]
+    assert item["open_count"] == 1 and "emails" not in item and "primary_email" not in item
+    assert contributors.await_args.kwargs["include_emails"] is False
+
+
+def test_management_is_opt_in_and_user_administration_stays_reserved():
+    menus = json.loads((Path(__file__).resolve().parents[2] / "frontend/src/permissions.json").read_text("utf-8"))
+    pages = {code for path, code in menus.items() if path.startswith("/admin/")}
+    reserved = {"iam.user.read", "iam.role.read", "usage.read"}
+    assert pages - reserved == {code for code in MANAGEMENT if code.endswith(".read")}
+    assert MANAGEMENT <= builtin_permissions("super_admin")
+    for base in ("admin", "user"):
+        assert not (pages | MANAGEMENT) & builtin_permissions(base)
+    for code, rule in PERMISSIONS.items():
+        if code.startswith("iam.") or code == "usage.read":
+            assert rule["level"] == "S"
+        if code in MANAGEMENT:
+            assert REQUIRED[code] <= MANAGEMENT
+            assert REQUIRED[code] & pages
+
+
+def test_management_api_checks_delegated_actions_and_recent_login(monkeypatch):
+    from agent import skill_registry
+    from infrastructure.core import email
+
+    app = create_app()
+    actor = SimpleNamespace(id=2, role="user", username="reader", is_active=True)
+    access = {"permissions": [], "authorization_version": "test"}
+    auth_time = 0
+
+    async def authenticate(credentials, session, *, request):
+        request.state.auth_time = auth_time
+        return actor
+
+    app.dependency_overrides[get_db] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: actor
+    monkeypatch.setattr(guard, "get_current_user", authenticate)
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    refresh = MagicMock(return_value=1)
+    monkeypatch.setattr(skill_registry, "refresh_skill_registry", refresh)
+    monkeypatch.setattr(email, "get_smtp_config", AsyncMock(return_value={"smtp_password": "placeholder"}))
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    base = "/api/v1/system/config"
+    action = f"{base}/skills/refresh"
+    assert client.get(f"{base}/smtp").status_code == 403
+    access["permissions"] = ["notify.read", "notify.smtp_view"]
+    result = client.get(f"{base}/smtp")
+    assert result.status_code == 200
+    assert result.json()["smtp_password_set"] is True and "smtp_password" not in result.json()
+    assert client.put(f"{base}/smtp", json={}).status_code == 403
+    assert client.post(f"{base}/smtp/test").status_code == 403
+    access["permissions"].append("notify.smtp_test")
+    assert client.post(f"{base}/smtp/test").status_code == 428
+    assert client.put(f"{base}/smtp", json={}).status_code == 403
+    access["permissions"] = ["system.read"]
+    assert client.get(f"{base}/smtp").status_code == 403
+    assert client.post(action).status_code == 403
+    access["permissions"] = ["system.agent"]
+    assert client.post(action).status_code == 403
+    access["permissions"].append("system.read")
+    assert client.post(action).status_code == 428
+    refresh.assert_not_called()
+    auth_time = int(time.time())
+    assert client.post(action).status_code == 200
+    refresh.assert_called_once_with()
+    assert client.get("/api/v1/iam/roles").status_code == 403
+    access["permissions"] = []
+    assert client.post(action).status_code == 403
+
+
+@pytest.mark.parametrize(("operation", "required"), [
+    ("PUT /api/v1/resource-dashboard/clusters/{cluster_id}", "config.resource.edit"),
+    ("DELETE /api/v1/resource-dashboard/clusters/{cluster_id}", "config.resource.delete"),
+    ("POST /api/v1/resource-dashboard/clusters/{cluster_id}/test", "config.resource.test"),
+    ("PUT /api/v1/system/config/smtp", "system.smtp"),
+    ("POST /api/v1/system/config/smtp/test", "notify.smtp_test"),
+    ("POST /api/v1/notifications/channels/sms/test", "notify.test"),
+    ("POST /api/v1/notifications/channels/voice/test", "notify.test"),
+])
+def test_management_operations_are_independent_and_require_recent_login(operation, required):
+    assert ROUTE_PERMISSIONS[operation] == required
+    assert PERMISSIONS[required]["recent_login"] is True
+    assert not guard.allows(MANAGEMENT - {required}, required)
+    assert not guard.allows({required}, required)
+    assert guard.allows(REQUIRED[required], required)
 
 
 def test_page_grants_are_self_contained_and_only_include_reads():
@@ -77,8 +220,8 @@ def test_page_grants_are_self_contained_and_only_include_reads():
     }
     for path, grant in {
         "GET /api/v1/ci/workflow-watch-config": "ci.config.read",
-        "GET /api/v1/workflows": "config.ci.read",
-        "GET /api/v1/workflows/{workflow_id}": "config.ci.read",
+        "GET /api/v1/ci/workflow-status": "ci.workflow.read",
+        "GET /api/v1/ci/runs/{run_id}/jobs": "ci.workflow.read",
         "GET /api/v1/models/board/configs": "config.model.read",
         "GET /api/v1/models/{model_id}/reports": "model.read",
         "GET /api/v1/performance": "model.read",
@@ -172,6 +315,23 @@ def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_fa
     assert {route for route, code in ROUTE_PERMISSIONS.items() if code in member} == {
         *OVERVIEW_ROUTES,
         *default_summaries,
+        "GET /api/v1/community/ci-workflows/list",
+        "GET /api/v1/community/ci-workflows/branch-cards",
+        "GET /api/v1/community/ci-nightly/list",
+        "GET /api/v1/community/daily-cases/list",
+        "GET /api/v1/community/pull-requests/branches",
+        "GET /api/v1/community/pull-requests/activity",
+        "GET /api/v1/community/pull-requests/work-queue",
+        "GET /api/v1/community/tests/overview",
+        "GET /api/v1/community/tests/suites",
+        "GET /api/v1/community/models/list",
+        "GET /api/v1/community/upstream-tests/overview",
+        "GET /api/v1/community/code-health/overview",
+        "GET /api/v1/community/code-health/trends",
+        "GET /api/v1/community/code-health/derived-metrics",
+        "GET /api/v1/community/issues/overview",
+        "GET /api/v1/community/issues/list",
+        "GET /api/v1/community/contributors/distribution",
         "GET /api/v1/project-dashboard/main2main/upgrades",
         "GET /api/v1/daily-pipeline/overview",
         "GET /api/v1/ci/daily-failures",
@@ -184,6 +344,33 @@ def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_fa
     assert "ci.failure.manage_categories" in builtin_permissions("super_admin")
     assert not guard.allows(member - {"ci.failure.read"}, "ci.failure.update_all")
     assert not guard.allows(member - {"ci.failure.update"}, "ci.failure.update_all")
+
+
+def test_report_and_export_require_separate_raw_log_grant(monkeypatch):
+    from reporting.ci_daily_report_builder import CIDailyReportBuilder
+
+    app = create_app()
+    actor = SimpleNamespace(id=12, role="user", username="viewer", is_active=True)
+    access = {"permissions": ["ci.report.read", "ci.report.export"], "authorization_version": "v1"}
+    app.dependency_overrides[get_db] = lambda: SimpleNamespace()
+    monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
+    monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
+    build = AsyncMock(return_value={"summary": {}})
+    collect = AsyncMock(return_value={"summary": {"total_runs": 1}})
+    monkeypatch.setattr(CIDailyReportBuilder, "build_report", build)
+    monkeypatch.setattr(CIDailyReportBuilder, "collect_raw_logs", collect)
+    client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
+    path = "/api/v1/ci/reports/comprehensive"
+    for suffix in ("", "/export.pdf", "/export.xlsx"):
+        assert client.get(f"{path}{suffix}?collect_raw_logs=true").status_code == 403
+    build.assert_not_awaited()
+    assert client.get(path).status_code == 200
+    collect.assert_not_awaited()
+    access["permissions"].append("ci.report.collect")
+    assert client.get(f"{path}?collect_raw_logs=true").status_code == 200
+    collect.assert_awaited_once()
+    access["permissions"] = ["ci.report.collect"]
+    assert client.get(f"{path}?collect_raw_logs=true").status_code == 403
 
 
 def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
