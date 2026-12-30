@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from api.deps import CurrentAdminUser, CurrentUser, DbSession
 from contracts.schemas.pr_pipeline import (
+    PRActivity,
+    PRDateBasis,
     PRPipelineContributorsResponse,
     PRPipelineHistoricalSyncRequest,
     PRPipelineKanban,
@@ -14,10 +16,13 @@ from contracts.schemas.pr_pipeline import (
     PRPipelineOverview,
     PRPipelineSyncRequest,
     PRPipelineTrendsResponse,
+    PRWorkQueue,
+    PRWorkReason,
     PullRequestResponse,
 )
 from infrastructure.core.config import settings
 from pr_pipeline.pr_pipeline_service import PRPipelineService
+from pr_pipeline.work_queue import get_work_queue
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +41,10 @@ def _pipeline(
     all_time: bool = False,
 ) -> PRPipelineService:
     if (start_date is None) != (end_date is None):
-        raise HTTPException(422, "请同时提供创建日期的起止日期")
+        raise HTTPException(422, "请同时提供起止日期")
     if start_date and end_date:
         if all_time or not date(1970, 1, 1) <= start_date <= end_date <= date(2100, 12, 31):
-            raise HTTPException(422, "创建日期范围无效")
+            raise HTTPException(422, "日期范围无效")
     return PRPipelineService(base_branch, start_date=start_date, end_date=end_date, all_time=all_time)
 
 
@@ -59,6 +64,23 @@ async def get_overview(
     days: int = Query(default=30, ge=1, le=365),
 ):
     return await pipeline.get_overview(db, OWNER, REPO, days)
+
+
+@router.get("/activity", response_model=PRActivity)
+async def activity(db: DbSession, current_user: CurrentUser, pipeline: ScopedPipeline):
+    return await pipeline.get_activity(db, OWNER, REPO)
+
+
+@router.get("/work-queue", response_model=PRWorkQueue)
+async def work_queue(
+    db: DbSession,
+    current_user: CurrentUser,
+    base_branch: Annotated[list[str] | None, Query(description="PR 目标分支，可重复传入")] = None,
+    reason: PRWorkReason | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+):
+    return await get_work_queue(db, OWNER, REPO, base_branch, reason, page, page_size)
 
 
 @router.get("/kanban", response_model=PRPipelineKanban)
@@ -86,6 +108,7 @@ async def get_list(
     is_draft: bool | None = Query(default=None),
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
+    date_basis: PRDateBasis = Query(default="created"),
     label: str | None = Query(default=None),
     search: str | None = Query(default=None),
     sort_by: str = Query(default="updated_at"),
@@ -98,7 +121,7 @@ async def get_list(
         state=state, author=author, pipeline_stage=pipeline_stage,
         review_status=review_status, ci_status=ci_status,
         is_draft=is_draft,
-        date_from=date_from, date_to=date_to,
+        date_from=date_from, date_to=date_to, date_basis=date_basis,
         label=label, search=search,
         sort_by=sort_by, sort_order=sort_order,
         page=page, page_size=page_size,
@@ -115,7 +138,10 @@ async def get_metrics(
     return await pipeline.get_metrics(db, OWNER, REPO, days)
 
 
-@router.get("/contributors", response_model=PRPipelineContributorsResponse)
+@router.get(
+    "/contributors", response_model=PRPipelineContributorsResponse,
+    response_model_exclude={"items": {"__all__": {"emails", "primary_email"}}},
+)
 async def get_contributors(
     db: DbSession,
     current_user: CurrentUser,
@@ -127,7 +153,9 @@ async def get_contributors(
     company: str | None = Query(default=None),
     sort_by: str = Query(default="pr_count"),
 ):
-    return await pipeline.get_contributors(db, OWNER, REPO, days, type, skip, limit, company, sort_by)
+    return await pipeline.get_contributors(
+        db, OWNER, REPO, days, type, skip, limit, company, sort_by, include_emails=False,
+    )
 
 
 @router.get("/trends", response_model=PRPipelineTrendsResponse)

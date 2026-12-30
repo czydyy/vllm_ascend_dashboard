@@ -433,14 +433,10 @@ async def test_daily_report_builder_keeps_same_run_rerun_succeeded_failure(monke
     async def _fake_live_fo():
         return {}, {}, set()
 
-    async def _fake_owners(_pairs):
-        return []
-
     async def _fake_master(_yamls, _models):
         return {}
 
     monkeypatch.setattr(builder, "_load_live_fo_lookup", _fake_live_fo)
-    monkeypatch.setattr(builder, "_query_job_owners", _fake_owners)
     monkeypatch.setattr(builder, "_query_model_fo_master", _fake_master)
 
     t1 = datetime(2026, 12, 22, 2, 0, 0, tzinfo=UTC)
@@ -753,14 +749,10 @@ async def test_daily_report_builder_fallback_cancelled_job_sets_ci_defaults(monk
     async def _fake_live_fo():
         return {}, {}, set()
 
-    async def _fake_owners(_pairs):
-        return []
-
     async def _fake_master(_yamls, _models):
         return {}
 
     monkeypatch.setattr(builder, "_load_live_fo_lookup", _fake_live_fo)
-    monkeypatch.setattr(builder, "_query_job_owners", _fake_owners)
     monkeypatch.setattr(builder, "_query_model_fo_master", _fake_master)
 
     t1 = datetime(2026, 12, 22, 2, 0, 0)
@@ -1032,14 +1024,10 @@ async def test_daily_report_builder_uses_attempt1_baseline_and_dedups_by_job_nam
     async def _fake_live_fo():
         return {}, {}, set()
 
-    async def _fake_owners(_pairs):
-        return []
-
     async def _fake_master(_yamls, _models):
         return {}
 
     monkeypatch.setattr(builder, "_load_live_fo_lookup", _fake_live_fo)
-    monkeypatch.setattr(builder, "_query_job_owners", _fake_owners)
     monkeypatch.setattr(builder, "_query_model_fo_master", _fake_master)
 
     t1 = datetime(2026, 12, 29, 1, 0, 0)

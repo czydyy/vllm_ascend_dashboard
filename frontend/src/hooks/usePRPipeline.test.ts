@@ -6,11 +6,11 @@ vi.mock('../services/prPipeline', () => ({}))
 
 describe('PR 页面刷新', () => {
   it.each([
-    ['overview', ['branches', 'overview', 'trends']],
+    ['overview', ['branches', 'overview', 'trends', 'activity', 'queue']],
     ['metrics', ['branches', 'metrics']],
-    ['kanban', ['kanban']],
-    ['list', ['list']],
-    ['contributors', ['author', 'reviewer']],
+    ['kanban', ['branches', 'queue', 'kanban']],
+    ['list', ['branches', 'list']],
+    ['contributors', ['branches', 'author', 'reviewer']],
   ] as const)('只重新请求 %s 正在展示的数据', async (view, expected) => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
     const scope = { start_date: '2024-12-24', end_date: '2024-12-30', base_branch: ['main'] }
@@ -18,11 +18,13 @@ describe('PR 页面刷新', () => {
       branches: ['pr-pipeline-branches'],
       overview: ['pr-pipeline-overview', scope],
       trends: ['pr-pipeline-trends', scope],
+      activity: ['pr-pipeline-activity', scope],
+      queue: ['pr-pipeline-work-queue', { base_branch: ['main'] }],
       metrics: ['pr-pipeline-metrics', scope],
       kanban: ['pr-pipeline-kanban', 'open', false, 20],
       list: ['pr-pipeline-list', { scope, state: 'open', page: 2 }],
-      author: ['pr-pipeline-contributors', 30, 'author'],
-      reviewer: ['pr-pipeline-contributors', 30, 'reviewer'],
+      author: ['pr-pipeline-contributors', scope, 'author'],
+      reviewer: ['pr-pipeline-contributors', scope, 'reviewer'],
       sync: ['pr-pipeline-sync-status'],
       detail: ['pr-pipeline-detail', 7],
     }

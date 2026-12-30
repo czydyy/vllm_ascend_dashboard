@@ -33,7 +33,8 @@ function splitPhones(text: string): string[] {
 
 export default function VoicePanel() {
   const can = usePermissions()
-  const { data, isLoading, refetch } = useVoiceConfig()
+  const canConfigure = can('notify.channel')
+  const { data, isLoading, refetch } = useVoiceConfig(canConfigure)
   const updateConfig = useUpdateVoiceConfig()
   const testVoice = useTestVoice()
   const actionsQuery = useIvrActions()
@@ -204,14 +205,14 @@ export default function VoicePanel() {
             {can('notify.test') && (<Button icon={<ExperimentOutlined />} onClick={() => { setTestOpen(true); setTestResult(null) }}>
               测试语音
             </Button>)}
-            <Button type="primary" icon={<SaveOutlined />} loading={updateConfig.isPending} onClick={save}>
+            {canConfigure && <Button type="primary" icon={<SaveOutlined />} loading={updateConfig.isPending} onClick={save}>
               保存配置
-            </Button>
+            </Button>}
           </>
         }
       />
 
-      <Alert
+      {canConfigure && <Alert
         type={data?.enabled ? 'success' : 'warning'}
         showIcon
         className="nc-callout"
@@ -221,9 +222,9 @@ export default function VoicePanel() {
             ? `启用配置：${activeProvider?.name || '未选择'}｜服务商：${activeProvider?.provider || '-'}｜主叫：${activeProvider?.called_show_number || '未配置'}`
             : '填写语音参数并启用后，critical 告警会优先拨打电话。'
         }
-      />
+      />}
 
-      <Form form={form} layout="vertical">
+      {canConfigure && <Form form={form} layout="vertical">
         <SectionCard
           icon={<SettingOutlined />}
           title="启用与降级策略"
@@ -454,9 +455,9 @@ export default function VoicePanel() {
             ]}
           />
         </SectionCard>
-      </Form>
+      </Form>}
 
-      {callbackUrl && (
+      {canConfigure && callbackUrl && (
         <Modal open title="请保存回调地址" onCancel={() => setCallbackUrl('')}
           footer={<Button type="primary" onClick={() => setCallbackUrl('')}>我已保存</Button>}>
           <Paragraph>此地址包含回调凭据，仅显示一次。请妥善保存，不要公开分享。</Paragraph>
@@ -466,7 +467,7 @@ export default function VoicePanel() {
 
       <Modal
         title="测试语音通道"
-        open={testOpen}
+        open={can('notify.test') && testOpen}
         onCancel={() => setTestOpen(false)}
         onOk={sendTest}
         okText="发起测试"

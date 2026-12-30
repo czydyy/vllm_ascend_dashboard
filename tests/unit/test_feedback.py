@@ -97,7 +97,7 @@ async def feedback_env(monkeypatch):
     seed.refresh(admin)
     seed.close()
 
-    active_actor = {"user": alice}
+    active_actor = {"user": alice, "admin_grants": set()}
 
     async def _override_get_db():
         s = SessionFactory()
@@ -114,7 +114,9 @@ async def feedback_env(monkeypatch):
 
     async def _mock_effective_access(_db, user):
         return {
-            "permissions": sorted(builtin_permissions(user.role)),
+            "permissions": sorted(builtin_permissions(user.role) | (
+                active_actor["admin_grants"] if user.id == admin.id else set()
+            )),
             "authorization_version": "v1",
         }
 
@@ -215,6 +217,8 @@ async def test_submit_without_title_with_images_and_attachment_isolation(feedbac
 
     # Admin CAN read Alice's attachment
     actor["user"] = feedback_env["admin"]
+    assert (await client.get(f"/api/v1/feedback/attachments/{att_id}")).status_code == 403
+    actor["admin_grants"].add("feedback.read")
     att_admin = await client.get(f"/api/v1/feedback/attachments/{att_id}")
     assert att_admin.status_code == 200
     assert att_admin.content == _TINY_PNG
@@ -252,6 +256,8 @@ async def test_admin_manage_filter_reply_and_delete(feedback_env):
 
     # Switch to admin
     actor["user"] = feedback_env["admin"]
+    assert (await client.get("/api/v1/feedback")).status_code == 403
+    actor["admin_grants"].add("feedback.read")
     listing = await client.get("/api/v1/feedback")
     assert listing.status_code == 200
     data = listing.json()
@@ -263,6 +269,8 @@ async def test_admin_manage_filter_reply_and_delete(feedback_env):
     assert filtered.json()["total"] == 1
     assert filtered.json()["items"][0]["id"] == second["id"]
 
+    assert (await client.patch(f"/api/v1/feedback/{first['id']}", json={"status": "adopted"})).status_code == 403
+    actor["admin_grants"].add("feedback.reply")
     patched = await client.patch(
         f"/api/v1/feedback/{first['id']}",
         json={"status": "adopted", "admin_reply": "已纳入下周迭代排期，感谢建议！"},
@@ -278,6 +286,8 @@ async def test_admin_manage_filter_reply_and_delete(feedback_env):
 
     # Admin deletes second item (cascades attachment)
     actor["user"] = feedback_env["admin"]
+    assert (await client.delete(f"/api/v1/feedback/{second['id']}")).status_code == 403
+    actor["admin_grants"] = {"feedback.read", "feedback.delete"}
     deleted = await client.delete(f"/api/v1/feedback/{second['id']}")
     assert deleted.status_code == 200
     assert (await client.get(f"/api/v1/feedback/{second['id']}")).status_code == 404
@@ -290,8 +300,9 @@ def test_feedback_routes_registered_in_iam_catalog():
     assert ROUTE_PERMISSIONS["GET /api/v1/feedback/attachments/{attachment_id}"] == "self.feedback"
     assert ROUTE_PERMISSIONS["GET /api/v1/feedback"] == "feedback.read"
     assert ROUTE_PERMISSIONS["GET /api/v1/feedback/{feedback_id}"] == "feedback.read"
-    assert ROUTE_PERMISSIONS["PATCH /api/v1/feedback/{feedback_id}"] == "feedback.manage"
-    assert ROUTE_PERMISSIONS["DELETE /api/v1/feedback/{feedback_id}"] == "feedback.manage"
-    assert "feedback.read" in builtin_permissions("admin")
-    assert "feedback.manage" in builtin_permissions("admin")
-    assert "feedback.read" not in builtin_permissions("user")
+    assert ROUTE_PERMISSIONS["PATCH /api/v1/feedback/{feedback_id}"] == "feedback.reply"
+    assert ROUTE_PERMISSIONS["DELETE /api/v1/feedback/{feedback_id}"] == "feedback.delete"
+    actions = {"feedback.read", "feedback.reply", "feedback.delete"}
+    assert actions <= builtin_permissions("super_admin")
+    assert not actions & builtin_permissions("admin")
+    assert not actions & builtin_permissions("user")

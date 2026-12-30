@@ -31,7 +31,7 @@ export interface DailyCasePageResponse {
   filterOptions: DailyCasePageFilterOptions
 }
 
-export async function getDailyCasesPage(params: DailyCasePageParams): Promise<DailyCasePageResponse> {
+export async function getDailyCasesPage(params: DailyCasePageParams, publicOnly = false): Promise<DailyCasePageResponse> {
   const query = new URLSearchParams()
   query.set('is_daily', String(params.isDaily ?? true))
   if (params.name?.trim()) query.set('name', params.name.trim())
@@ -41,7 +41,8 @@ export async function getDailyCasesPage(params: DailyCasePageParams): Promise<Da
   params.status?.forEach((v) => { if (v) query.append('status', v) })
   if (params.page) query.set('page', String(params.page))
   if (params.pageSize) query.set('page_size', String(params.pageSize))
-  const response = await api.get<DailyCasePageResponse>(`/daily-pipeline/cases/paginated?${query.toString()}`, {
+  const path = publicOnly ? '/community/daily-cases/list' : '/daily-pipeline/cases/paginated'
+  const response = await api.get<DailyCasePageResponse>(`${path}?${query.toString()}`, {
     headers: { 'Cache-Control': 'no-cache' },
   })
   return response.data

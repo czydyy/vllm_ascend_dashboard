@@ -305,6 +305,48 @@ async def test_builtin_admin_policy_replaces_defaults_and_projects_member_role_c
     assert (await effective_access(iam.db, iam.db.sync.get(User, 2)))["permissions"] == ["project.read"]
 
 
+async def test_management_requires_an_explicit_admin_policy_or_attached_role(iam):
+    client, db = iam.client, iam.db
+    grants = ["system.github", "system.read"]
+    policy = role(builtin=True, code="admin", name="管理员", permissions=grants)
+    member_policy = role(builtin=True, code="user", name="社区成员", permissions=grants)
+    assert (await client.post("/roles/preview", json=member_policy)).status_code == 422
+    for request in (policy, role()):
+        for invalid in (["system.github"], ["iam.user.read"], ["iam.role.read"], ["usage.read"], ["feedback.manage"]):
+            denied = await client.post("/roles/preview", json={**request, "permissions": invalid})
+            assert denied.status_code == 422
+    admin = db.sync.get(User, 3)
+    assert "system.read" not in (await effective_access(db, admin))["permissions"]
+    await approve(client, policy)
+    assert (await effective_access(db, admin))["permissions"] == grants
+    member = db.sync.get(User, 2)
+    await approve(client, role(permissions=grants))
+    roles = (await client.get("/roles")).json()["items"]
+    assert next(r for r in roles if r["code"] == "reader")["permissions"] == grants
+    assert (await effective_access(db, member))["permissions"] == MEMBER_DEFAULTS
+    change = await approve(client, await member_change(client, roles=["reader"]), "/users/2")
+    assert change["added"] == grants
+    assert (await effective_access(db, member))["permissions"] == sorted(MEMBER_DEFAULTS + grants)
+    await approve(client, await member_change(client, roles=[]), "/users/2")
+    assert (await effective_access(db, member))["permissions"] == MEMBER_DEFAULTS
+
+
+async def test_saved_admin_management_policy_keeps_legacy_actions_without_adding_new_ones(iam):
+    db = iam.db
+    legacy = ["config.ci.read", "config.project.read", "feedback.read", "feedback.manage"]
+    db.add(CustomRole(code="admin", name="管理员", permissions=legacy, version=3))
+    await db.commit()
+    expected = ["config.project.read", "feedback.delete", "feedback.read", "feedback.reply"]
+    admin = db.sync.get(User, 3)
+    assert (await effective_access(db, admin))["permissions"] == expected
+    roles = (await iam.client.get("/roles")).json()["items"]
+    assert next(r for r in roles if r["code"] == "admin")["permissions"] == expected
+    updated = role(builtin=True, code="admin", name="管理员", version=3, permissions=["feedback.read"])
+    change = await approve(iam.client, updated)
+    assert change["removed"] == ["config.project.read", "feedback.delete", "feedback.reply"]
+    assert (await effective_access(db, admin))["permissions"] == ["feedback.read"]
+
+
 async def test_builtin_change_requires_current_revision_and_member_set(iam):
     client = iam.client
     change = role(builtin=True, code="user", name="社区成员")
@@ -440,7 +482,8 @@ async def test_demotion_rechecks_actor_and_last_admin(iam):
 
 async def test_non_delegable_stored_permissions_never_grant_admin_rights(iam):
     db = iam.db
-    db.add(CustomRole(id=1, code="old", name="旧角色", permissions=["iam.role.read", "project.read"]))
+    legacy = ["iam.role.read", "project.read", "config.ci.read", "ci.workflow.owners"]
+    db.add(CustomRole(id=1, code="old", name="旧角色", permissions=legacy))
     db.add(UserRole(user_id=2, role_id=1))
     await db.commit()
     assert (await effective_access(db, db.sync.get(User, 2)))["permissions"] == sorted(MEMBER_DEFAULTS + ["project.read"])

@@ -257,6 +257,18 @@ export interface ContributorTrend {
 /**
  * 获取四象限数据
  */
+export interface PublicContributor {
+  author: string
+  pr_count: number
+  merged_count: number
+  open_count: number
+}
+
+export const getPublishedDistribution = async () => {
+  type Distribution = Pick<QuadrantData, 'quadrant_counts' | 'y_axis_type'> & { activity: PublicContributor[] }
+  return (await api.get<Distribution>('/community/contributors/distribution')).data
+}
+
 export const getQuadrantData = async (
   params?: { repo_name?: string | null; y_axis_type?: string }
 ) => {

@@ -7,7 +7,6 @@ const ADMIN_TAB_REDIRECTS: Record<string, string> = {
   'workflow-actions': '/admin/users/permissions',
   config: '/admin/system',
   'project-board': '/admin/project-board-config',
-  'ci-board': '/admin/ci-board-config',
   'model-board': '/admin/model-board-config',
   'resource-board': '/admin/resource-dashboard-config',
   'resource-dashboard': '/admin/resource-dashboard-config',

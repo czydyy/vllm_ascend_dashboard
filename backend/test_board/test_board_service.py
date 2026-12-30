@@ -11,7 +11,6 @@ from infrastructure.core.config import settings
 from infrastructure.persistence.models import (
     CIJob,
     CIResult,
-    JobOwner,
 )
 from infrastructure.persistence.models.test_board import (
     TestCase,
@@ -453,11 +452,6 @@ class TestBoardService:
                 existing.last_pass_duration_seconds = parsed_result["duration_seconds"]
             return existing
 
-        owner_stmt = select(JobOwner.owner, JobOwner.email).where(
-            JobOwner.workflow_name == ci_job.workflow_name, JobOwner.job_name == ci_job.job_name
-        ).limit(1)
-        owner_row = (await self.db.execute(owner_stmt)).first()
-
         tc = TestCase(
             test_name=test_name, test_suite=suite, test_type=metadata.get("test_type", "unknown"),
             category=metadata.get("category", "other"),
@@ -465,7 +459,6 @@ class TestBoardService:
             module_name=metadata.get("module_name"), file_path=parsed_result.get("test_file"),
             class_name=parsed_result.get("class_name"),
             test_name_hash=hashlib.md5(test_name.encode()).hexdigest()[:32],
-            owner=owner_row[0] if owner_row else None, owner_email=owner_row[1] if owner_row else None,
             inference_confidence=metadata.get("inference_confidence", 0.0),
             data_granularity=parsed_result.get("data_granularity", "file_level"),
             first_seen_at=datetime.now(UTC), last_seen_at=datetime.now(UTC),

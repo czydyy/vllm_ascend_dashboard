@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import (
     get_current_active_admin_user,
-    get_current_active_super_admin_user,
     get_current_user,
     get_db,
 )
@@ -101,7 +100,7 @@ async def get_report_config(
     current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """获取报告邮件推送配置（admin 权限）"""
+    """获取报告邮件推送配置（需查看权限）"""
     report_config = await _read_config(db, REPORT_CONFIG_KEY)
     if not allows(request.state.grants, "digest.edit"):
         return {
@@ -132,10 +131,10 @@ async def get_report_config(
 @router.put("/config", response_model=DailyReportConfigResponse)
 async def update_report_config(
     config_update: DailyReportConfigUpdate,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """更新报告邮件推送配置（super_admin 权限）"""
+    """更新报告邮件推送配置（需单独授权）"""
     try:
         smtp_config = await get_smtp_config(db)
         report_config = await _read_config(db, REPORT_CONFIG_KEY)
@@ -195,7 +194,7 @@ def _resolve_report_date(report_date: str | None) -> DateType:
 
 @router.post("/draft", response_model=DailyReportTriggerResponse)
 async def generate_report_draft(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
     report_date: str | None = Query(None),
 ):
@@ -220,7 +219,7 @@ async def generate_report_draft(
 @router.post("/draft/{report_id}/send", response_model=DailyReportTriggerResponse)
 async def send_report_draft(
     report_id: int,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
     """Send the exact report content that was reviewed as a draft."""
@@ -242,7 +241,7 @@ async def send_report_draft(
 @router.get("/draft/{report_id}/preview", response_class=HTMLResponse)
 async def preview_report_draft(
     report_id: int,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
     """Preview the exact HTML that will be sent, with CID images inlined."""
@@ -254,11 +253,11 @@ async def preview_report_draft(
 
 @router.post("/trigger", response_model=DailyReportTriggerResponse)
 async def trigger_report(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
     report_date: str | None = Query(None, description="报告日期，默认为昨天，格式 YYYY-MM-DD"),
 ):
-    """手动触发一次报告生成和发送（super_admin 权限）"""
+    """手动触发一次报告生成和发送（需单独授权）"""
     try:
         service = DailyReportService(db)
         report_config = await _read_config(db, REPORT_CONFIG_KEY)
@@ -312,7 +311,7 @@ async def get_report_history(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
-    """查询报告发送历史（admin 权限，支持分页）"""
+    """查询报告发送历史（需查看权限，支持分页）"""
     try:
         service = DailyReportService(db)
         items, total = await service.get_report_history(limit=limit, offset=offset)

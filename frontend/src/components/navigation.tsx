@@ -30,6 +30,7 @@ import {
 import { canVisit, preferredLanding, type Can } from '../utils/routeAccess'
 import { appUrl } from '../utils/basePath'
 import { isPRDetailPath, prPipelineViews } from '../utils/prPipelineViews'
+import { contributorViews } from '../utils/contributorViews'
 import { normalizeCommandPath } from './commandShortcuts'
 
 export type NavItem = MenuDataItem & {
@@ -50,6 +51,12 @@ const navigation: NavItem[] = [
         icon: <PullRequestOutlined />,
         name: 'PR 流水线',
         children: prPipelineViews.map(({ path, name }) => ({ path, name })),
+      },
+      {
+        key: 'contributor-board',
+        icon: <TeamOutlined />,
+        name: '贡献者分析',
+        children: contributorViews.map(({ path, name }) => ({ path, name })),
       },
       {
         path: '/workflow-actions',
@@ -95,14 +102,7 @@ const navigation: NavItem[] = [
           { path: '/ci/config', name: '配置' },
           { path: '/ci/daily-report', name: '综合报告' },
           { path: '/ci/nightly-cases', name: 'Nightly 用例' },
-          {
-            path: '/ci/workflow-status',
-            name: 'Workflow 状态',
-            details: {
-              '/ci/runs': 'Workflow 运行详情',
-              '/ci/jobs': 'Job 详情',
-            },
-          },
+          { path: '/ci/workflow-status', name: 'Workflow 状态' },
           { path: '/ci/daily-failure', name: '每日失败追踪' },
           { path: '/ci/agent-evaluation', name: 'Agent 评价' },
         ],
@@ -118,7 +118,6 @@ const navigation: NavItem[] = [
         ],
       },
       { path: '/release-management', icon: <CloudUploadOutlined />, name: '发布件管理' },
-      { path: '/contributor-board', icon: <CodeOutlined />, name: '贡献者分析' },
     ],
   },
   {
@@ -167,7 +166,6 @@ const navigation: NavItem[] = [
         name: '看板配置',
         children: [
           { path: '/admin/project-board-config', name: '项目看板配置' },
-          { path: '/admin/ci-board-config', name: 'CI 看板配置' },
           { path: '/admin/model-board-config', name: '模型看板配置' },
           { path: '/admin/resource-dashboard-config', name: '资源看板配置' },
         ],
@@ -237,6 +235,10 @@ export function getMenuDestination(
   if (key === normalizeCommandPath(current.pathname)) {
     return current.pathname + current.search + current.hash
   }
+  if (/^\/contributor-board(?:\/|$)/.test(current.pathname) && contributorViews.some(view => view.path === key)) {
+    const repo = new URLSearchParams(current.search).get('repo')
+    if (repo) return key + '?' + new URLSearchParams({ repo })
+  }
   return key
 }
 
@@ -248,10 +250,19 @@ export function getSectionTarget(section: NavItem, can: Can, remembered?: string
   return getFirstLeafPath(section)
 }
 
-export function getPageContext(items: NavItem[], pathname: string, prOrigin?: string): PageContext {
+export function getPageContext(items: NavItem[], pathname: string, origin?: string): PageContext {
   const normalizedPath = pathname.replace(/\/+$/, '') || '/'
+  if (/^\/contributor-board\/detail\/[^/]+$/.test(normalizedPath)) {
+    const path = origin === 'ranking' ? '/contributor-board/ranking' : '/contributor-board'
+    const source = getPageContext(items, path)
+    if (source.key === path) {
+      return { ...source, titles: [...source.titles.slice(0, -1), '贡献者画像'], isDetail: true }
+    }
+  }
   if (isPRDetailPath(normalizedPath)) {
-    const path = prOrigin === 'kanban' || prOrigin === 'metrics' ? `/pr-pipeline/${prOrigin}` : '/pr-pipeline/list'
+    const path = origin === 'kanban' || origin === 'metrics' || origin === 'overview'
+      ? (origin === 'overview' ? '/pr-pipeline' : `/pr-pipeline/${origin}`)
+      : '/pr-pipeline/list'
     const source = getPageContext(items, path)
     if (source.key === path) {
       return { ...source, titles: [...source.titles.slice(0, -1), 'PR 详情'], isDetail: true }

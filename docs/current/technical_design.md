@@ -318,7 +318,7 @@ Content-Type: application/json
 |-----|------|------|------|
 | GET | `/api/v1/ci/workflows` | 获取 workflow 列表 | ❌ |
 | GET | `/api/v1/ci/workflows/{name}/runs` | 获取 workflow 运行历史 | ❌ |
-| GET | `/api/v1/ci/runs/{run_id}` | 获取单次运行详情 | ❌ |
+| GET | `/api/v1/ci/workflow-status` | 查询 Workflow 运行状态 | ✅ (`ci.workflow.read`) |
 | GET | `/api/v1/ci/stats` | 获取 CI 统计数据 | ❌ |
 | GET | `/api/v1/ci/trends` | 获取 CI 趋势数据 | ❌ |
 | POST | `/api/v1/ci/sync` | 手动触发数据同步 | ✅ (admin) |

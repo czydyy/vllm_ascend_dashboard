@@ -94,7 +94,6 @@ export interface RunnerJob {
   completed_at?: string | null
   duration_seconds?: number | null
   job_url?: string | null
-  detail_url?: string | null
   target_clusters?: string[]
   chip_types?: string[]
 }

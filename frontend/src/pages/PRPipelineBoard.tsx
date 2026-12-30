@@ -1,4 +1,5 @@
-import PRPipelineActions, { PRContributorActions, PRRefreshButton } from '../components/PRPipelineActions'
+import PRPipelineActions, { PRBranchSelect, PRRefreshButton } from '../components/PRPipelineActions'
+import { DeliveryOverview, WorkBoard } from './PRWorkQueue'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Button, Card, Table, Tag, Space, Spin, Typography, Avatar, Tooltip, Badge, Select, Input, Empty, Segmented } from 'antd'
@@ -71,16 +72,16 @@ const METRIC_DEFINITIONS: Record<string, string> = {
   analyzed_pr_count: '统计周期内创建且已合并的 PR，使用创建到合并的完整时长',
   pr_count: '该作者提交的 PR 总数',
   merged_count_contrib: '该作者已合并的 PR 数',
-  lines_added: '该作者新增的代码行数',
-  lines_removed: '该作者删除的代码行数',
-  review_count: '该评审人参与的 Review 总数',
+  open_count_contrib: '所选日期创建且目前仍开启的 PR，包含草稿',
+  review_count: '对所选创建日期内的 PR 提交的有效评审次数，排除作者本人和机器人',
+  reviewer_first: '从 PR 创建到该评审人首次有效评审的平均时长，按 PR 计算，缺失时间不计入',
 }
 
 interface DrillDownFilters {
   state?: string
   author?: string
   scope?: PRScope
-  createdWithinDays?: number
+  date_basis?: 'created' | 'merged' | 'closed'
   pipeline_stage?: string
   review_status?: string
   ci_status?: string
@@ -149,15 +150,13 @@ const renderAvatar = (
   author: string,
   avatarUrl: string | null,
   avatarBase64?: string | null,
-  email?: string | null,
 ) => {
-  const identity = email ? `${author} <${email}>` : author
   return (
-    <span className="pr-identity" title={identity}>
+    <span className="pr-identity" title={author}>
       <Avatar size={20} src={avatarBase64 || avatarUrl}>
         {author?.[0]?.toUpperCase()}
       </Avatar>
-      <span>{identity}</span>
+      <span>{author}</span>
     </span>
   )
 }
@@ -187,7 +186,6 @@ const stageColorFromPalette = (stage: string, p: ChartPalette): string => {
 type DrillDownProps = {
   onDrillDown: (filters: DrillDownFilters) => void
 }
-type PeriodTabProps = DrillDownProps & { period: number }
 
 const ACTIVE_STAGE_ORDER = [
   'submitted',
@@ -631,7 +629,7 @@ const OverviewTab = memo(function OverviewTab({ scope, onDrillDown }: DrillDownP
           </div>
           <div className="ws-section-footer pr-stage-footer">
             <span>每个 PR 只计一个阶段，CI 结果仅供参考</span>
-            <Link className="pr-inline-link" to="/pr-pipeline/kanban">阶段看板 <ArrowRightOutlined /></Link>
+            <Link className="pr-inline-link" to="/pr-pipeline/kanban">待办看板 <ArrowRightOutlined /></Link>
           </div>
         </section>
 
@@ -695,7 +693,7 @@ const OverviewTab = memo(function OverviewTab({ scope, onDrillDown }: DrillDownP
               <span>查看开启中的非草稿 PR</span>
               <span>{nonDraft.toLocaleString()} 个 <ArrowRightOutlined /></span>
             </button>
-            <Link className="pr-inline-link" to="/pr-pipeline/metrics">效能指标 <ArrowRightOutlined /></Link>
+            <Link className="pr-inline-link" to="/pr-pipeline/metrics">效能分析 <ArrowRightOutlined /></Link>
           </div>
         </section>
       </div>
@@ -899,13 +897,8 @@ const KanbanTab = memo(function KanbanTab({
 
 const ListResults = memo(function ListResults({ filters, page, pageSize, onPageChange }: Omit<ListTabProps, 'onFiltersChange'>) {
   const navigate = useNavigate()
-  const { createdWithinDays, ...criteria } = filters
-  const dateFrom = useMemo(() => createdWithinDays
-    ? new Date(Date.now() - createdWithinDays * 86_400_000).toISOString()
-    : undefined, [createdWithinDays])
   const { data: response, isLoading, isPlaceholderData, isLoadingError } = hooks.usePRPipelineList({
-    ...criteria,
-    date_from: dateFrom,
+    ...filters,
     page,
     page_size: pageSize,
   })
@@ -1020,7 +1013,7 @@ const ListResults = memo(function ListResults({ filters, page, pageSize, onPageC
       dataIndex: 'is_draft',
       key: 'is_draft',
       width: 60,
-      render: (draft: boolean) => draft ? <Badge status="warning" text="草稿" /> : <Badge status="default" text="—" />,
+      render: (draft: boolean | null) => draft ? <Badge status="warning" text="草稿" /> : <Badge status="default" text={draft === null ? '未知' : '—'} />,
     },
     {
       title: '首次 Review',
@@ -1091,6 +1084,7 @@ const ListResults = memo(function ListResults({ filters, page, pageSize, onPageC
 })
 
 const ListTab = memo(function ListTab({ filters, onFiltersChange, page, pageSize, onPageChange }: ListTabProps) {
+  const branchQuery = hooks.usePRPipelineBranches(true)
   const {
     state: stateFilter,
     author: authorFilter,
@@ -1132,6 +1126,11 @@ const ListTab = memo(function ListTab({ filters, onFiltersChange, page, pageSize
   const updateFilter = (patch: Partial<DrillDownFilters>) => {
     onFiltersChange({ ...filters, ...patch })
   }
+  const branches = filters.scope?.base_branch
+  const branchScope: PRScope | undefined = branches?.length
+    ? { all_time: true, base_branch: branches, legacy: filters.scope?.legacy }
+    : undefined
+  const dateLabel = filters.date_basis === 'merged' ? '合入' : filters.date_basis === 'closed' ? '关闭' : '创建'
   // Defer the table, not the controlled inputs. Keep page and filters in one snapshot.
   const query = useMemo(() => ({ filters, page, pageSize }), [filters, page, pageSize])
   const results = useDeferredValue(query)
@@ -1147,7 +1146,7 @@ const ListTab = memo(function ListTab({ filters, onFiltersChange, page, pageSize
             allowClear
             style={{ width: 120 }}
             value={stateFilter}
-            onChange={(v) => updateFilter({ state: v })}
+            onChange={(v) => updateFilter({ state: v, date_basis: undefined })}
             options={[
               { value: 'open', label: '开启' },
               { value: 'merged', label: '已合并' },
@@ -1161,6 +1160,21 @@ const ListTab = memo(function ListTab({ filters, onFiltersChange, page, pageSize
             value={authorInput}
             onChange={(e) => setAuthorInput(e.target.value)}
           />
+          {branchQuery.data && (
+            <PRBranchSelect
+              branches={branchQuery.data.branches}
+              legacy={branchQuery.data.legacy}
+              value={branches ?? []}
+              onChange={values => {
+                const scoped = filters.scope ?? { all_time: true as const }
+                const scope = scoped.all_time && !values.length ? undefined : {
+                  ...scoped, base_branch: values.length ? values : undefined,
+                  legacy: branchQuery.data.legacy || undefined,
+                }
+                updateFilter({ scope })
+              }}
+            />
+          )}
           <Select
             placeholder="流水线阶段"
             allowClear
@@ -1182,7 +1196,7 @@ const ListTab = memo(function ListTab({ filters, onFiltersChange, page, pageSize
             ]}
           />
           <Input.Search
-            placeholder="搜索 PR 标题"
+            placeholder="PR 编号或标题"
             allowClear
             style={{ width: 200 }}
             value={searchInput}
@@ -1197,17 +1211,14 @@ const ListTab = memo(function ListTab({ filters, onFiltersChange, page, pageSize
           />
         </div>
         <div className="ws-command-bar__end">
-          {filters.scope && (
-            <Tag closable onClose={() => updateFilter({ scope: undefined })}>
-              {[filters.scope.start_date && `${filters.scope.start_date} 至 ${filters.scope.end_date}`,
-                filters.scope.base_branch?.join('、')].filter(Boolean).join(' · ')}
+          {filters.scope?.start_date && (
+            <Tag closable onClose={() => updateFilter({ scope: branchScope, date_basis: undefined })}>
+              {dateLabel}于 {filters.scope.start_date} 至 {filters.scope.end_date}
             </Tag>
           )}
-          {filters.createdWithinDays && (
-            <Tag closable onClose={() => updateFilter({ createdWithinDays: undefined })}>
-              近 {filters.createdWithinDays} 天创建
-            </Tag>
-          )}
+          {!branchQuery.data && branches?.length ? (
+            <Tag closable onClose={() => updateFilter({ scope: undefined, date_basis: undefined })}>{branches.join('、')}</Tag>
+          ) : null}
           {filters.ci_status && (
             <Tag closable onClose={() => updateFilter({ ci_status: undefined })}>
               CI {CI_STATUS_LABELS[filters.ci_status] || filters.ci_status}
@@ -1389,46 +1400,39 @@ const REVIEWER_COLUMNS = [
   {
     title: '评审人',
     key: 'username',
-    width: 180,
     render: (_: unknown, record: PRPipelineContributor) => renderAvatar(record.username, record.avatar_url, record.avatar_base64),
   },
   {
-    title: '公司',
-    key: 'company',
-    width: 80,
-    render: (_: unknown, record: PRPipelineContributor) => {
-      if (!record.company) return <Text type="secondary">—</Text>
-      return <Tag color="blue">{record.company}</Tag>
-    },
-  },
-  {
-    title: <MetricTitle title="Review 数量" definitionKey="review_count" />,
+    title: <MetricTitle title="评审次数" definitionKey="review_count" />,
     dataIndex: 'review_count',
     key: 'review_count',
-    width: 120,
+    width: 110,
     align: 'right' as const,
     className: 'pr-num',
-    sorter: (a: PRPipelineContributor, b: PRPipelineContributor) => a.review_count - b.review_count,
+  },
+  {
+    title: <MetricTitle title="平均首评耗时" definitionKey="reviewer_first" />,
+    dataIndex: 'avg_first_response_hours',
+    key: 'avg_first_response_hours',
+    width: 140,
+    align: 'right' as const,
+    className: 'pr-num',
+    render: (value: number | null) => formatHours(value),
   },
 ]
 
-const COMPANY_FILTER_OPTIONS = [
-  { value: '华为', label: '华为' },
-  { value: 'none', label: '未标注' },
-]
-
-const ContributorsTab = memo(function ContributorsTab({ period, onDrillDown }: PeriodTabProps) {
-  const [authorCompany, setAuthorCompany] = useState<string | undefined>(undefined)
-  const [reviewerCompany, setReviewerCompany] = useState<string | undefined>(undefined)
+const ContributorsTab = memo(function ContributorsTab({ scope, onDrillDown }: DrillDownProps & { scope: PRScope }) {
+  const [authorSort, setAuthorSort] = useState('pr_count')
+  const [reviewerSort, setReviewerSort] = useState('review_count')
   const [authorPage, setAuthorPage] = useState(1)
   const [reviewerPage, setReviewerPage] = useState(1)
   const pageSize = 20
 
   const { data: authorResponse, isLoading: authorLoading, isPlaceholderData: previousAuthors, isLoadingError: authorError } = hooks.usePRPipelineContributors(
-    period, 'author', (authorPage - 1) * pageSize, pageSize, authorCompany,
+    scope, 'author', (authorPage - 1) * pageSize, pageSize, undefined, authorSort,
   )
   const { data: reviewerResponse, isLoading: reviewerLoading, isPlaceholderData: previousReviewers, isLoadingError: reviewerError } = hooks.usePRPipelineContributors(
-    period, 'reviewer', (reviewerPage - 1) * pageSize, pageSize, reviewerCompany,
+    scope, 'reviewer', (reviewerPage - 1) * pageSize, pageSize, undefined, reviewerSort,
   )
 
   const authorData = useDeferredValue(authorResponse)
@@ -1443,78 +1447,62 @@ const ContributorsTab = memo(function ContributorsTab({ period, onDrillDown }: P
       {
         title: '作者',
         key: 'username',
-        width: 260,
-        render: (_: unknown, record: PRPipelineContributor) => renderAvatar(record.username, record.avatar_url, record.avatar_base64, record.primary_email),
+        render: (_: unknown, record: PRPipelineContributor) => renderAvatar(record.username, record.avatar_url, record.avatar_base64),
       },
       {
-        title: '公司',
-        key: 'company',
-        width: 80,
-        render: (_: unknown, record: PRPipelineContributor) => {
-          if (!record.company) return <Text type="secondary">—</Text>
-          return <Tag color="blue">{record.company}</Tag>
-        },
-      },
-      {
-        title: <MetricTitle title="PR 数量" definitionKey="pr_count" />,
+        title: <MetricTitle title="已提交" definitionKey="pr_count" />,
         dataIndex: 'pr_count',
         key: 'pr_count',
         width: 100,
         align: 'right' as const,
         className: 'pr-num',
-        sorter: (a: PRPipelineContributor, b: PRPipelineContributor) => a.pr_count - b.pr_count,
         render: (val: number, record: PRPipelineContributor) => (
-          <button className="pr-inline-link" type="button" onClick={() => onDrillDown({ author: record.username, createdWithinDays: period })}>{val}</button>
+          <button className="pr-inline-link" type="button" onClick={() => onDrillDown({ author: record.username })}>{val}</button>
         ),
       },
       {
-        title: <MetricTitle title="已合并" definitionKey="merged_count_contrib" />,
+        title: <MetricTitle title="已合入" definitionKey="merged_count_contrib" />,
         dataIndex: 'merged_count',
         key: 'merged_count',
         width: 100,
         align: 'right' as const,
         className: 'pr-num',
-        sorter: (a: PRPipelineContributor, b: PRPipelineContributor) => a.merged_count - b.merged_count,
         render: (val: number, record: PRPipelineContributor) => (
-          <button className="pr-inline-link" type="button" onClick={() => onDrillDown({ author: record.username, state: 'merged', createdWithinDays: period })}>{val}</button>
+          <button className="pr-inline-link" type="button" onClick={() => onDrillDown({ author: record.username, state: 'merged' })}>{val}</button>
         ),
       },
       {
-        title: <MetricTitle title="新增行数" definitionKey="lines_added" />,
-        dataIndex: 'lines_added',
-        key: 'lines_added',
-        width: 120,
+        title: <MetricTitle title="仍开启" definitionKey="open_count_contrib" />,
+        dataIndex: 'open_count',
+        key: 'open_count',
+        width: 100,
         align: 'right' as const,
         className: 'pr-num',
-        sorter: (a: PRPipelineContributor, b: PRPipelineContributor) => a.lines_added - b.lines_added,
-      },
-      {
-        title: <MetricTitle title="删除行数" definitionKey="lines_removed" />,
-        dataIndex: 'lines_removed',
-        key: 'lines_removed',
-        width: 120,
-        align: 'right' as const,
-        className: 'pr-num',
-        sorter: (a: PRPipelineContributor, b: PRPipelineContributor) => a.lines_removed - b.lines_removed,
+        render: (val: number | undefined, record: PRPipelineContributor) => val == null ? '—' : (
+          <button className="pr-inline-link" type="button" onClick={() => onDrillDown({ author: record.username, state: 'open' })}>{val}</button>
+        ),
       },
     ],
-    [onDrillDown, period],
+    [onDrillDown],
   )
 
   return (
     <div className="ws-bento-7-5 ws-bento-align-start pr-contributors-grid">
       <Card
         variant="borderless"
-        title="作者"
+        title="作者交付"
         extra={
           <Select
-            placeholder="公司筛选"
-            allowClear
+            aria-label="作者排序"
             size="small"
-            style={{ width: 130 }}
-            value={authorCompany}
-            onChange={(val) => { setAuthorCompany(val); setAuthorPage(1); }}
-            options={COMPANY_FILTER_OPTIONS}
+            style={{ width: 132 }}
+            value={authorSort}
+            onChange={(val) => { setAuthorSort(val); setAuthorPage(1) }}
+            options={[
+              { label: '提交数降序', value: 'pr_count' },
+              { label: '合入数降序', value: 'merged_count' },
+              { label: '开启数降序', value: 'open_count' },
+            ]}
           />
         }
       >
@@ -1525,7 +1513,7 @@ const ContributorsTab = memo(function ContributorsTab({ period, onDrillDown }: P
             loading={authorLoading || previousAuthors || authorData !== authorResponse}
             locale={authorError ? { emptyText: <ReadFailure /> } : undefined}
             tableLayout="fixed"
-            scroll={authors.length > 0 ? { x: 780 } : undefined}
+            scroll={authors.length > 0 ? { x: 440 } : undefined}
             rowKey="username"
             pagination={{
               current: authorPage,
@@ -1540,16 +1528,18 @@ const ContributorsTab = memo(function ContributorsTab({ period, onDrillDown }: P
 
       <Card
         variant="borderless"
-        title="评审人"
+        title="评审参与"
         extra={
           <Select
-            placeholder="公司筛选"
-            allowClear
+            aria-label="评审人排序"
             size="small"
-            style={{ width: 130 }}
-            value={reviewerCompany}
-            onChange={(val) => { setReviewerCompany(val); setReviewerPage(1); }}
-            options={COMPANY_FILTER_OPTIONS}
+            style={{ width: 144 }}
+            value={reviewerSort}
+            onChange={(val) => { setReviewerSort(val); setReviewerPage(1) }}
+            options={[
+              { label: '评审次数降序', value: 'review_count' },
+              { label: '首评耗时升序', value: 'avg_first_response_hours' },
+            ]}
           />
         }
       >
@@ -1585,10 +1575,11 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
   const location = useLocation()
   const [filters, setFilters] = useState<PRFilters>({ preset: 'all', branches: [] })
   const [today, setToday] = useState(prToday)
-  const [period, setPeriod] = useState(30)
   const isReport = view?.id === 'overview' || view?.id === 'metrics'
-  const branchQuery = hooks.usePRPipelineBranches(isReport)
+  const needsBranches = isReport || view?.id === 'kanban'
+  const branchQuery = hooks.usePRPipelineBranches(needsBranches)
   const legacy = Boolean(branchQuery.data?.legacy)
+  const collaboration = !legacy && view?.id === 'metrics' && new URLSearchParams(location.search).get('tab') === 'collaboration'
   const { scope, range } = useMemo(() => {
     const selection = resolvePRFilters(filters, today)
     if (legacy) selection.scope.legacy = true
@@ -1599,8 +1590,10 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
   const [listFilters, setListFilters] = useState<DrillDownFilters>({})
   const [listPage, setListPage] = useState(1)
   const [listPageSize, setListPageSize] = useState(20)
-  const freshList = view?.id === 'list' && listFilters.scope && !location.state?.fromPRReport
+  const [listFromReport, setListFromReport] = useState(false)
+  const freshList = view?.id === 'list' && listFromReport && !location.state?.fromPRReport
   if (freshList) {
+    setListFromReport(false)
     setListFilters({})
     setListPage(1)
   }
@@ -1627,9 +1620,11 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
   }, [])
   const handleDrillDown = useCallback((criteria: DrillDownFilters) => {
     // Only an explicit report drill-down carries its range and branch to the list.
-    const scoped = isReport && (!scope.all_time || Boolean(scope.base_branch?.length))
-    handleFiltersChange(scoped ? { ...criteria, scope } : criteria)
-    navigate('/pr-pipeline/list', { state: { fromPRReport: scoped } })
+    const selected = criteria.scope ?? (isReport ? scope : undefined)
+    const scoped = selected && (!selected.all_time || selected.base_branch?.length) ? selected : undefined
+    setListFromReport(true)
+    handleFiltersChange({ ...criteria, scope: scoped, date_basis: criteria.date_basis === 'created' ? undefined : criteria.date_basis })
+    navigate('/pr-pipeline/list', { state: { fromPRReport: true } })
   }, [handleFiltersChange, isReport, navigate, scope])
 
   // Keep only the navigation state when a detail page replaces the board.
@@ -1637,9 +1632,20 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
 
   const viewportClass = view.id === 'list'
     ? ' pr-board--viewport pr-board--list'
-    : view.id === 'contributors'
+    : collaboration
       ? ' pr-board--viewport pr-board--contributors'
       : ''
+
+  const overview = <OverviewTab scope={scope} onDrillDown={handleDrillDown} />
+  const stages = (
+    <KanbanTab
+      kanbanState={kanbanState}
+      onKanbanStateChange={setKanbanState}
+      includeDraft={kanbanIncludeDraft}
+      onIncludeDraftChange={setKanbanIncludeDraft}
+      onDrillDown={handleDrillDown}
+    />
+  )
 
   return (
     <div className={`pr-board ws-container-scope ws-stack${viewportClass}`}>
@@ -1653,21 +1659,22 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
           branches={branchQuery.data?.branches ?? []}
           legacy={legacy}
           loading={branchQuery.isLoading}
+          collaboration={collaboration}
+          onCollaborationChange={show => navigate(show ? '/pr-pipeline/metrics?tab=collaboration' : '/pr-pipeline/metrics', { replace: true })}
           onChange={setFilters}
           syncDay={syncDay}
         />
       )}
-      {isReport && branchQuery.isLoading && <LoadingState />}
-      {isReport && branchQuery.isLoadingError && <ReadFailure />}
-      {view.id === 'overview' && branchQuery.data && <OverviewTab scope={scope} onDrillDown={handleDrillDown} />}
-      {view.id === 'kanban' && (
-        <KanbanTab
-          kanbanState={kanbanState}
-          onKanbanStateChange={setKanbanState}
-          includeDraft={kanbanIncludeDraft}
-          onIncludeDraftChange={setKanbanIncludeDraft}
-          onDrillDown={handleDrillDown}
-        />
+      {needsBranches && branchQuery.isLoading && <LoadingState />}
+      {needsBranches && branchQuery.isLoadingError && (
+        <Alert type="error" showIcon message="分支读取失败" action={<Button onClick={() => void branchQuery.refetch()}>重试</Button>} />
+      )}
+      {view.id === 'overview' && branchQuery.data && (
+        legacy ? overview : <DeliveryOverview scope={scope} fallback={overview} onDrillDown={handleDrillDown} />
+      )}
+      {view.id === 'kanban' && branchQuery.data && (
+        legacy ? stages : <WorkBoard scope={scope} branches={branchQuery.data.branches} fallback={stages}
+          onBranchesChange={branches => setFilters(current => ({ ...current, branches }))} />
       )}
       {view.id === 'list' && (
         <ListTab
@@ -1678,12 +1685,10 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
           onPageChange={handlePageChange}
         />
       )}
-      {view.id === 'metrics' && branchQuery.data && <MetricsTab scope={scope} onDrillDown={handleDrillDown} />}
-      {view.id === 'contributors' && (
-        <>
-          <PRContributorActions period={period} onChange={setPeriod} />
-          <ContributorsTab key={period} period={period} onDrillDown={handleDrillDown} />
-        </>
+      {view.id === 'metrics' && branchQuery.data && (
+        collaboration
+          ? <ContributorsTab key={JSON.stringify(scope)} scope={scope} onDrillDown={handleDrillDown} />
+          : <MetricsTab scope={scope} onDrillDown={handleDrillDown} />
       )}
     </div>
   )

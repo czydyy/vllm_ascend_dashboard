@@ -14,10 +14,9 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import (
-    CurrentSuperAdminUser,
+    CurrentAdminUser,
     DbSession,
     get_current_active_admin_user,
-    get_current_active_super_admin_user,
     get_current_user,
     get_db,
 )
@@ -52,12 +51,12 @@ class GitHubTokenAddRequest(BaseModel):
 
 @router.get("")
 async def get_system_config(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)]
+    current_user: Annotated[User, Depends(get_current_active_admin_user)]
 ):
     """
     获取系统配置
 
-    需要超级管理员权限（super_admin）
+    需对应的管理中心操作权限
     返回可公开的配置信息（敏感数据如 token 会脱敏显示）
     """
     # 时区配置从数据库读取，默认 Asia/Shanghai
@@ -145,13 +144,13 @@ async def get_system_config(
 async def update_app_config(
     log_level: str | None = Query(None),
     debug: bool | None = Query(None),
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None,
     db: AsyncSession = Depends(get_db),
 ):
     """
     更新应用配置
 
-    需要超级管理员权限（super_admin）
+    需对应的管理中心操作权限
     更新 API 运行时配置并持久化到 MySQL 控制面
     """
     updates = []
@@ -210,12 +209,12 @@ async def update_app_config(
 @router.put("/github")
 async def update_github_config(
     payload: GitHubConfigUpdateRequest | None = Body(default=None),
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None
 ):
     """
     更新 GitHub 配置
 
-    需要超级管理员权限（super_admin）
+    需对应的管理中心操作权限
     更新运行时配置并通过 MySQL/control_outbox 通知 Scheduler
 
     注意：GitHub 项目固定为 vllm-project/vllm-ascend，不可修改
@@ -296,7 +295,7 @@ async def update_github_config(
 
 
 @router.get("/github/bugfix-token")
-async def get_bugfix_token_status(db: DbSession, current_user: CurrentSuperAdminUser):
+async def get_bugfix_token_status(db: DbSession, current_user: CurrentAdminUser):
     if bugfix_jobs.sync_mode() != "database":
         return {"status": "disabled"}
     return {"status": await bugfix_token_status(db) or "unset"}
@@ -305,7 +304,7 @@ async def get_bugfix_token_status(db: DbSession, current_user: CurrentSuperAdmin
 @router.put("/github/bugfix-token")
 @router.delete("/github/bugfix-token")
 async def update_bugfix_token(
-    request: Request, db: DbSession, current_user: CurrentSuperAdminUser
+    request: Request, db: DbSession, current_user: CurrentAdminUser
 ):
     if bugfix_jobs.sync_mode() != "database":
         raise HTTPException(409, "当前环境由部署配置控制 Bugfix 同步")
@@ -334,7 +333,7 @@ async def update_bugfix_token(
 
 @router.get("/github/tokens")
 async def get_github_token_pool(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None,
 ):
     """获取 GitHub Token 池脱敏列表。"""
     from infrastructure.core.github_config import list_github_tokens
@@ -349,7 +348,7 @@ async def get_github_token_pool(
 @router.post("/github/tokens")
 async def add_github_token_endpoint(
     request: GitHubTokenAddRequest,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None,
 ):
     """向 Token 池新增一个 Token；重复 Token 会直接拒绝。"""
     token = (request.token or "").strip()
@@ -419,7 +418,7 @@ async def add_github_token_endpoint(
 @router.delete("/github/tokens/{token_id}")
 async def delete_github_token_endpoint(
     token_id: str,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None,
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None,
 ):
     """删除 Token 池中的一个 Token，不支持编辑 Token 内容。"""
     from infrastructure.core.github_config import delete_github_token, list_github_tokens
@@ -453,12 +452,12 @@ async def update_sync_config(
     data_retention_days: int | None = Query(None),
     project_dashboard_cache_interval_minutes: int | None = Query(None),
     github_cache_dir: str | None = Query(None),
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None
 ):
     """
     更新同步配置
 
-    需要超级管理员权限（super_admin）
+    需对应的管理中心操作权限
     更新运行时配置并通过 MySQL/control_outbox 通知 Scheduler
     """
     from infrastructure.tasks.scheduler_config import persist_scheduler_runtime_config
@@ -626,12 +625,12 @@ async def update_sync_config(
 
 @router.post("/sync/trigger")
 async def trigger_sync_config(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)] = None
+    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None
 ):
     """
     手动触发配置重载
 
-    需要超级管理员权限（super_admin）
+    需对应的管理中心操作权限
     从 MySQL 控制面重新加载配置
     """
 
@@ -797,12 +796,12 @@ async def get_system_status(
 
 @router.get("/git-cache/status")
 async def get_git_cache_status(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)]
+    current_user: Annotated[User, Depends(get_current_active_admin_user)]
 ):
     """
     获取 Git 缓存状态
 
-    需要超级管理员权限（super_admin）
+    需对应的管理中心操作权限
     返回最新 commit 信息，方便管理员判断是否需要手动同步
     支持多个仓库：vllm-ascend 和 vllm
     """
@@ -844,7 +843,7 @@ async def get_git_cache_status(
 
 @router.post("/git-cache/sync")
 async def sync_git_cache(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     repo_type: str = Query("all", description="仓库类型: ascend, vllm, all"),
     db: AsyncSession = Depends(get_db),
 ):
@@ -967,7 +966,7 @@ async def get_daily_summary_config(
 @router.put("/daily-summary")
 async def update_daily_summary_config(
     config: dict,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -1082,7 +1081,7 @@ async def get_llm_providers(
 async def update_llm_provider(
     provider: str,
     config: dict,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -1189,10 +1188,10 @@ async def update_llm_provider(
 @router.post("/llm-providers", status_code=status.HTTP_201_CREATED)
 async def create_llm_provider(
     config: dict,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db)
 ):
-    """创建新的 LLM 提供商（需 super_admin）"""
+    """创建新的 LLM 提供商（需模型提供商管理权限）"""
     from infrastructure.core.security import encrypt_api_key
     from infrastructure.persistence.models.daily_summary import LLMProviderConfig
 
@@ -1242,10 +1241,10 @@ async def create_llm_provider(
 @router.delete("/llm-providers/{provider}")
 async def delete_llm_provider(
     provider: str,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db)
 ):
-    """删除 LLM 提供商（需 super_admin）"""
+    """删除 LLM 提供商（需模型提供商管理权限）"""
     from infrastructure.persistence.models.daily_summary import LLMProviderConfig
 
     stmt = select(LLMProviderConfig).where(LLMProviderConfig.provider == provider)
@@ -1396,7 +1395,7 @@ async def get_system_prompt_config(
 @router.put("/system-prompt")
 async def update_system_prompt_config(
     config: dict,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     scope: str = "daily_summary",
     db: AsyncSession = Depends(get_db)
 ):
@@ -1482,7 +1481,7 @@ async def list_skills(
 
 @router.post("/skills/refresh")
 async def refresh_skills(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
 ):
     from agent.skill_registry import refresh_skill_registry
     count = refresh_skill_registry()
@@ -1523,7 +1522,7 @@ async def get_smtp_config_endpoint(
     current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """获取 SMTP 邮件外发服务器配置（admin 权限）"""
+    """获取 SMTP 邮件外发服务器配置（需查看权限）"""
     from infrastructure.core.email import get_smtp_config as _read
     config = await _read(db)
     return {
@@ -1539,10 +1538,10 @@ async def get_smtp_config_endpoint(
 @router.put("/smtp")
 async def update_smtp_config(
     config_update: dict,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """更新 SMTP 邮件外发服务器配置（super_admin 权限）"""
+    """更新 SMTP 邮件外发服务器配置（需单独授权）"""
     from infrastructure.core.email import get_smtp_config as _read
 
     current = await _read(db)
@@ -1580,7 +1579,7 @@ async def test_smtp_connection(
     current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """测试 SMTP 连通性（admin 权限）"""
+    """测试 SMTP 连通性（需邮件通道权限）"""
     from email.mime.text import MIMEText
 
     import aiosmtplib
@@ -1640,17 +1639,17 @@ async def test_smtp_connection(
 
 @router.get("/github-oauth", response_model=GitHubOAuthConfigResponse)
 async def get_github_oauth_config_endpoint(
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
-    """获取 GitHub OAuth 登录配置（仅超级管理员，Client Secret 脱敏）。"""
+    """获取 GitHub OAuth 登录配置（需系统查看权限，Client Secret 脱敏）。"""
     return await get_github_oauth_admin_view(db)
 
 
 @router.put("/github-oauth", response_model=GitHubOAuthConfigResponse)
 async def update_github_oauth_config_endpoint(
     payload: GitHubOAuthConfigUpdateRequest,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
+    current_user: Annotated[User, Depends(get_current_active_admin_user)],
     db: AsyncSession = Depends(get_db),
 ):
     """保存 GitHub OAuth 登录配置到 MySQL 控制面（Client Secret 加密落库）。"""
@@ -1664,7 +1663,7 @@ async def update_github_oauth_config_endpoint(
         allowed_orgs=payload.allowed_orgs,
     )
     logger.info(
-        "Super admin %s updated GitHub OAuth config (enabled=%s, orgs=%d)",
+        "Operator %s updated GitHub OAuth config (enabled=%s, orgs=%d)",
         current_user.username,
         updated["enabled"],
         len(updated["allowed_orgs"]),  # type: ignore[arg-type]

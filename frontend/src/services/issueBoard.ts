@@ -84,12 +84,12 @@ export interface IssueQuery {
   page_size?: number
 }
 
-export async function getIssueBoardOverview(days: number): Promise<IssueBoardOverview> {
-  const { data } = await api.get<IssueBoardOverview>('/issue-board/overview', { params: { days } })
+export async function getIssueBoardOverview(days: number, publicOnly = false): Promise<IssueBoardOverview> {
+  const { data } = await api.get<IssueBoardOverview>(publicOnly ? '/community/issues/overview' : '/issue-board/overview', { params: { days } })
   return data
 }
 
-export async function listIssueBoardIssues(params: IssueQuery): Promise<IssueBoardList> {
-  const { data } = await api.get<IssueBoardList>('/issue-board/issues', { params })
+export async function listIssueBoardIssues(params: IssueQuery, publicOnly = false): Promise<IssueBoardList> {
+  const { data } = await api.get<IssueBoardList>(publicOnly ? '/community/issues/list' : '/issue-board/issues', { params })
   return data
 }

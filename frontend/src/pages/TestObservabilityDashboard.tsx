@@ -1,3 +1,4 @@
+import { QueryFailure } from '../components/QueryFailure'
 import { memo, useCallback, useMemo, useState, useTransition } from 'react'
 import {
   App, Table, Space, Typography, Tabs, Tag, Button, Modal, Input, Select, Tooltip, Empty, InputNumber, Form, Checkbox, Switch,
@@ -130,13 +131,14 @@ const CASE_SORT_FIELD_MAP: Record<string, string> = {
   effective_suspected_test_issue_count: 'effective_suspected_test_issue_count',
 }
 
+type Suite = Pick<TestSuiteItem, 'suite_name' | 'hardware' | 'test_type' | 'card_count'> & { health_level?: string | null }
 const SUITE_COLUMNS = [
   { title: '套件', dataIndex: 'suite_name', key: 'suite_name', width: 200, ellipsis: true },
   { title: '硬件', dataIndex: 'hardware', key: 'hardware', width: 80, render: (hw: string | null) => hw ? <Tag>{hw}</Tag> : '—' },
   { title: '用例数', dataIndex: 'total_cases', key: 'total_cases', width: 80, align: 'right' as const },
   { title: '通过率', dataIndex: 'pass_rate', key: 'pass_rate', width: 80, align: 'right' as const, render: (r: number | null) => r != null ? `${Math.round(r * 100)}%` : '—' },
-  { title: '健康分', dataIndex: 'health_score', key: 'health_score', width: 80, align: 'right' as const, render: (s: number | null, record: TestSuiteItem) => <span style={{ color: getHealthColor(record.health_level), fontWeight: 600 }}>{s != null ? Math.round(s) : '—'}</span> },
-  { title: 'Flaky', dataIndex: 'flaky_cases', key: 'flaky_cases', width: 80, align: 'right' as const, render: (c: number) => c > 0 ? <Tag color="volcano">{c}</Tag> : '0' },
+  { title: '健康分', dataIndex: 'health_score', key: 'health_score', width: 80, align: 'right' as const, render: (s: number | null, record: Suite) => <span style={{ color: getHealthColor(record.health_level ?? null), fontWeight: 600 }}>{s != null ? Math.round(s) : '—'}</span> },
+  { title: 'Flaky', dataIndex: 'flaky_cases', key: 'flaky_cases', width: 80, align: 'right' as const, render: (c: number | null) => c == null ? '—' : c > 0 ? <Tag color="volcano">{c}</Tag> : '0' },
 ]
 
 const FLAKY_COLUMNS = [
@@ -399,8 +401,11 @@ interface TabActiveProps {
 }
 
 const OverviewTab = memo(function OverviewTab({ active }: TabActiveProps) {
-  const { data: overview, isLoading: overviewLoading, isFetching: overviewFetching } = useTestOverview(7, active)
-  const { data: suites, isLoading: suitesLoading, isFetching: suitesFetching } = useTestSuites(active)
+  const limited = !usePermissions()('test.read')
+  const overviewQuery = useTestOverview(7, active, limited)
+  const suiteQuery = useTestSuites(active, limited)
+  const { data: overview, isLoading: overviewLoading, isFetching: overviewFetching } = overviewQuery
+  const { data: suites, isLoading: suitesLoading, isFetching: suitesFetching } = suiteQuery
   const [activeResultKey, setActiveResultKey] = useState<string | null>(null)
 
   const healthItems = useMemo<ScoreArcItem[]>(() => {
@@ -508,6 +513,13 @@ const OverviewTab = memo(function OverviewTab({ active }: TabActiveProps) {
   const healthKpiTone = resolveThresholdKpiTone(overallScore)
   const passRateKpiTone = resolveThresholdKpiTone(passRatePct)
 
+  if (overviewQuery.isLoadingError || suiteQuery.isLoadingError) {
+    return <QueryFailure subject="测试概览" error={overviewQuery.error ?? suiteQuery.error}
+      retrying={overviewFetching || suitesFetching} onRetry={() => {
+        if (overviewQuery.isError) void overviewQuery.refetch()
+        if (suiteQuery.isError) void suiteQuery.refetch()
+      }} />
+  }
   return (
     <div className="ws-stack">
       {overviewLoading && !overview ? (
@@ -730,7 +742,7 @@ const OverviewTab = memo(function OverviewTab({ active }: TabActiveProps) {
               <div className="ws-table-scroll" role="region" tabIndex={0} aria-label="套件分布表格">
                 <Table
                   dataSource={suites}
-                  rowKey={(r: TestSuiteItem) => `${r.suite_name}-${r.hardware}`}
+                  rowKey={(r: TestSuiteItem) => JSON.stringify([r.suite_name, r.hardware, r.test_type, r.card_count])}
                   pagination={false}
                   columns={SUITE_COLUMNS}
                   scroll={{ x: 600 }}
@@ -1442,7 +1454,8 @@ const FailuresTab = memo(function FailuresTab({ active }: TabActiveProps) {
 
 function TestObservabilityDashboard() {
   const { message, modal } = App.useApp()
-  const canSync = usePermissions()('test.sync')
+  const can = usePermissions()
+  const canSync = can('test.sync')
 
   const [activeTab, setActiveTab] = useState('overview')
   const [renderedTab, setRenderedTab] = useState('overview')
@@ -1488,8 +1501,8 @@ function TestObservabilityDashboard() {
         className="workspace-tabs test-board-tabs"
         activeKey={activeTab}
         onChange={handleTabChange}
-        items={TAB_ITEMS}
-        tabBarExtraContent={(
+        items={can('test.read') ? TAB_ITEMS : TAB_ITEMS.filter(tab => tab.key === 'overview')}
+        tabBarExtraContent={canSync && (
           <Space wrap>
             <Tooltip title={!canSync ? '需要测试同步权限' : undefined}>
               <span>

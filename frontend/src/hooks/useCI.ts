@@ -1,5 +1,6 @@
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import * as ciApi from '../services/ci'
+import { usePermissions } from './usePermissions'
 
 /**
  * 获取 workflow 列表
@@ -31,18 +32,6 @@ export const useRuns = (params?: {
 }
 
 /**
- * 按 run_id 获取单个 CI 运行详情
- */
-export const useRunDetail = (runId: number | null) => {
-  const validRunId = runId !== null && Number.isSafeInteger(runId) && runId > 0 ? runId : null
-  return useQuery({
-    queryKey: ['ci-run-detail', validRunId],
-    queryFn: () => (validRunId ? ciApi.getRunById(validRunId) : Promise.resolve(null)),
-    enabled: validRunId !== null,
-  })
-}
-
-/**
  * 获取 Workflow Status 统一列表
  */
 export const useWorkflowStatusRuns = (params?: {
@@ -56,13 +45,17 @@ export const useWorkflowStatusRuns = (params?: {
   page?: number
   page_size?: number
 }, enabled = true) => {
+  const can = usePermissions()
+  const full = can('ci.workflow.read')
+  const source = full ? 'ci-workflow-status' : 'public-workflow-status'
   return useQuery({
-    queryKey: ['ci-workflow-status', params],
-    queryFn: () => ciApi.getWorkflowStatusRuns(params),
-    placeholderData: keepPreviousData,
+    queryKey: [source, params],
+    queryFn: () => ciApi.getWorkflowStatusRuns(params, !full),
+    select: full ? undefined : ciApi.publicWorkflowPage,
+    placeholderData: (previous, query) => query?.queryKey[0] === source ? previous : undefined,
     staleTime: 0,
     refetchOnMount: 'always',
-    enabled,
+    enabled: enabled && (full || can('ci.workflow.summary')),
   })
 }
 
@@ -75,13 +68,17 @@ export const useWorkflowStatusBranchCards = (params?: {
   branch?: string
   max_runs_per_workflow?: number
 }, enabled = true) => {
+  const can = usePermissions()
+  const full = can('ci.workflow.read')
+  const source = full ? 'ci-workflow-status-branch-cards' : 'public-workflow-branch-cards'
   return useQuery({
-    queryKey: ['ci-workflow-status-branch-cards', params],
-    queryFn: () => ciApi.getWorkflowStatusBranchCards(params),
-    placeholderData: keepPreviousData,
+    queryKey: [source, params],
+    queryFn: () => ciApi.getWorkflowStatusBranchCards(params, !full),
+    select: full ? undefined : ciApi.publicWorkflowCards,
+    placeholderData: (previous, query) => query?.queryKey[0] === source ? previous : undefined,
     staleTime: 0,
     refetchOnMount: 'always',
-    enabled,
+    enabled: enabled && (full || can('ci.workflow.summary')),
   })
 }
 
@@ -256,18 +253,6 @@ export const useCITrends = (params: {
   })
 }
 
-/**
- * 获取指定 run 的 jobs
- */
-export const useJobsByRun = (runId: number | null) => {
-  const validRunId = runId !== null && Number.isSafeInteger(runId) && runId > 0 ? runId : null
-  return useQuery({
-    queryKey: ['ci-jobs', validRunId],
-    queryFn: () => (validRunId ? ciApi.getJobsByRun(validRunId) : Promise.resolve([])),
-    enabled: validRunId !== null,
-  })
-}
-
 export const useJobs = (params?: {
   days?: number
   workflow_name?: string
@@ -286,17 +271,6 @@ export const useJobs = (params?: {
 }
 
 /**
- * 获取 job 详情
- */
-export const useJobDetail = (jobId: number | null) => {
-  return useQuery({
-    queryKey: ['ci-job-detail', jobId],
-    queryFn: () => jobId ? ciApi.getJobDetail(jobId) : Promise.resolve(null),
-    enabled: !!jobId,
-  })
-}
-
-/**
  * 手动触发数据同步
  */
 export const useSyncCI = () => {
@@ -309,8 +283,6 @@ export const useSyncCI = () => {
       queryClient.invalidateQueries({ queryKey: ['ci-runs'] })
       queryClient.invalidateQueries({ queryKey: ['ci-stats'] })
       queryClient.invalidateQueries({ queryKey: ['ci-trends'] })
-      queryClient.invalidateQueries({ queryKey: ['ci-jobs'] })
-      queryClient.invalidateQueries({ queryKey: ['ci-job-detail'] })
     },
   })
 }
@@ -597,11 +569,12 @@ export const useComprehensiveReport = (params?: {
   hardware?: string | null
   branch?: string | null
   collectRawLogs?: boolean
-}, enabled = true) => {
+}, enabled = true, limited = false) => {
+  const key = limited ? 'public-ci-report' : 'ci-comprehensive-report'
   return useQuery({
-    queryKey: ['ci-comprehensive-report', params],
-    queryFn: () => ciApi.getComprehensiveReport(params),
-    placeholderData: keepPreviousData,
+    queryKey: [key, params],
+    queryFn: () => ciApi.getComprehensiveReport(params, limited),
+    placeholderData: (previous, query) => query?.queryKey[0] === key ? previous : undefined,
     enabled,
     staleTime: 60 * 1000,
     refetchInterval: (query) => {

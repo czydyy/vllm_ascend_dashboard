@@ -19,7 +19,6 @@ from infrastructure.persistence.models import (
     CIWorkflowWatchConfig,
     DailyFailureRecord,
     JobFailureAnalysis,
-    JobOwner,
     ModelFoMapping,
     ModelFoMaster,
     NightlyTestCase,
@@ -70,7 +69,6 @@ def _create_sqlite_env():
         JobFailureAnalysis.__table__,
         BoardTestCase.__table__,
         BoardTestRun.__table__,
-        JobOwner.__table__,
         ModelFoMapping.__table__,
         ModelFoMaster.__table__,
         NightlyTestCase.__table__,
@@ -82,6 +80,40 @@ def _create_sqlite_env():
             tbl.create(conn, checkfirst=True)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     return engine, _AsyncSessionAdapter(factory())
+
+
+@pytest.mark.asyncio
+async def test_report_and_test_case_assignments_are_independent_of_legacy_job_contacts() -> None:
+    from test_board.test_board_service import TestBoardService
+
+    engine, db = _create_sqlite_env()
+    try:
+        now = datetime(2026, 12, 22, 6)
+        job = CIJob(
+            workflow_name="Demo-Nightly", job_name="test-inference-a3", job_id=90210, run_id=80610,
+            started_at=now - timedelta(minutes=2), completed_at=now, status="completed",
+            conclusion="failure", hardware="A3", duration_seconds=120, created_at=now, steps_data="[]",
+        )
+        db.add(job)
+        await db.flush()
+        board = TestBoardService(db)
+        metadata = {"test_suite": "smoke"}
+        case = await board._ensure_test_case({"test_name": "test_inference", "result": "failed"}, job, metadata)
+        assert (case.owner, case.owner_email) == (None, None)
+        case.owner, case.owner_email = "Manual", "manual@example.invalid"
+        await db.flush()
+        updated = await board._ensure_test_case({"test_name": "test_inference", "result": "passed"}, job, metadata)
+        assert updated.id == case.id
+        assert (updated.owner, updated.owner_email) == ("Manual", "manual@example.invalid")
+
+        request = ReportRequest(now - timedelta(days=1), now + timedelta(days=1), all_time=True)
+        items = await CIDailyReportBuilder(db)._build_failures([], [], [job], {}, {}, request)
+        assert len(items) == 1
+        assert items[0]["owner"] is None
+        assert items[0]["model_fo"] is None
+    finally:
+        await db.close()
+        engine.dispose()
 
 
 def test_parse_attempt_scalar_handles_json_variants() -> None:

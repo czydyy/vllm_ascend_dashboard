@@ -1,7 +1,7 @@
 import dayjs from 'dayjs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resolvePRFilters } from '../utils/prPipelineFilters'
-import { getBranches, getContributors, getKanban, getList, getMetrics, getOverview, getTrends } from './prPipeline'
+import { getActivity, getBranches, getContributors, getKanban, getList, getMetrics, getOverview, getTrends, getWorkQueue } from './prPipeline'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('./api', () => ({ default: { get } }))
@@ -16,6 +16,34 @@ beforeEach(() => {
 })
 
 describe('PR 流水线概览与效能指标', () => {
+  it('交付事件按各自时间下钻，待办只按目标分支和原因，评审协作沿用日期与分支', async () => {
+    await getActivity(selected, signal)
+    await getList({ scope: selected, date_basis: 'merged', state: 'merged' }, signal)
+    const queue = { base_branch: selected.base_branch, reason: 'ci_failed' as const, page: 1, page_size: 20 }
+    await getWorkQueue(queue, signal)
+    await getContributors(selected, signal, 'reviewer', 20, 20, undefined, 'avg_first_response_hours')
+    expect(get.mock.calls.map(([url, config]) => [url, config.params])).toEqual([
+      ['/pr-pipeline/activity', selected],
+      ['/pr-pipeline/list', { ...selected, state: 'merged', date_basis: 'merged' }],
+      ['/pr-pipeline/work-queue', queue],
+      ['/pr-pipeline/contributors', { ...selected, type: 'reviewer', skip: 20, limit: 20, sort_by: 'avg_first_response_hours' }],
+    ])
+  })
+
+  it('待办接口未部署时才兼容旧看板，权限和网络错误继续抛出', async () => {
+    const queue = { page: 1, page_size: 4 }
+    get.mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } })
+    expect(await getWorkQueue(queue, signal)).toBeNull()
+    for (const status of [401, 403, 500]) {
+      const error = { isAxiosError: true, response: { status } }
+      get.mockRejectedValueOnce(error)
+      await expect(getWorkQueue(queue, signal)).rejects.toBe(error)
+    }
+    get.mockRejectedValueOnce(new Error('offline'))
+    await expect(getWorkQueue(queue, signal)).rejects.toThrow('offline')
+    expect(get).toHaveBeenCalledTimes(5)
+  })
+
   it('快捷日期包含当天，按选择的创建日期与目标分支读取', async () => {
     const { scope } = resolvePRFilters({ preset: '7d', branches: ['release/1', 'main', 'main'] }, today)
     expect(scope).toEqual(selected)

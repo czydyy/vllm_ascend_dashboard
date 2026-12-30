@@ -302,13 +302,13 @@ export interface PaginatedResult<T> {
   page_size: number
 }
 
-export const getOverview = async (days: number = 7): Promise<TestOverview> => {
-  const response = await api.get<TestOverview>('/test-board/overview', { params: { days } })
+export const getOverview = async (days: number = 7, limited = false): Promise<TestOverview> => {
+  const response = await api.get<TestOverview>(limited ? '/community/tests/overview' : '/test-board/overview', { params: { days } })
   return response.data
 }
 
-export const getSuites = async (): Promise<TestSuiteItem[]> => {
-  const response = await api.get<TestSuiteItem[]>('/test-board/suites')
+export const getSuites = async (limited = false): Promise<TestSuiteItem[]> => {
+  const response = await api.get<TestSuiteItem[]>(limited ? '/community/tests/suites' : '/test-board/suites')
   return response.data
 }
 

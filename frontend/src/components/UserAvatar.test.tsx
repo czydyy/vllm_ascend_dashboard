@@ -272,8 +272,8 @@ describe('profile editing helpers', () => {
     expect(sanitizeAccountReturnPath('/admin/users?role=admin&q=alice')).toBe(
       '/admin/users?role=admin&q=alice',
     )
-    expect(sanitizeAccountReturnPath(' /ci/runs/42?view=summary#logs ')).toBe(
-      '/ci/runs/42?view=summary#logs',
+    expect(sanitizeAccountReturnPath(' /ci/workflow-status?view=branch#logs ')).toBe(
+      '/ci/workflow-status?view=branch#logs',
     )
 
     expect(sanitizeAccountReturnPath('https://evil.invalid/phish')).toBeNull()

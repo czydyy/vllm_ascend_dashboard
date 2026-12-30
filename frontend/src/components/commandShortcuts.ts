@@ -17,7 +17,7 @@ export interface EntityShortcut {
   path: string
   title: string
   subtitle: string
-  badge: 'PR' | 'Run' | 'Job' | 'Model'
+  badge: 'PR' | 'Model'
 }
 
 export type QuickActionId =
@@ -65,10 +65,9 @@ const ROUTE_KEYWORDS: Record<string, readonly string[]> = {
   '/main2main/upgrades': ['main2main', 'm2m', 'commit', 'tag', '升级', '适配', '版本'],
   '/main2main/bugfix': ['main2main', 'm2m', 'bugfix', '适配', '工单'],
   '/pr-pipeline': ['pr', 'pull request', 'pipeline', 'merge', '评审', '合入', '流水线'],
-  '/pr-pipeline/kanban': ['kanban', '阶段', 'CI 状态'],
+  '/pr-pipeline/kanban': ['kanban', '阶段看板', '阻塞', '待评审', 'CI 状态'],
   '/pr-pipeline/list': ['list', '筛选', '搜索'],
-  '/pr-pipeline/metrics': ['metrics', '评审耗时', '合入耗时', '周期', 'P50', 'P90'],
-  '/pr-pipeline/contributors': ['contributors', '贡献者', 'author', 'reviewer'],
+  '/pr-pipeline/metrics': ['metrics', '效能指标', '评审耗时', '合入耗时', '周期', 'P50', 'P90', '评审协作', '作者与评审人'],
   '/ci/config': ['ci', 'config', 'rule', 'workflow', '配置', '规则', '关注'],
   '/ci/daily-report': ['ci', 'report', 'daily', 'summary', '综合报告', '日报'],
   '/ci/nightly-cases': ['ci', 'nightly', 'cases', 'test', '夜间', '用例'],
@@ -88,7 +87,11 @@ const ROUTE_KEYWORDS: Record<string, readonly string[]> = {
   '/daily-pipeline/issue-tracking': ['daily', 'issue', 'tracking', 'bug', '问题', '跟踪'],
   '/daily-pipeline/agent-evaluation': ['daily', 'agent', 'evaluation', '评价'],
   '/release-management': ['release', 'artifact', 'build', 'wheel', '发布件', '发版'],
-  '/contributor-board': ['contributor', 'author', 'stats', '贡献者', '分析'],
+  '/contributor-board': ['contributor', 'author', 'stats', '贡献者', '分析', '四象限'],
+  '/contributor-board/ranking': ['ranking', 'reviewer', '排行榜', '作者', '评审人'],
+  '/contributor-board/reports': ['AI', '综合报告', '贡献报告'],
+  '/contributor-board/sync': ['贡献者同步', '历史回填'],
+  '/contributor-board/settings': ['权重', '评分快照', '分析设置'],
   '/test-board': ['test', 'observability', 'quality', 'coverage', '测试', '质量'],
   '/models': ['model', 'models', 'matrix', 'support', 'feature', 'llm', '模型', '验证', '支持矩阵', '互操作'],
   '/upstream-test': ['upstream', 'vllm', 'test', '上游', '测试'],
@@ -102,7 +105,6 @@ const ROUTE_KEYWORDS: Record<string, readonly string[]> = {
   '/admin/users/permissions': ['admin', 'permission', 'permissions', 'actions', 'auth', 'rbac', 'role', 'grant', '权限与授权', '权限中心', '权限', '授权', '角色', '矩阵'],
   '/admin/users/stats': ['admin', 'user', 'stats', 'analytics', 'usage', 'dau', 'active', '使用统计', '用户统计', '活跃', '统计'],
   '/admin/project-board-config': ['admin', 'project', 'board', 'config', '项目看板配置', '看板配置'],
-  '/admin/ci-board-config': ['admin', 'ci', 'board', 'config', 'CI 看板配置', '看板配置'],
   '/admin/model-board-config': ['admin', 'model', 'board', 'config', '模型看板配置', '看板配置'],
   '/admin/resource-dashboard-config': ['admin', 'resource', 'board', 'config', '资源看板配置', '看板配置'],
   '/admin/system': ['admin', 'system', 'config', 'settings', 'llm', 'sync', 'skills', '系统配置', '系统', '配置', '管理'],
@@ -185,28 +187,6 @@ function parseEntity(rawQuery: string): EntityShortcut | null {
     }
   }
 
-  const runExplicit = query.match(/^run[\s#/-]*(\d{5,15})$/i)
-  if (runExplicit) {
-    const id = runExplicit[1]
-    return {
-      path: `/ci/runs/${id}`,
-      title: `直达 CI Run #${id}`,
-      subtitle: `打开 Workflow 运行详情 (/ci/runs/${id})`,
-      badge: 'Run',
-    }
-  }
-
-  const jobExplicit = query.match(/^job[\s#/-]*(\d{4,15})$/i)
-  if (jobExplicit) {
-    const id = jobExplicit[1]
-    return {
-      path: `/ci/jobs/${id}`,
-      title: `直达 CI Job #${id}`,
-      subtitle: `打开 Job 执行详情 (/ci/jobs/${id})`,
-      badge: 'Job',
-    }
-  }
-
   const modelExplicit = query.match(/^model[\s#/-]*(\d{1,7})$/i)
   if (modelExplicit) {
     const id = modelExplicit[1]
@@ -215,18 +195,6 @@ function parseEntity(rawQuery: string): EntityShortcut | null {
       title: `直达模型 #${id}`,
       subtitle: `打开模型验证详情 (/models/${id})`,
       badge: 'Model',
-    }
-  }
-
-  // Bare 8-13 digit numbers match GitHub Actions Run IDs.
-  const bareRunId = query.match(/^(\d{8,13})$/)
-  if (bareRunId) {
-    const id = bareRunId[1]
-    return {
-      path: `/ci/runs/${id}`,
-      title: `直达 CI Run #${id}`,
-      subtitle: `打开 Workflow 运行详情 (/ci/runs/${id})`,
-      badge: 'Run',
     }
   }
 

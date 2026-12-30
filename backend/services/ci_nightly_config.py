@@ -465,6 +465,7 @@ async def _query_filtered_nightly_cases(
     keyword: str,
     fo_map: dict[str, str],
     pl_map: dict[str, str],
+    public_only: bool = False,
 ) -> tuple[list[str], str | None, list[Any], bool]:
     """Build coverage options, synced_at, and SQLAlchemy WHERE clauses for a Nightly branch."""
     coverage_options: list[str] = []
@@ -543,19 +544,22 @@ async def _query_filtered_nightly_cases(
                 NightlyTestCase.run_on_recipe.is_(True),
                 func.lower(NightlyTestCase.job_name + "-Recipe").contains(kw_filter, autoescape=True),
             ),
-            func.lower(func.coalesce(NightlyTestCase.test_model, "")).contains(
-                kw_filter, autoescape=True
-            ),
-            func.lower(func.coalesce(NightlyTestCase.model_fo, "")).contains(
-                kw_filter, autoescape=True
-            ),
-            func.lower(func.coalesce(NightlyTestCase.pl, "")).contains(
-                kw_filter, autoescape=True
-            ),
-            func.lower(func.coalesce(NightlyTestCase.runner_os, "")).contains(
-                kw_filter, autoescape=True
-            ),
         ]
+        if not public_only:
+            kw_clauses.extend([
+                func.lower(func.coalesce(NightlyTestCase.test_model, "")).contains(
+                    kw_filter, autoescape=True
+                ),
+                func.lower(func.coalesce(NightlyTestCase.model_fo, "")).contains(
+                    kw_filter, autoescape=True
+                ),
+                func.lower(func.coalesce(NightlyTestCase.pl, "")).contains(
+                    kw_filter, autoescape=True
+                ),
+                func.lower(func.coalesce(NightlyTestCase.runner_os, "")).contains(
+                    kw_filter, autoescape=True
+                ),
+            ])
         for cov_label, combos in combos_by_cov.items():
             if kw_filter in cov_label.lower():
                 for hw, sec, sz in combos:
@@ -590,6 +594,7 @@ async def get_nightly_config_cases(
     keyword: str = "",
     page: int = 1,
     page_size: int = 20,
+    public_only: bool = False,
 ) -> dict[str, Any]:
     """Read latest Nightly cases strictly from `nightly_test_cases` + `model_fo_mappings` with server-side filtering & pagination."""
     watch_cfg = await get_watch_config(db)
@@ -625,7 +630,7 @@ async def get_nightly_config_cases(
     else:
         ref = ""
 
-    fo_map, pl_map = await load_model_fo_and_pl_mappings(db)
+    fo_map, pl_map = ({}, {}) if public_only else await load_model_fo_and_pl_mappings(db)
     coverage_options, synced_at, where_clauses, empty_result = await _query_filtered_nightly_cases(
         db,
         ref=ref,
@@ -633,6 +638,7 @@ async def get_nightly_config_cases(
         keyword=keyword,
         fo_map=fo_map,
         pl_map=pl_map,
+        public_only=public_only,
     )
     total = 0
     paged_items: list[dict[str, Any]] = []

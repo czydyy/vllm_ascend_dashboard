@@ -74,12 +74,14 @@ async def test_duration_samples_use_the_creation_window_and_true_median(pipeline
     assert metrics.merge_hours == metrics.total_cycle_hours
     assert metrics.survival_distribution[2]["cumulative_percent"] == 100
 
-    start = datetime.now(UTC)
-    db.execute.return_value = SimpleNamespace(all=lambda: [
-        (i, start + timedelta(hours=i), start) for i in range(1, 11)
-    ])
-    db.execute.side_effect = None
-    sample = await service._percentile(db, [], "merged_at", "created_at")
+    start = datetime.now(UTC) - timedelta(days=1)
+    for i in range(1, 11):
+        await db.execute(PullRequest.__table__.insert().values(
+            pr_number=i, owner="demo", repo="median", title="Test", author="author",
+            state="merged", created_at=start, merged_at=start + timedelta(hours=i),
+        ))
+    sample = (await service.get_metrics(db, "demo", "median", days=7)).total_cycle_hours
+    assert sample.count == 10
     assert (sample.p50, sample.p90) == (5.5, 9.0)
 
 

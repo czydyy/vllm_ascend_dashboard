@@ -215,7 +215,9 @@ function RunQuickActions({
   onRerunFailedJobs: (run: WorkflowStatusRun) => void
   extra?: React.ReactNode
 }) {
-  const canRefresh = usePermissions()('ci.workflow.refresh')
+  const can = usePermissions()
+  const canRefresh = can('ci.workflow.refresh')
+  if (!can('ci.workflow.read')) return null
   const isSucceeded = run.status === 'completed' && run.conclusion === 'success'
   const hasFailures = (run.cases?.failure ?? 0) > 0
     || run.conclusion === 'failure'
@@ -232,15 +234,15 @@ function RunQuickActions({
 
   return (
     <Space size={4} wrap onClick={(e) => e.stopPropagation()}>
-      <Button
+      {canRefresh && <Button
         size="small"
-        disabled={!canRefresh || isSucceeded}
+        disabled={isSucceeded}
         loading={refreshingRunId === run.run_id}
         onClick={() => onRefreshRun(run)}
       >
         Update
-      </Button>
-      {canRerun ? (
+      </Button>}
+      {can('ci.workflow.rerun_failed') && (canRerun ? (
         <Popconfirm
           title={`确认重跑 Run #${run.run_id} 的失败用例？`}
           description="将联动 Actions 提交重跑，并在操作日志留痕。"
@@ -264,7 +266,7 @@ function RunQuickActions({
             </Button>
           </span>
         </Tooltip>
-      )}
+      ))}
       {extra}
     </Space>
   )
@@ -493,10 +495,12 @@ export default function WorkflowBranchCardsView({
   onRefreshRun,
   onRerunFailedJobs,
 }: WorkflowBranchCardsViewProps) {
-  const canArchive = usePermissions()('ci.workflow.archive')
+  const can = usePermissions()
+  const canArchive = can('ci.workflow.archive')
+  const full = can('ci.workflow.read')
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set())
   const [expandedOfflinedBranches, setExpandedOfflinedBranches] = useState<Set<string>>(() => new Set())
-  const [overrides, setOverrides] = useState<BranchWorkflowOverrideMap>(() => loadBranchOverrides())
+  const [overrides, setOverrides] = useState<BranchWorkflowOverrideMap>(() => full ? loadBranchOverrides() : {})
   const [archivingCard, setArchivingCard] = useState<{
     branch: string
     isCustomBranch: boolean
@@ -512,8 +516,8 @@ export default function WorkflowBranchCardsView({
   const createArchiveMutation = useCreateWorkflowBranchArchive()
 
   useEffect(() => {
-    saveBranchOverrides(overrides)
-  }, [overrides])
+    if (full) saveBranchOverrides(overrides)
+  }, [full, overrides])
 
   const toggleExpand = (key: string) => {
     setExpandedKeys((prev) => {
@@ -695,11 +699,11 @@ export default function WorkflowBranchCardsView({
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description="尚未在「Workflow 规则」中开启任何「参与聚合」开关"
           >
-            <Link to="/ci/config?tab=rules">
+            {can('ci.config.read') && <Link to="/ci/config?tab=rules">
               <Button type="primary" icon={<SettingOutlined />}>
                 前往配置规则
               </Button>
-            </Link>
+            </Link>}
           </Empty>
         </div>
       </section>

@@ -1,3 +1,4 @@
+import { QueryFailure } from '../components/QueryFailure'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Tabs, Table, Statistic, Row, Col, Tag, Empty, Typography, Select, message, Button, Input, Space, Alert, Modal, Breadcrumb, Tooltip, Popover } from 'antd'
@@ -1112,6 +1113,7 @@ function DrillModal({
 
 function CodeMetricsBoard() {
   const can = usePermissions()
+  const full = can('code.read')
   const canDetail = can('code.detail')
   const canSync = can('code.sync')
   const ct = useChartTheme()
@@ -1137,50 +1139,54 @@ function CodeMetricsBoard() {
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [fileFunctions, setFileFunctions] = useState<Awaited<ReturnType<typeof getFileComplexity>>['items']>([])
 
+  const overviewKey = full ? 'code-metrics-overview' : 'public-code-overview'
+  const trendsKey = full ? 'code-metrics-trends' : 'public-code-trends'
+  const derivedKey = full ? 'code-metrics-derived' : 'public-code-derived'
   const alertsQuery = useQuery({
+    enabled: full,
     queryKey: ['code-metrics-alerts'],
     queryFn: () => getAlerts().then(r => r.alerts),
   })
   const overviewQuery = useQuery({
-    queryKey: ['code-metrics-overview', period],
-    queryFn: () => getOverview(period),
+    queryKey: [overviewKey, period],
+    queryFn: () => getOverview(period, !full),
     enabled: activeTab === 'overview',
-    placeholderData: keepPreviousData,
+    placeholderData: (prev, query) => query?.queryKey[0] === overviewKey ? prev : undefined,
   })
   const derivedQuery = useQuery({
-    queryKey: ['code-metrics-derived', period],
-    queryFn: () => getDerivedMetrics(period),
+    queryKey: [derivedKey, period],
+    queryFn: () => getDerivedMetrics(period, !full),
     enabled: activeTab === 'overview',
-    placeholderData: keepPreviousData,
+    placeholderData: (prev, query) => query?.queryKey[0] === derivedKey ? prev : undefined,
   })
   const complexityQuery = useQuery({
     queryKey: ['code-metrics-complexity'],
     queryFn: () => getComplexity(100).then(r => r.items),
-    enabled: activeTab === 'complexity',
+    enabled: full && activeTab === 'complexity',
     placeholderData: keepPreviousData,
   })
   const duplicationQuery = useQuery({
     queryKey: ['code-metrics-duplication'],
     queryFn: () => getDuplication(100).then(r => r.items),
-    enabled: activeTab === 'duplication',
+    enabled: full && activeTab === 'duplication',
     placeholderData: keepPreviousData,
   })
   const heatmapQuery = useQuery({
     queryKey: ['code-metrics-heatmap'],
     queryFn: () => getHeatmap(50).then(r => r.items),
-    enabled: activeTab === 'heatmap',
+    enabled: full && activeTab === 'heatmap',
     placeholderData: keepPreviousData,
   })
   const trendsQuery = useQuery({
-    queryKey: ['code-metrics-trends', period],
-    queryFn: () => getTrends(period).then(r => r.items),
+    queryKey: [trendsKey, period],
+    queryFn: () => getTrends(period, !full).then(r => r.items),
     enabled: activeTab === 'trends',
-    placeholderData: keepPreviousData,
+    placeholderData: (prev, query) => query?.queryKey[0] === trendsKey ? prev : undefined,
   })
   const ciCorrelationQuery = useQuery({
     queryKey: ['code-metrics-ci-correlation', period],
     queryFn: () => getCICorrelation(period).then(r => r.items),
-    enabled: activeTab === 'ci-correlation',
+    enabled: full && activeTab === 'ci-correlation',
     placeholderData: keepPreviousData,
   })
 
@@ -1204,9 +1210,9 @@ function CodeMetricsBoard() {
     ciCorrelationQuery.isError,
   ])
 
-  const alerts = alertsQuery.data ?? []
-  const overview = overviewQuery.data ?? null
-  const derived = derivedQuery.data ?? null
+  const alerts = full ? alertsQuery.data ?? [] : []
+  const overview = overviewQuery.data
+  const derived = derivedQuery.data
   const complexity = useMemo(() => complexityQuery.data ?? [], [complexityQuery.data])
   const duplication = useMemo(() => duplicationQuery.data ?? [], [duplicationQuery.data])
   const heatmap = useMemo(() => heatmapQuery.data ?? [], [heatmapQuery.data])
@@ -1751,8 +1757,8 @@ function CodeMetricsBoard() {
     [compareResult?.a?.tag, compareResult?.b?.tag],
   )
 
-  const renderDrillMetric = (title: string, value: number, hint: string, drillTitle: string, view: DrillView) => {
-    const metric = <Statistic title={title} value={value} />
+  const renderDrillMetric = (title: string, value: number | null | undefined, hint: string, drillTitle: string, view: DrillView) => {
+    const metric = <Statistic title={title} value={value ?? '—'} />
     if (!canDetail) return <div className="ws-kpi-item ws-kpi-item--quiet">{metric}</div>
     return (
       <button
@@ -1770,7 +1776,7 @@ function CodeMetricsBoard() {
     const healthScoreVal = overview?.health_score ?? null
     const healthGrade =
       healthScoreVal === null ? undefined : healthScoreVal >= 80 ? '健康' : healthScoreVal >= 60 ? '需关注' : '告警'
-    const ccHugeCount = overview?.metrics?.cc_huge_count || 0
+    const ccHugeCount = overviewQuery.data?.metrics?.cc_huge_count || 0
     const dupRatio = overview?.metrics?.dup_ratio || 0
 
     return (
@@ -1806,13 +1812,14 @@ function CodeMetricsBoard() {
                   健康度评分
                 </span>
                 <span className="ws-kpi-value">
-                  {overview.health_score || 0}
+                  {overview.health_score ?? '—'}
                   <span className="cm-kpi-suffix">/100</span>
                 </span>
               </div>
-              {renderDrillMetric('代码行数', overview.metrics?.total_loc || 0, '点击查看语言/模块分布', '代码行数分布', { kind: 'loc-breakdown' })}
-              {renderDrillMetric('函数总数', overview.metrics?.total_functions || 0, '点击查看函数列表', '函数总数明细', { kind: 'functions' })}
-              {renderDrillMetric('文件总数', overview.metrics?.total_files || 0, '点击查看文件列表', '文件总数明细', { kind: 'files' })}
+              {renderDrillMetric('代码行数', overview.metrics?.total_loc, '点击查看语言/模块分布', '代码行数分布', { kind: 'loc-breakdown' })}
+              {renderDrillMetric('函数总数', overview.metrics?.total_functions, '点击查看函数列表', '函数总数明细', { kind: 'functions' })}
+              {renderDrillMetric('文件总数', overview.metrics?.total_files, '点击查看文件列表', '文件总数明细', { kind: 'files' })}
+              {full ? <>
               <button
                 type="button"
                 className={`ws-kpi-item ws-kpi-item--interactive ${ccHugeCount > 0 ? 'ws-kpi-item--danger' : 'ws-kpi-item--quiet'}`}
@@ -1872,6 +1879,10 @@ function CodeMetricsBoard() {
                   <span className="cm-kpi-suffix">%</span>
                 </span>
               </button>
+              </> : <>
+                <div className="ws-kpi-item"><Statistic title="超大复杂度函数" value={overview.metrics?.cc_huge_count ?? '—'} /></div>
+                <div className="ws-kpi-item"><Statistic title="重复率" value={overview.metrics?.dup_ratio == null ? '—' : `${overview.metrics.dup_ratio.toFixed(2)}%`} /></div>
+              </>}
             </section>
 
             <div className="ws-bento-5-7 ws-bento-align-start">
@@ -2021,16 +2032,16 @@ function CodeMetricsBoard() {
             </div>
             <div className="ws-section-body">
               <div className="ws-kpi-band ws-kpi-band--cols-5 cm-embedded-kpi-band" aria-label="更多代码质量指标">
-                <Statistic title="平均复杂度" value={overview.metrics?.cc_per_method || 0} precision={1} />
-                <Statistic title="最大复杂度" value={overview.metrics?.cc_maximum || 0} />
-                <Statistic title="重复块数" value={overview.metrics?.dup_blocks || 0} />
-                <Statistic title="Lint 错误" value={overview.metrics?.lint_errors || 0} />
+                <Statistic title="平均复杂度" value={overviewQuery.data?.metrics?.cc_per_method || 0} precision={1} />
+                <Statistic title="最大复杂度" value={overviewQuery.data?.metrics?.cc_maximum || 0} />
+                <Statistic title="重复块数" value={overviewQuery.data?.metrics?.dup_blocks || 0} />
+                <Statistic title="Lint 错误" value={overviewQuery.data?.metrics?.lint_errors || 0} />
                 <button
                   type="button"
                   className="ws-kpi-item ws-kpi-item--interactive"
                   onClick={() => {
-                    const todoCount = overview.metrics?.todo_count || 0
-                    const fixmeCount = overview.metrics?.fixme_count || 0
+                    const todoCount = overviewQuery.data?.metrics?.todo_count || 0
+                    const fixmeCount = overviewQuery.data?.metrics?.fixme_count || 0
                     setDetailModal({
                       visible: true,
                       title: 'TODO / FIXME 统计',
@@ -2044,7 +2055,7 @@ function CodeMetricsBoard() {
                     })
                   }}
                 >
-                  <Statistic title="TODO/FIXME" value={(overview.metrics?.todo_count || 0) + (overview.metrics?.fixme_count || 0)} />
+                  <Statistic title="TODO/FIXME" value={(overviewQuery.data?.metrics?.todo_count || 0) + (overviewQuery.data?.metrics?.fixme_count || 0)} />
                   <Text type="secondary" style={{ fontSize: 12 }}>点击查看明细</Text>
                 </button>
               </div>
@@ -2318,7 +2329,7 @@ function CodeMetricsBoard() {
           />
         </div>
         <div className="ws-command-bar__end">
-          <Text type="secondary">点击图表数据点查看快照详情</Text>
+          {full && <Text type="secondary">点击图表数据点查看快照详情</Text>}
         </div>
       </div>
       {trendsQuery.isLoading && trends.length === 0 ? (
@@ -2338,7 +2349,7 @@ function CodeMetricsBoard() {
                 <div className="ws-chart-stage">
                   <ResponsiveContainer width="100%" height={280}>
                     <LineChart data={trends} onClick={(e) => {
-                      if (e && e.activePayload && e.activePayload[0]) {
+                      if (full && e && e.activePayload && e.activePayload[0]) {
                         openTrendSnapshotModal(e.activePayload[0].payload as TrendItem)
                       }
                     }}>
@@ -2371,7 +2382,7 @@ function CodeMetricsBoard() {
                 <div className="ws-chart-stage">
                   <ResponsiveContainer width="100%" height={280}>
                     <LineChart data={trends} onClick={(e) => {
-                      if (e && e.activePayload && e.activePayload[0]) {
+                      if (full && e && e.activePayload && e.activePayload[0]) {
                         openTrendSnapshotModal(e.activePayload[0].payload as TrendItem)
                       }
                     }}>
@@ -2523,6 +2534,11 @@ function CodeMetricsBoard() {
 
   const canExport = can('code.export')
 
+  const failedQuery = activeTab === 'trends' ? trendsQuery : activeTab === 'overview' ? overviewQuery : null
+  if (failedQuery?.isLoadingError) {
+    return <QueryFailure subject="代码健康" error={failedQuery.error} retrying={failedQuery.isFetching} onRetry={failedQuery.refetch} />
+  }
+
   return (
     <div className="cm-page ws-container-scope ws-stack">
       {alerts.length > 0 && (
@@ -2546,7 +2562,7 @@ function CodeMetricsBoard() {
         className="workspace-tabs"
         activeKey={activeTab}
         onChange={setActiveTab}
-        items={tabItems}
+        items={full ? tabItems : tabItems.filter(tab => tab.key === 'overview' || tab.key === 'trends')}
         tabBarExtraContent={(canSync || canExport) ? (
           <Space size={8}>
             {canSync && (

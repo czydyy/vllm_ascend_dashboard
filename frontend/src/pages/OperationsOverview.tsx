@@ -93,21 +93,20 @@ function RunLink({ url, name }: { url: string | null; name: string }) {
   )
 }
 
-function WorkflowCard({ result, details }: { result: WorkflowLatestResult; details: boolean }) {
+function WorkflowCard({ result, statusPath }: { result: WorkflowLatestResult; statusPath?: string }) {
   const { workflow_name: name, hardware, latest_run: run } = result
   const tone = !run ? '' : blocked.has(run.conclusion ?? '') ? 'is-risk'
     : run.conclusion === 'success' ? 'is-pass' : run.conclusion === 'cancelled' ? 'is-warn' : 'is-active'
-  const runPath = run && details ? `/ci/runs/${run.run_id}` : undefined
   return (
     <article className={`ws-section-card ops-result ${tone}`.trim()}>
       <header>
         <span className="ops-status-dot" aria-hidden />
         <h3>
-          {runPath ? (
+          {run && statusPath ? (
             <Link
-              to={runPath}
-              onMouseEnter={() => preloadRoute(runPath)}
-              onFocus={() => preloadRoute(runPath)}
+              to={statusPath}
+              onMouseEnter={() => preloadRoute(statusPath)}
+              onFocus={() => preloadRoute(statusPath)}
             >
               {name}
             </Link>
@@ -397,7 +396,7 @@ function OverviewContent({ can }: { can: Can }) {
             </div>
             <Results query={ci} subject="CI 最新结果" empty="暂无已启用的 Workflow"
               gridClassName="ops-results--ci"
-              render={item => <WorkflowCard key={item.workflow_name} result={item} details={fullCI} />} />
+              render={item => <WorkflowCard key={item.workflow_name} result={item} statusPath={ciPath} />} />
           </section>
 
           <section aria-labelledby="ops-models">

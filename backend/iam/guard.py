@@ -65,12 +65,13 @@ async def authorize_request(request: Request, db: DbSession) -> None:
     access = await effective_access(db, user)
     request.state.grants = frozenset(access["permissions"])
     require(request, code)
-    if request.method not in {"GET", "HEAD"} and PERMISSIONS[code]["level"] == "S":
+    rule = PERMISSIONS[code]
+    if request.method not in {"GET", "HEAD"} and (rule["level"] == "S" or rule.get("recent_login")):
         auth_time = getattr(request.state, "auth_time", 0)
         if type(auth_time) is not int or not 0 <= int(time.time()) - auth_time <= RECENT_LOGIN_SECONDS:
             logger.warning("Reauthentication required: actor_id=%s permission=%s", user.id, code)
             raise HTTPException(428, "此操作需在重新登录后 15 分钟内确认，未执行变更")
     # Existing admin-only dependencies continue to reject unclassified calls.
     # Delegation is allowed only for explicitly delegable operations.
-    request.state.delegated = PERMISSIONS[code]["level"] in {"O", "D"}
+    request.state.delegated = rule["level"] in {"O", "D", "G"}
     request.state.authorization_version = access["authorization_version"]

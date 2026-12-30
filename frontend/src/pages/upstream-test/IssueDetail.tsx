@@ -21,7 +21,7 @@ export default function UpstreamIssueDetail() {
 
   const overviewQuery = useQuery({
     queryKey: ['upstream-test', 'overview'],
-    queryFn: getUpstreamOverview,
+    queryFn: () => getUpstreamOverview(),
   })
   const summary = overviewQuery.data?.issues?.summary || {}
 

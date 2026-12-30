@@ -36,7 +36,7 @@ __all__ = [
     "DailyFailureRecord", "DailyPipelineTestCase", "DailyPipelineScheduledTask", "DailyPipelineConfig",
     "DailyPipelineTriggerHistory", "DailyPipelineCollectionRun",
     "DailyPipelineCollectionNode", "DailyPipelineMergedPR", "GitHubOperation",
-    "WorkflowConfig", "PerformanceData", "JobOwner", "NightlyTestCase", "ModelFoMapping", "ModelFoMaster",
+    "WorkflowConfig", "PerformanceData", "NightlyTestCase", "ModelFoMapping", "ModelFoMaster",
     "ModelSyncConfig", "ProjectDashboardConfig", "Main2MainUpgrade", "KubernetesClusterConfig",
     "DailyPR", "DailyIssue", "DailyCommit", "DailySummary", "LLMProviderConfig",
     "DailyReportHistory", "ResourceNpuMetrics", "JobFailureAnalysis", "CIAnalysisEvaluation",
@@ -535,27 +535,6 @@ class PerformanceData(Base):
     created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
 
 
-class JobOwner(Base):
-    """Job 责任人配置表"""
-    __tablename__ = "job_owners"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    workflow_name = Column(String(100), nullable=False, index=True)  # workflow 名称
-    job_name = Column(String(500), nullable=False, index=True)  # job 名称
-    display_name = Column(String(200))  # Job 显示名（可选）
-    owner = Column(String(100), nullable=False)  # 责任人姓名
-    email = Column(String(100))  # 责任人邮箱（可选）
-    notes = Column(String(500))  # 备注信息（可选）
-    is_hidden = Column(Boolean, default=False, index=True)  # 是否隐藏
-    created_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
-    updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
-
-    # 唯一约束：workflow_name + job_name 组合唯一
-    __table_args__ = (
-        UniqueConstraint('workflow_name', 'job_name', name='uq_job_owner_workflow_job'),
-    )
-
-
 class DailyPipelineConfig(Base):
     __tablename__ = "daily_pipeline_config"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
@@ -718,8 +697,7 @@ class ModelFoMaster(Base):
     """模型-FO 映射主库。
 
     由团队通过 Excel 批量导入维护，承载 Suite / 节点类型 / yaml / 模型 /
-    覆盖机型 / 模型FO 六元组。CI 模块（每日综合报告 / Job 详情 / 失败记录）
-    在 owner / model_fo 缺失时按本表 fallback 查询。
+    覆盖机型 / 模型FO 六元组。每日综合报告和失败记录在缺少模型 FO 时查本表。
 
     唯一约束：(suite, node_type, test_yaml)。model_name 允许重复
     （同一模型可出现在多个 suite / 节点 / yaml 下）。

@@ -610,8 +610,13 @@ def _resolve_job_steps_data(
 class CIDailyReportBuilder:
     """Build the structural data for the CI daily comprehensive report."""
 
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, *, run_scope: tuple[Any, ...] = ()):
         self.db = db
+        self.run_scope = run_scope
+        self.record_scope = (
+            (DailyFailureRecord.run_id.in_(select(CIResult.run_id).where(*run_scope, CIResult.deleted_at.is_(None))),)
+            if run_scope else ()
+        )
 
     async def _query_deleted_scope(
         self,
@@ -882,7 +887,7 @@ class CIDailyReportBuilder:
             watch_config_has_custom_tracking_branches,
         )
 
-        stmt = select(CIResult).where(CIResult.deleted_at.is_(None))
+        stmt = select(CIResult).where(CIResult.deleted_at.is_(None), *self.run_scope)
         if not request.all_time:
             stmt = stmt.where(
                 CIResult.started_at >= request.start_utc,
@@ -1027,7 +1032,7 @@ class CIDailyReportBuilder:
         *,
         deleted_run_ids: set[int] | None = None,
     ) -> list[DailyFailureRecord]:
-        stmt = select(DailyFailureRecord).where(DailyFailureRecord.deleted_at.is_(None))
+        stmt = select(DailyFailureRecord).where(DailyFailureRecord.deleted_at.is_(None), *self.record_scope)
         if not request.all_time:
             start_utc, end_utc = request.start_utc, request.end_utc
             # 宽泛日期范围（覆盖跨午夜窗口），再用时间戳二次过滤
@@ -1171,6 +1176,7 @@ class CIDailyReportBuilder:
             .join(CIResult, CIResult.run_id == CIJob.run_id)
             .where(
                 CIResult.deleted_at.is_(None),
+                *self.run_scope,
                 CIJob.workflow_name.in_(list(wf_names)),
                 CIJob.job_name.in_(list(job_names)),
                 CIJob.conclusion.in_(executed_conclusions),
@@ -1251,25 +1257,6 @@ class CIDailyReportBuilder:
             and base < started <= base + RERUN_WINDOW
         ]
         return max(newer, key=self._job_started) if newer else None
-
-    async def _query_job_owners(self, pairs: set[tuple[str, str]]) -> list[tuple[str, str, str, str | None]]:
-        """批量查 JobOwner，按 (workflow_name, job_name) 取责任人。
-        返回 [(workflow_name, job_name, owner, email), ...]"""
-        if not pairs:
-            return []
-        from infrastructure.persistence.models import JobOwner
-
-        wf_names = {wf for wf, _ in pairs}
-        jn_names = {jn for _, jn in pairs}
-        stmt = select(
-            JobOwner.workflow_name, JobOwner.job_name, JobOwner.owner, JobOwner.email
-        ).where(
-            JobOwner.workflow_name.in_(list(wf_names)),
-            JobOwner.job_name.in_(list(jn_names)),
-            JobOwner.is_hidden.is_(False),
-        )
-        result = await self.db.execute(stmt)
-        return [r for r in result.all() if (r[0], r[1]) in pairs]
 
     async def _query_model_fo_master(
         self,
@@ -1433,17 +1420,6 @@ class CIDailyReportBuilder:
         # 实时关联 Nightly 用例与 model_fo_mappings，与「每日失败追踪」口径 100% 一致
         live_fo_map, nightly_fo_by_case, nightly_case_names = await self._load_live_fo_lookup()
 
-        owner_pairs = set()
-        for rec in failure_records:
-            owner_pairs.add((rec.workflow_name, rec.job_name))
-        for job in failed_jobs:
-            owner_pairs.add((job.workflow_name, job.job_name))
-        owner_map: dict[tuple[str, str], str] = {}
-        if owner_pairs:
-            owners = await self._query_job_owners(owner_pairs)
-            for (wf, jn, owner, _email) in owners:
-                owner_map[(wf, jn)] = owner
-
         master_test_yamls: set[str] = set()
         master_model_names: set[str] = set()
         for rec in failure_records:
@@ -1481,8 +1457,6 @@ class CIDailyReportBuilder:
         steps_data_by_job_id = await self._query_job_steps_data(steps_job_ids)
 
         def _resolve_live_fo(
-            wf: str,
-            jn: str,
             case_name: str | None,
             model_fo_direct: str | None,
             test_model: str | None,
@@ -1496,9 +1470,6 @@ class CIDailyReportBuilder:
                     return model_fo_direct or None
             if model_fo_direct:
                 return model_fo_direct
-            owner = owner_map.get((wf, jn))
-            if owner:
-                return owner
             mn, ty = _parse_model_and_yaml(test_model)
             return self._lookup_model_fo(master_map, ty, mn) or None
 
@@ -1546,10 +1517,8 @@ class CIDailyReportBuilder:
                 or _parse_model_and_yaml(model_name)[0]
                 or rec.job_name
             )
-            resolved_fo = _resolve_live_fo(
-                rec.workflow_name, rec.job_name, case_name, rec.model_fo, model_name,
-            )
-            owner = rec.owner or resolved_fo or owner_map.get((rec.workflow_name, rec.job_name))
+            resolved_fo = _resolve_live_fo(case_name, rec.model_fo, model_name)
+            owner = rec.owner or resolved_fo
 
             items.append(self._failure_item(
                 id=rec.id,
@@ -1625,8 +1594,7 @@ class CIDailyReportBuilder:
                 or _parse_model_and_yaml(job_test_model)[0]
                 or job.job_name
             )
-            resolved_fo = _resolve_live_fo(job.workflow_name, job.job_name, case_name, None, job_test_model)
-            owner = resolved_fo or owner_map.get((job.workflow_name, job.job_name))
+            resolved_fo = _resolve_live_fo(case_name, None, job_test_model)
             job_steps_data = _resolve_job_steps_data(job, steps_data_by_job_id)
             failed_step = _extract_first_failed_step(job_steps_data)
             if not job.job_id and job.run_id in seen_run:
@@ -1648,7 +1616,7 @@ class CIDailyReportBuilder:
                 model_fo=resolved_fo,
                 deployment_type=None,
                 hardware=job.hardware or (run.hardware if run else None) or "未知",
-                owner=owner,
+                owner=resolved_fo,
                 failed_step=failed_step,
                 steps_data=job_steps_data,
                 job=job,
@@ -2577,25 +2545,25 @@ class CIDailyReportBuilder:
     async def _query_filter_options(self) -> dict[str, list[str]]:
         run_hws = (
             await self.db.execute(
-                select(CIResult.hardware).where(CIResult.deleted_at.is_(None)).distinct()
+                select(CIResult.hardware).where(CIResult.deleted_at.is_(None), *self.run_scope).distinct()
             )
         ).scalars().all()
         rec_hws = (
             await self.db.execute(
                 select(DailyFailureRecord.hardware)
-                .where(DailyFailureRecord.deleted_at.is_(None))
+                .where(DailyFailureRecord.deleted_at.is_(None), *self.record_scope)
                 .distinct()
             )
         ).scalars().all()
         run_brs = (
             await self.db.execute(
-                select(CIResult.branch).where(CIResult.deleted_at.is_(None)).distinct()
+                select(CIResult.branch).where(CIResult.deleted_at.is_(None), *self.run_scope).distinct()
             )
         ).scalars().all()
         rec_brs = (
             await self.db.execute(
                 select(DailyFailureRecord.source_branch)
-                .where(DailyFailureRecord.deleted_at.is_(None))
+                .where(DailyFailureRecord.deleted_at.is_(None), *self.record_scope)
                 .distinct()
             )
         ).scalars().all()

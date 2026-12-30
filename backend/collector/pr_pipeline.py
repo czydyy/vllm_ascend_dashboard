@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.clients.github_client import GitHubAPIError, GitHubClient, GitHubRateLimitError
 from infrastructure.persistence.models import CIResult, ProjectDashboardConfig, PullRequest
+from pr_pipeline.rules import CI_FAILED_STATUSES, CI_RUNNING_STATUSES, reviewer_login
 
 logger = logging.getLogger(__name__)
 
@@ -38,169 +39,124 @@ class PRPipelineCollector:
         lookback_minutes: int = 15,
     ) -> int:
         now = datetime.now(UTC)
-        state_doc: dict[str, Any] | None = None
-        state_key = f"{owner}/{repo}"
-        if incremental:
-            state_doc = await self._load_sync_state()
-            state = state_doc.get(state_key, {}) if state_doc else {}
-            watermark = self._parse_datetime(state.get("source_updated_at"))
-            previous_batch_limited = bool(state.get("last_sync_limited"))
+        if not incremental:
+            start = since or now - timedelta(days=days_back)
+            prs = await self.github.get_pull_requests_by_date_range(owner, repo, start, now)
+            return await self._collect_batch(owner, repo, prs)
+
+        state_doc = await self._load_sync_state()
+        key = f"{owner}/{repo}"
+        previous = state_doc.get(key, {})
+        overlap = timedelta(minutes=max(0, lookback_minutes))
+        watermark = self._parse_datetime(previous.get("source_updated_at"))
+        pending = previous.get("pending") or {}
+        start = self._parse_datetime(pending.get("start"))
+        end = self._parse_datetime(pending.get("end")) or now
+        before = self._parse_datetime(pending.get("before"))
+        if start is None:
+            start = since or now - timedelta(days=days_back)
             if watermark:
-                if previous_batch_limited:
-                    # Continue a capped backlog from the oldest processed
-                    # item.  The API cursor is exclusive, so the same page is
-                    # not returned on every 30-minute run.
-                    since = now - timedelta(days=days_back)
-                else:
-                    since = watermark - timedelta(minutes=max(0, lookback_minutes))
-                logger.info(
-                    "Incremental PR sync for %s/%s from watermark %s (lookback=%dm)",
-                    owner,
-                    repo,
-                    watermark.isoformat(),
-                    lookback_minutes,
-                )
-            elif since is None:
-                since = now - timedelta(days=days_back)
-                logger.info(
-                    "Initial incremental PR sync for %s/%s: %d-day backfill",
-                    owner,
-                    repo,
-                    days_back,
-                )
-            prs = await self.github.get_pull_requests_by_updated_range(
-                owner,
-                repo,
-                since,
-                now,
-                max_items=max_items,
-                resume_before=watermark if previous_batch_limited else None,
-            )
-        else:
-            if since is None:
-                since = now - timedelta(days=days_back)
-            prs = await self.github.get_pull_requests_by_date_range(owner, repo, since, now)
+                # Legacy capped runs stored the oldest item as their watermark.
+                # Replay that range once rather than treating it as complete.
+                start = min(start, watermark - overlap) if previous.get("last_sync_limited") else watermark - overlap
 
-        logger.info(
-            "Fetched %d PRs for %s/%s since %s (incremental=%s, max_items=%s)",
-            len(prs),
-            owner,
-            repo,
-            since.isoformat(),
-            incremental,
-            max_items,
+        seen = {
+            int(number): datetime.fromisoformat(stamp)
+            for number, stamp in previous.get("seen_updates", {}).items()
+        }
+        limit = max_items if max_items and max_items > 0 else None
+        # One extra summary distinguishes a full but final page from a
+        # truncated window. Only fetch details for the actual batch.
+        prs = await self.github.get_pull_requests_by_updated_range(
+            owner, repo, start, end,
+            max_items=limit + 1 if limit else None,
+            resume_before=before,
+            seen_updates=seen,
         )
-
+        more = bool(limit and len(prs) > limit)
+        batch = prs[:limit]
         count = 0
-        processed_source_times: list[datetime] = []
-        processing_failed = False
-        failed_source_cursors: list[tuple[datetime, int]] = []
-        for pr in prs:
-            try:
-                pr_number = pr["number"]
-                reviews = await self.github.get_pr_reviews(owner, repo, pr_number)
-                files = await self.github.get_pr_files(owner, repo, pr_number)
-
-                if "additions" not in pr or pr.get("additions") is None:
-                    commit_items = pr.get("commits") if isinstance(pr.get("commits"), list) else []
-                    try:
-                        detail = await self.github.get_pr_detail(owner, repo, pr_number)
-                        pr = {**pr, **detail}
-                        if commit_items:
-                            pr["commits"] = commit_items
-                    except Exception as e:
-                        logger.warning(f"Failed to fetch PR detail for #{pr_number}: {e}")
-
-                if not isinstance(pr.get("commits"), list):
-                    try:
-                        pr["commits"] = await self.github.get_pr_commits(owner, repo, pr_number)
-                    except Exception as e:
-                        logger.warning(f"Failed to fetch PR commits for #{pr_number}: {e}")
-                        pr["commits"] = []
-
-                db_pr = await self._upsert_pr(pr, owner, repo, reviews, files)
-                if db_pr:
-                    count += 1
-                    source_time = self._source_updated_at(pr)
-                    if source_time:
-                        processed_source_times.append(source_time)
-                    if count % PR_BATCH_COMMIT_SIZE == 0:
-                        await self.db.commit()
-                        logger.info(
-                            "Committed PR sync batch: %d PRs for %s/%s",
-                            count,
-                            owner,
-                            repo,
-                        )
-            except GitHubRateLimitError as e:
-                logger.error(f"Rate limit exceeded while processing PRs: {e}")
-                processing_failed = True
-                source_time = self._source_updated_at(pr)
-                if source_time and isinstance(pr.get("number"), int):
-                    failed_source_cursors.append((source_time, pr["number"]))
-                break
-            except GitHubAPIError as e:
-                logger.error(f"API error processing PR #{pr.get('number', '?')}: {e}")
-                processing_failed = True
-                source_time = self._source_updated_at(pr)
-                if source_time and isinstance(pr.get("number"), int):
-                    failed_source_cursors.append((source_time, pr["number"]))
-                continue
-            except Exception as e:
-                logger.error(f"Unexpected error processing PR #{pr.get('number', '?')}: {e}", exc_info=True)
-                processing_failed = True
-                source_time = self._source_updated_at(pr)
-                if source_time and isinstance(pr.get("number"), int):
-                    failed_source_cursors.append((source_time, pr["number"]))
-                continue
-
+        failed_at = None
+        failure = None
+        cursor = None
         try:
-            if incremental and state_doc is not None:
-                # Advance only after all candidates have been attempted.  A
-                # failed PR gets an inclusive continuation cursor so the next
-                # run retries it instead of skipping it permanently.  When a
-                # max_items cap truncated the page, the oldest successful
-                # candidate becomes the next watermark and the following run
-                # continues from there.
-                if failed_source_cursors:
-                    # Continue at the newest failed cursor.  The API resumes
-                    # inclusively for the same timestamp, so all failed PRs
-                    # at that timestamp are retried before older backlog data.
-                    next_watermark = max(source_time for source_time, _ in failed_source_cursors)
-                elif processed_source_times:
-                    next_watermark = min(processed_source_times)
-                elif not prs:
-                    next_watermark = now
-                else:
-                    next_watermark = None
+            for pr in batch:
+                # The detail call can return a newer version than the list.
+                # Only the list timestamp is a valid continuation boundary.
+                cursor = self._source_updated_at(pr)
+                if cursor is None:
+                    raise ValueError("Missing PR update timestamp")
+                try:
+                    await self._collect_pr(owner, repo, pr)
+                except GitHubAPIError as exc:
+                    failed_at = failed_at or cursor
+                    failure = exc
+                    if isinstance(exc, GitHubRateLimitError):
+                        break
+                    continue
+                seen[pr["number"]] = cursor
+                count += 1
 
-                if next_watermark is not None:
-                    # GitHub does not provide a stable tie-breaker for PRs
-                    # sharing the same updated_at second.  Keep the timestamp
-                    # cursor only; re-reading same-timestamp rows is safe
-                    # because PR persistence is an idempotent upsert.
-                    state_doc[state_key] = {
-                        "source_updated_at": next_watermark.isoformat(),
-                        "last_sync_completed_at": now.isoformat(),
-                        "last_sync_count": count,
-                        "last_sync_limited": bool(
-                            processing_failed
-                            or (max_items and len(prs) >= max_items)
-                        ),
-                    }
-                    await self._save_sync_state(state_doc)
+            # Save the batch and its progress together. Keep the same upper
+            # bound while draining: incoming updates belong to the next scan.
+            resume = failed_at or (cursor if more else None)
+            state = {
+                "last_sync_count": count,
+                "last_sync_limited": resume is not None,
+                "source_updated_at": previous.get("source_updated_at") if resume else end.isoformat(),
+                "last_sync_completed_at": (
+                    previous.get("last_sync_completed_at") if resume else datetime.now(UTC).isoformat()
+                ),
+                "seen_updates": {
+                    str(number): stamp.isoformat()
+                    for number, stamp in seen.items()
+                    if stamp >= end - overlap or (resume and stamp <= resume)
+                },
+            }
+            if resume:
+                state["pending"] = {
+                    "start": start.isoformat(), "end": end.isoformat(), "before": resume.isoformat(),
+                }
+            await self._save_sync_state(key, previous, state)
             await self.db.commit()
-        except Exception as e:
-            logger.error(f"Failed to commit PR data: {e}")
+        except Exception:
             await self.db.rollback()
-            # Do not let the durable task be marked completed after a commit
-            # failure.  Raising here sends the task through CollectorWorker's
-            # retry/dead-letter path instead of silently losing the whole
-            # batch.
             raise
-
-        logger.info(f"Collected {count} PRs for {owner}/{repo}")
+        if failure:
+            # Durable worker retries the incomplete window. Successful PRs at
+            # and below the failed timestamp are skipped on that retry.
+            raise failure
         return count
+
+    async def _collect_batch(
+        self, owner: str, repo: str, prs: list[dict[str, Any]],
+    ) -> int:
+        """Process manual and historical batches without advancing the scheduled cursor."""
+        try:
+            for count, pr in enumerate(prs, 1):
+                await self._collect_pr(owner, repo, pr)
+                if count % PR_BATCH_COMMIT_SIZE == 0:
+                    await self.db.commit()
+            if len(prs) % PR_BATCH_COMMIT_SIZE:
+                await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
+        return len(prs)
+
+    async def _collect_pr(self, owner: str, repo: str, pr: dict[str, Any]) -> None:
+        number = pr["number"]
+        reviews = await self.github.get_pr_reviews(owner, repo, number)
+        files = await self.github.get_pr_files(owner, repo, number)
+        commits = pr.get("commits")
+        if pr.get("additions") is None:
+            detail = await self.github.get_pr_detail(owner, repo, number)
+            pr = {**pr, **detail}
+        if not isinstance(commits, list):
+            commits = await self.github.get_pr_commits(owner, repo, number)
+        pr["commits"] = commits
+        if await self._upsert_pr(pr, owner, repo, reviews, files) is None:
+            raise ValueError("Invalid PR summary")
 
     async def _load_sync_state(self) -> dict[str, Any]:
         result = await self.db.execute(
@@ -212,13 +168,22 @@ class PRPipelineCollector:
         value = row.config_value if row else {}
         return dict(value) if isinstance(value, dict) else {}
 
-    async def _save_sync_state(self, state_doc: dict[str, Any]) -> None:
+    async def _save_sync_state(
+        self, key: str, previous: dict[str, Any], state: dict[str, Any],
+    ) -> None:
+        # Lock only for the final write, never while waiting on GitHub.
+        # An older task must not roll back another collector's cursor.
         result = await self.db.execute(
             select(ProjectDashboardConfig).where(
                 ProjectDashboardConfig.config_key == PR_SYNC_STATE_KEY
-            )
+            ).with_for_update().execution_options(populate_existing=True)
         )
         row = result.scalar_one_or_none()
+        value = row.config_value if row else None
+        state_doc = dict(value) if isinstance(value, dict) else {}
+        if state_doc.get(key, {}) != previous:
+            raise RuntimeError("PR sync progress changed during collection")
+        state_doc[key] = state
         if row is None:
             self.db.add(
                 ProjectDashboardConfig(
@@ -275,7 +240,10 @@ class PRPipelineCollector:
             logger.warning("PR missing number, skipping")
             return None
 
-        review_status = self.calculate_review_status(reviews)
+        user_info = pr.get("user") or {}
+        author = user_info.get("login") or ""
+        author_avatar_url = user_info.get("avatar_url", "")
+        review_status = self.calculate_review_status(reviews, author)
         ci_status, ci_workflow_run_id, ci_started_at, ci_completed_at = await self._get_ci_status_for_sha(
             pr.get("head_sha") or (pr.get("head", {}) or {}).get("sha"),
             owner,
@@ -285,34 +253,30 @@ class PRPipelineCollector:
             pr=pr, ci_status=ci_status, review_status=review_status
         )
 
+        reviewers_list = []
+        created_at = self._parse_datetime(pr.get("created_at"))
         first_review_at = None
         first_approved_at = None
         for review in reviews:
-            state = review.get("state", "")
-            submitted_at_str = review.get("submitted_at")
-            if state == "PENDING":
+            login = reviewer_login(review, author)
+            if not login:
                 continue
-            submitted_at = self._parse_datetime(submitted_at_str)
-            if submitted_at:
-                if first_review_at is None or submitted_at < first_review_at:
-                    first_review_at = submitted_at
-                if state == "APPROVED":
-                    if first_approved_at is None or submitted_at < first_approved_at:
-                        first_approved_at = submitted_at
-
-        reviewers_list = []
-        for review in reviews:
-            user = review.get("user", {})
-            if user:
-                reviewers_list.append({
-                    "login": user.get("login", ""),
-                    "avatar_url": user.get("avatar_url", ""),
-                    "state": review.get("state", ""),
-                })
-
-        user_info = pr.get("user") or {}
-        author = user_info.get("login", "")
-        author_avatar_url = user_info.get("avatar_url", "")
+            state = str(review.get("state") or "").upper()
+            user = review.get("user")
+            submitted = self._parse_datetime(review.get("submitted_at"))
+            if submitted and created_at and submitted < created_at:
+                submitted = None
+            reviewers_list.append({
+                "id": review.get("id"),
+                "login": login,
+                "avatar_url": user.get("avatar_url", "") if isinstance(user, dict) else "",
+                "state": state,
+                "submitted_at": submitted.isoformat() if submitted else None,
+            })
+            if submitted and (first_review_at is None or submitted < first_review_at):
+                first_review_at = submitted
+            if state == "APPROVED" and submitted and (first_approved_at is None or submitted < first_approved_at):
+                first_approved_at = submitted
 
         # Fetch author email from PR commits (best-effort, non-fatal)
         author_email = None
@@ -467,7 +431,7 @@ class PRPipelineCollector:
                 ci_completed_at=ci_completed_at,
                 merged_at=merged_at,
                 closed_at=closed_at,
-                created_at=self._parse_datetime(pr.get("created_at")) or datetime.now(UTC),
+                created_at=created_at or datetime.now(UTC),
                 data=pr_data,
             )
             self.db.add(new_pr)
@@ -498,9 +462,9 @@ class PRPipelineCollector:
         if state == "closed":
             return "closed"
         if state == "open":
-            if ci_status == "failure":
+            if ci_status in CI_FAILED_STATUSES:
                 return "ci_failed"
-            if ci_status == "in_progress":
+            if ci_status in CI_RUNNING_STATUSES:
                 return "ci_running"
             if ci_status == "success" and review_status == "approved":
                 return "merging"
@@ -514,38 +478,31 @@ class PRPipelineCollector:
         return "submitted"
 
     @staticmethod
-    def calculate_review_status(reviews: list[dict[str, Any]]) -> str:
+    def calculate_review_status(reviews: list[dict[str, Any]], author: str = "") -> str:
         if not reviews:
             return "none"
 
-        has_approved = False
-        has_changes_requested = False
-        has_reviewing = False
-
         latest_by_user: dict[str, str] = {}
         for review in reviews:
-            user = review.get("user", {})
-            login = user.get("login", "")
-            state = review.get("state", "")
-            if not login or state == "PENDING" or state == "COMMENTED":
+            login = reviewer_login(review, author)
+            if not login:
                 continue
-            latest_by_user[login] = state
-
-        for _login, state in latest_by_user.items():
-            if state == "APPROVED":
-                has_approved = True
-            elif state == "CHANGES_REQUESTED":
-                has_changes_requested = True
+            state = str(review.get("state") or "").upper()
+            if not state or state == "COMMENTED":
+                continue
+            login = login.lower()
+            if state == "DISMISSED":
+                latest_by_user.pop(login, None)
             else:
-                has_reviewing = True
+                latest_by_user[login] = state
 
-        if has_approved:
-            return "approved"
-        if has_changes_requested:
+        # Approval from another reviewer cannot clear a request for changes.
+        decisions = latest_by_user.values()
+        if "CHANGES_REQUESTED" in decisions:
             return "changes_requested"
-        if has_reviewing:
-            return "reviewing"
-        return "none"
+        if "APPROVED" in decisions:
+            return "approved"
+        return "reviewing" if latest_by_user else "none"
 
     async def _get_ci_status_for_sha(
         self,
@@ -619,7 +576,6 @@ class PRPipelineCollector:
             return (None, None, None, None)
 
         has_in_progress = False
-        has_queued = False
         has_failure = False
         has_success = False
         started_at: datetime | None = None
@@ -640,17 +596,15 @@ class PRPipelineCollector:
             if run_id is None:
                 run_id = run.get("run_id")
 
-            if status == "in_progress":
+            if status in CI_RUNNING_STATUSES:
                 has_in_progress = True
-            elif status == "queued":
-                has_queued = True
             elif status == "completed":
-                if conclusion == "failure":
+                if conclusion in CI_FAILED_STATUSES:
                     has_failure = True
                 elif conclusion == "success":
                     has_success = True
 
-        if has_in_progress or has_queued:
+        if has_in_progress:
             ci_status = "in_progress"
         elif has_failure:
             ci_status = "failure"
@@ -662,11 +616,11 @@ class PRPipelineCollector:
         return (ci_status, run_id, started_at, completed_at)
 
     def _parse_datetime(self, dt_string: str | None) -> datetime | None:
-        if not dt_string:
+        if not isinstance(dt_string, str) or not dt_string:
             return None
         try:
-            dt_string = dt_string.replace("Z", "+00:00")
-            return datetime.fromisoformat(dt_string)
-        except (ValueError, TypeError) as e:
-            logger.warning(f"Failed to parse datetime '{dt_string}': {e}")
+            parsed = datetime.fromisoformat(dt_string.replace("Z", "+00:00"))
+            return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            logger.warning("Invalid PR timestamp")
             return None

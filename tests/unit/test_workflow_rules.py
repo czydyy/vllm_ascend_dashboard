@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from collector.ci import CICollector
-from contracts.schemas import CIJobResponse, CIResultResponse, WorkflowConfigResponse
-from infrastructure.persistence.models import CIJob
+from contracts.schemas import CIJobResponse, CIResultResponse
+from infrastructure.persistence.models import CIJob, WorkflowConfig
 from tooling.workflow_rules import matches_workflow_policy
 
 
@@ -29,7 +29,9 @@ def test_job_api_exposes_logical_name_only():
     assert "workflow_name" in CIJobResponse.model_fields
     assert "actual_workflow_name" not in CIJobResponse.model_fields
     assert "actual_workflow_name" not in CIResultResponse.model_fields
-    assert "materialize_name_regex" in WorkflowConfigResponse.model_fields
+    assert "materialize_name_regex" in WorkflowConfig.__table__.columns
+    assert "materialize_name_regex" not in CIJobResponse.model_fields
+    assert "materialize_name_regex" not in CIResultResponse.model_fields
 
 
 @pytest.mark.asyncio

@@ -67,8 +67,8 @@ export interface TrendItem {
   todo_count: number
 }
 
-export async function getOverview(days?: number): Promise<CodeMetricsOverview> {
-  const { data } = await api.get('/code-metrics/overview', { params: { days } })
+export async function getOverview(days?: number, limited = false): Promise<CodeMetricsOverview> {
+  const { data } = await api.get(limited ? '/community/code-health/overview' : '/code-metrics/overview', { params: { days } })
   return data
 }
 
@@ -87,8 +87,8 @@ export async function getHeatmap(limit?: number): Promise<{ items: HeatmapItem[]
   return data
 }
 
-export async function getTrends(days?: number): Promise<{ items: TrendItem[] }> {
-  const { data } = await api.get('/code-metrics/trends', { params: { days } })
+export async function getTrends(days?: number, limited = false): Promise<{ items: TrendItem[] }> {
+  const { data } = await api.get(limited ? '/community/code-health/trends' : '/code-metrics/trends', { params: { days } })
   return data
 }
 
@@ -154,8 +154,8 @@ export interface CICorrelationItem {
   ci_success_rate: number
 }
 
-export async function getDerivedMetrics(days?: number): Promise<DerivedMetrics> {
-  const { data } = await api.get('/code-metrics/derived-metrics', { params: { days } })
+export async function getDerivedMetrics(days?: number, limited = false): Promise<DerivedMetrics> {
+  const { data } = await api.get(limited ? '/community/code-health/derived-metrics' : '/code-metrics/derived-metrics', { params: { days } })
   return data
 }
 

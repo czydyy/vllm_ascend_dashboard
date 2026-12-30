@@ -17,7 +17,7 @@ if (import.meta.env.DEV) menu.set('/logs', 'system.logs')
 export type CommunityPage = (typeof communityPages)[keyof typeof communityPages]
 const summaries = new Map<string, CommunityPage>(Object.entries(communityPages))
 
-// 只在精确匹配的菜单入口替换页面；详情、编辑和完整 API 不继承摘要权限。
+// 摘要权限只切换精确匹配入口的数据源，不替换页面，也不授权详情、编辑或完整 API。
 export function communityPageFor(path: string, can: Can) {
   const page = summaries.get(path)
   const full = menu.get(path)
@@ -35,9 +35,6 @@ const permissionRoutes: Array<readonly [pattern: string, permission: string]> = 
 const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, ...required: string[]]> = [
   ['/ci/config/rules/new', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
   ['/ci/config/rules/:ruleId/edit', '/ci/config', 'ci.config.edit', 'ci.config.watch'],
-  ['/ci/runs/:runId', '/ci/workflow-status'],
-  ['/ci/jobs/:jobId', '/ci/workflow-status'],
-  ['/ci/jobs/:workflowName/:jobName', '/ci/workflow-status'],
   ['/workflow-actions/commands/new', '/workflow-actions/commands', 'actions.command.edit'],
   ['/workflow-actions/commands/:id/edit', '/workflow-actions/commands', 'actions.command.edit'],
   ['/image-build/collection/runs/:runId', '/image-build'],
@@ -47,6 +44,7 @@ const routes: Array<[pattern: string, owner: keyof typeof menuPermissions, ...re
   ['/daily-pipeline/issue-tracking/cases/:failureId/progress', '/daily-pipeline/issue-tracking'],
   ['/daily-pipeline/collection/runs/:runId', '/daily-pipeline/collection'],
   ['/release-management/runs/:runId', '/release-management'],
+  ['/pr-pipeline/contributors', '/pr-pipeline/metrics'],
   ['/contributor-board/detail/:login', '/contributor-board'],
   ['/upstream-test/version', '/upstream-test'],
   ['/upstream-test/ci', '/upstream-test'],

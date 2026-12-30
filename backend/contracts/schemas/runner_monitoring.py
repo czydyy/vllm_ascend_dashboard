@@ -101,7 +101,6 @@ class RunnerJob(BaseModel):
     completed_at: str | None = None
     duration_seconds: int | None = None
     job_url: str | None = None
-    detail_url: str | None = None
     target_clusters: list[str] = Field(default_factory=list)
     chip_types: list[str] = Field(default_factory=list)
 

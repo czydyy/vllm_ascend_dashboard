@@ -165,7 +165,6 @@ async def list_runner_jobs(
             completed_at=_iso(job.completed_at),
             duration_seconds=job.duration_seconds,
             job_url=job.logs_url,
-            detail_url=f"/ci/jobs/{job.job_id}",
         )
         for job in jobs
     ]

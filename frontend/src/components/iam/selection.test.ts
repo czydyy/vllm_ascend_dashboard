@@ -12,6 +12,22 @@ const catalog = [
 ]
 
 describe('role selection', () => {
+  it('offers management pages to custom and admin policies but not to the base member policy', () => {
+    const management = [
+      permission('feedback.read', 'G'), permission('feedback.reply', 'G', 'feedback.read'),
+      permission('feedback.delete', 'G', 'feedback.read'), permission('iam.user.read', 'S'),
+    ]
+    const codes = management.map(item => item.code)
+    for (const baseRole of [undefined, 'admin']) {
+      const reply = changeSelection(management, [], 'feedback.reply', true, baseRole)
+      expect(reply).toEqual(['feedback.read', 'feedback.reply'])
+      expect(changeSelection(management, reply, 'feedback.read', false, baseRole)).toEqual([])
+      expect(changeSelection(management, [], codes, true, baseRole))
+        .toEqual(['feedback.delete', 'feedback.read', 'feedback.reply'])
+    }
+    expect(changeSelection(management, [], codes, true, 'user')).toEqual([])
+  })
+
   it('adds dependencies but not sibling actions and removes transitive dependents', () => {
     const selection = changeSelection(catalog, ['update', 'read'], 'analyze', true)
     expect(selection).toEqual(['analyze', 'log', 'read', 'update'])
