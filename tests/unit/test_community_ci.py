@@ -15,6 +15,7 @@ os.environ.setdefault("JWT_SECRET", "testing-only-iam-policy-contract-0123456789
 
 from api.deps import get_current_user
 from api.v1.community_ci import _report_totals, router
+from infrastructure.clients import github_cache
 from infrastructure.db.base import get_db
 from infrastructure.persistence.models import (
     CIJob,
@@ -178,7 +179,11 @@ def test_shared_report_preserves_case_statistics_without_failure_details_or_owne
     assert "private" not in str(result)
 
 
-def test_case_catalogs_require_explicit_public_source_and_project_only_safe_fields(client):
+def test_case_catalogs_require_explicit_public_source_and_project_only_safe_fields(client, monkeypatch, tmp_path):
+    # Nightly branch discovery opens a process-wide repo cache. Keep both the
+    # worktree and the singleton local to this test, even with a warm cache.
+    monkeypatch.setattr(github_cache, "_cache_instances", {})
+    monkeypatch.setattr(github_cache.settings, "GITHUB_CACHE_DIR", str(tmp_path))
     http, session = client
     session.add_all([
         NightlyTestCase(
