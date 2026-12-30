@@ -463,18 +463,16 @@ class UpstreamTestService:
         if upstream_count:
             conclusion = (
                 f"{version_name or '当前版本'} 上游共 {upstream_count} 条用例："
-                f"本周 CI 执行 {weekly_total} 条（通过率 {weekly_pass_rate}），"
-                f"本版新增用例 {version_total} 条（其中 {pending} 条待迁入 CI），"
-                f"需迁移率 {rate_text}；当前未关闭 issue {opened} 个、"
-                f"本版新增 issue {added_issues} 个。"
+                f"可迁移率 {rate_text}，本周 CI 执行 {weekly_total} 条（通过率 {weekly_pass_rate}），"
+                f"本版新增用例 {version_total} 条（其中 {pending} 条待迁入 CI）；"
+                f"当前未关闭 issue {opened} 个、本版新增 issue {added_issues} 个。"
             )
         else:
             conclusion = (
-                f"{version_name or '当前版本'} 本周 CI 执行 {weekly_total} 条"
+                f"{version_name or '当前版本'} 可迁移率无法计算，本周 CI 执行 {weekly_total} 条"
                 f"（通过率 {weekly_pass_rate}），本版新增用例 {version_total} 条"
                 f"（其中 {pending} 条待迁入 CI）；当前未关闭 issue {opened} 个、"
-                f"本版新增 issue {added_issues} 个。"
-                "上游全量用例数暂不可用，需迁移率无法计算。"
+                f"本版新增 issue {added_issues} 个。上游全量用例数暂不可用。"
             )
 
         return {

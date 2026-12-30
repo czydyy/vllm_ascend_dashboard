@@ -121,7 +121,7 @@ def _context(**overrides) -> dict:
         "fetched_at_text": "2026-12-29 10:00",
         "source_repo": "vllm-ascend/upstream-test",
         "dashboard_link": "http://123.57.0.174/upstream-test",
-        "conclusion": "一句话结论：需迁移率 12.0%。",
+        "conclusion": "一句话结论：可迁移率 12.0%。",
         "migration": {
             "weekly": 10,
             "pending": 2,
@@ -202,8 +202,8 @@ def test_render_report_email_contains_all_sections_and_escapes_risks() -> None:
     assert "text-align:right" not in html.split("一句话结论")[-1]
     # 整体左对齐、贴左上角，不再居中
     assert "margin:0 auto" not in html
-    assert "max-width:920px;margin:0;" in html
-    assert "需迁移率" in html and "12.0%" in html
+    assert 'width="920"' in html and 'align="left"' in html
+    assert "可迁移率" in html and "12.0%" in html
     # 「请勿直接回复」移到页头标题下方，只出现一次
     assert html.count("请勿直接回复") == 1
     assert html.index("请勿直接回复") < html.index("数据时间")
@@ -211,9 +211,13 @@ def test_render_report_email_contains_all_sections_and_escapes_risks() -> None:
     assert "详情见" in html
     assert 'href="http://123.57.0.174/upstream-test"' in html
     assert ">123.57.0.174/upstream-test</a>" in html
-    # 标题区的数据时间与详情链接必须显式白色，避免邮件客户端表格单元格回退成黑色
-    assert 'color:#ffffff;opacity:.85;">数据时间' in html
-    assert 'color:#ffffff;text-decoration:underline;">123.57.0.174/upstream-test</a>' in html
+    # 标题区的数据时间与详情链接必须显式浅色/白色，避免邮件客户端表格单元格回退成黑色
+    assert "color:#e5edff" in html
+    assert 'color:#ffffff;text-decoration:underline;' in html
+    assert ">123.57.0.174/upstream-test</a>" in html
+    # 字体在整个邮件里显式声明微软雅黑，小节蓝条用单元格边框保证长度一致
+    assert html.count("Microsoft YaHei") > 5
+    assert "border-left:4px solid #2563eb" in html
     assert "#101" in html and "影响说明" in html
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
@@ -225,7 +229,7 @@ def test_render_report_email_omits_risk_section_without_risks() -> None:
 
     assert "项风险" not in subject
     assert "<h3" in html
-    assert "风险" not in html.split("本版新增用例情况")[0].replace("需迁移率", "")
+    assert "风险" not in html.split("本版新增用例情况")[0].replace("可迁移率", "")
 
 
 def test_render_report_email_lists_top_ten_reasons_with_note() -> None:
@@ -269,7 +273,7 @@ async def test_report_context_computes_migration_rate_and_issues() -> None:
     assert context["issues"]["added_count"] == 1
     # 历史版本按语义排序，local 排最前
     assert [row["version"] for row in context["version_trend"]] == ["local", "v0.34.0"]
-    assert "需迁移率 11.0%" in context["conclusion"]
+    assert "可迁移率 11.0%" in context["conclusion"]
     assert "VLLM" not in context["conclusion"]
 
 
