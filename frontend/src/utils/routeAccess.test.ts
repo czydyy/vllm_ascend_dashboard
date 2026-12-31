@@ -35,13 +35,14 @@ describe('workspace authorization', () => {
     }
     const primary = new Map<string, string>()
     for (const [path, code] of Object.entries(menu)) if (!primary.has(code)) primary.set(code, path)
-    expect(entries.filter(entry => entry.path !== '/logs').map(entry => entry.path)).toEqual(
-      [...primary].flatMap(([code, path]) => shared[code] ?? [path]),
-    )
+    const expected = [...primary].flatMap(([code, path]) => shared[code] ?? [path])
+    expected.splice(expected.indexOf('/test-board'), 0, '/upstream-feature-analysis')
+    expect(entries.filter(entry => entry.path !== '/logs').map(entry => entry.path)).toEqual(expected)
     for (const [path, code] of Object.entries(menu)) {
       const can = path === '/main2main/bugfix' ? permissionCheck([], true) : permissionCheck([code])
       const landing = primary.get(code)
-      expect(flattenNavigationCommands(getNavigation(can)).map(entry => entry.path)).toEqual(shared[code] ?? [path])
+      const granted = code === 'main2main.read' ? ['/main2main/upgrades', '/upstream-feature-analysis'] : shared[code] ?? [path]
+      expect(flattenNavigationCommands(getNavigation(can)).map(entry => entry.path)).toEqual(granted)
       expect(firstAllowedPage(can)).toBe(landing)
       expect(canVisit(path, can)).toBe(true)
       expect(canVisit(path, permissionCheck([]))).toBe(false)

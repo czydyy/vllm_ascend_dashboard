@@ -45,7 +45,7 @@ def test_every_registered_api_has_an_explicit_policy():
     }
     assert "/admin/ci-board-config" not in menus
     assert not any(code.startswith("config.ci.") for code in PERMISSIONS)
-    assert len(menus) == 50
+    assert len(menus) == 51
     assert len(set(menus.values())) == 42
     assert all(code.endswith(".read") and code in builtin_permissions("super_admin") for code in menus.values())
     paths = create_app().openapi()["paths"]
