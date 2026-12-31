@@ -191,7 +191,12 @@ async def export_excel(
     if not snap:
         raise HTTPException(status_code=404, detail="No score snapshots found")
 
-    data, filename = await do_export_excel(db, snap.scores, snap.version_id)
+    data, filename = await do_export_excel(
+        db,
+        snap.scores or [],
+        snap.version_id,
+        statistics=snap.statistics,
+    )
 
     return StreamingResponse(
         io.BytesIO(data),

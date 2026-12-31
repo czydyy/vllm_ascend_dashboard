@@ -23,11 +23,15 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Iterable
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 # ── 默认权重(合计 100) ──
+CANONICAL_WEIGHT_SUM = 100.0
+LEGACY_WEIGHT_SUM_THRESHOLD = 1.05
+
 DEFAULT_WEIGHTS: dict[str, float] = {
     "commit_count": 25.0,
     "code_files": 15.0,
@@ -37,6 +41,10 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "active_days_90": 15.0,
     "span_days": 10.0,
 }
+
+# ── 文件分类规则（供 contributor_board 与 collector 共享，避免跨边界依赖）──
+DOC_FILE_EXTENSIONS: frozenset[str] = frozenset({".md", ".rst", ".txt"})
+DOC_DIR_PREFIXES: tuple[str, ...] = ("docs/", "releases/", "release_notes/")
 
 # ── 四层分区阈值 ──
 TIER_INCENTIVE = 40.0
@@ -74,6 +82,73 @@ def get_default_weights() -> dict[str, float]:
     return dict(DEFAULT_WEIGHTS)
 
 
+def is_doc_file(filename: str) -> bool:
+    """判断路径是否为文档/方案文件。"""
+    low = (filename or "").strip().lower().lstrip("./")
+    if not low:
+        return False
+    if any(low.startswith(prefix) for prefix in DOC_DIR_PREFIXES):
+        return True
+    dot = low.rfind(".")
+    return dot >= 0 and low[dot:] in DOC_FILE_EXTENSIONS
+
+
+def classify_changed_files(files_changed: Iterable[str] | None) -> tuple[int, int]:
+    """将变更文件路径分类统计为 (code_files, doc_files)。"""
+    code_files = 0
+    doc_files = 0
+    if not files_changed:
+        return code_files, doc_files
+    for filename in files_changed:
+        if not filename or not isinstance(filename, str):
+            continue
+        if is_doc_file(filename):
+            doc_files += 1
+        else:
+            code_files += 1
+    return code_files, doc_files
+
+
+def normalize_weights(weights: dict[str, Any] | None) -> dict[str, float]:
+    """将 7 维评分权重规范化到标准 0–100 口径（合计 100.0）。
+
+    - 兼容旧版 0–1 小数口径：当 ``0 < sum(weights) <= 1.05`` 时先乘 100 再归一化到 100.0。
+    - 常规 0–100 口径按比例归一化到精确合计 100.0（总和已为 100.0 时保持原值）。
+    - 空值、非字典或总和 <= 0 时回退默认权重 ``DEFAULT_WEIGHTS``。
+    """
+    if not weights or not isinstance(weights, dict):
+        return get_default_weights()
+
+    parsed: dict[str, float] = {}
+    for key in DEFAULT_WEIGHTS:
+        raw_val = weights.get(key, 0.0)
+        try:
+            val = float(raw_val)
+        except (TypeError, ValueError):
+            val = 0.0
+        if not math.isfinite(val) or val < 0.0:
+            val = 0.0
+        parsed[key] = val
+
+    total = sum(parsed.values())
+    if total <= 1e-9:
+        return get_default_weights()
+
+    if total <= LEGACY_WEIGHT_SUM_THRESHOLD:
+        parsed = {k: v * 100.0 for k, v in parsed.items()}
+        total = sum(parsed.values())
+
+    scaled = {
+        k: round((v / total) * CANONICAL_WEIGHT_SUM, 2)
+        for k, v in parsed.items()
+    }
+    residual = round(CANONICAL_WEIGHT_SUM - sum(scaled.values()), 2)
+    if residual != 0.0:
+        largest_key = max(scaled, key=lambda k: scaled[k])
+        scaled[largest_key] = round(scaled[largest_key] + residual, 2)
+    return scaled
+
+
 def get_tier_thresholds() -> dict[str, float]:
     """获取四层分区阈值。"""
     return {
@@ -98,8 +173,7 @@ def calculate_score(metrics: dict[str, Any], weights: dict[str, float] | None = 
     Returns:
         total_score (0-100)
     """
-    if weights is None:
-        weights = get_default_weights()
+    normalized_weights = normalize_weights(weights)
 
     pr_merged = metrics.get("pr_merged", 0) or 0
     pr_open = metrics.get("pr_open", 0) or 0
@@ -120,7 +194,7 @@ def calculate_score(metrics: dict[str, Any], weights: dict[str, float] | None = 
     # 裁剪归一化值到 [0,1]
     parts = {k: min(1.0, max(0.0, v)) for k, v in parts.items()}
 
-    total = sum(parts[k] * weights.get(k, 0.0) for k in DEFAULT_WEIGHTS)
+    total = sum(parts[k] * normalized_weights.get(k, 0.0) for k in DEFAULT_WEIGHTS)
     return round(min(100.0, max(0.0, total)), 2)
 
 
@@ -239,8 +313,7 @@ async def recalculate_all_scores(
     Returns:
         重算的贡献者数量
     """
-    if weights is None:
-        weights = get_default_weights()
+    weights = normalize_weights(weights)
 
     from sqlalchemy import select
 

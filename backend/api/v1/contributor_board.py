@@ -47,6 +47,8 @@ from contracts.schemas.contributor_board import (
     UpdateRoleThresholdsRequest,
     UpdateScoringWeightsRequest,
 )
+from contributor_board.build_optimizer import evaluate_build_plan
+from contributor_board.classifier import classify_commit
 from contributor_board.service import get_contributor_board_service
 from iam.shares import ShareOptions, issue_share, resolve_share, revoke_shares
 from infrastructure.persistence.models import ContributorSyncRecord
@@ -122,16 +124,15 @@ async def evaluate_build(
     _access: CurrentSuperAdminUser,
 ):
     """对新 PR 评估构建策略"""
-    service = get_contributor_board_service()
-    result = service.classify_commit(
+    result = classify_commit(
         message=request.commit_message or "",
         files_changed=request.files_changed,
     )
 
-    plan = service.evaluate_build_plan(
+    plan = evaluate_build_plan(
         pr_number=request.pr_number,
         commit_sha="",
-        commit_type=result.commit_type,
+        commit_type=result.commit_type.value,
         is_chip_specific=result.is_chip_specific,
         chip_target=result.chip_target,
         files_changed=request.files_changed,
@@ -149,6 +150,7 @@ async def evaluate_build(
         estimated_saving_percent=plan.estimated_saving_percent,
         actual_execution=False,
         reasoning=plan.reasoning,
+        files_changed=request.files_changed,
         created_at=None,
     )
 
@@ -726,8 +728,13 @@ async def update_sync_schedule(
                     "payload": json.dumps({"changed": ["contributor_sync_schedule"]}),
                 },
             )
+        await db.commit()
         logger.info("Queued contributor sync schedule reload for scheduler")
     except Exception as e:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
         logger.warning("Failed to queue scheduler reload: %s", e)
 
     return result
@@ -871,8 +878,13 @@ async def compare_scoring_versions(
     version_id_b: int = Query(..., description="版本B ID"),
 ):
     """对比两个权重版本"""
+    from fastapi import HTTPException
+
     svc = ScoringVersionService()
-    return await svc.compare_versions(db, version_id_a, version_id_b)
+    try:
+        return await svc.compare_versions(db, version_id_a, version_id_b)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 # ---- C-4: 自动评估 + AI评估 ----

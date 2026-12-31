@@ -1,6 +1,7 @@
-"""贡献者评分报告 PDF 导出引擎"""
+"""贡献者评分报告 PDF / Excel 导出引擎"""
 from __future__ import annotations
 
+import io
 import logging
 from datetime import datetime
 from typing import Any
@@ -8,6 +9,92 @@ from typing import Any
 from contributor_board.constants import QUADRANT_LABELS
 
 logger = logging.getLogger(__name__)
+
+
+async def export_excel(
+    db: Any,
+    scores: list[dict[str, Any]] | None,
+    version_id: int | None = None,
+    statistics: dict[str, Any] | None = None,
+) -> tuple[bytes, str]:
+    """使用 openpyxl 生成贡献者评分报告 Excel (.xlsx)。
+
+    Returns:
+        (xlsx_bytes, filename)
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    _ = db  # 保持与 export_pdf / API 调用签名一致
+    score_list = list(scores or [])
+    sorted_scores = sorted(score_list, key=lambda s: float(s.get("score") or 0), reverse=True)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "评分排行"
+
+    header_fill = PatternFill(start_color="722ED1", end_color="722ED1", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
+    center_align = Alignment(horizontal="center", vertical="center")
+
+    headers = ["排名", "用户名", "综合分数", "错误分", "贡献分层", "象限代码"]
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = center_align
+
+    quadrant_dist: dict[str, int] = {}
+    score_sum = 0.0
+    for rank, item in enumerate(sorted_scores, start=1):
+        login = str(item.get("login") or "")
+        score_val = round(float(item.get("score") or 0.0), 2)
+        error_score = round(float(item.get("error_score") or 0.0), 2)
+        quadrant = str(item.get("quadrant") or "unknown")
+        quadrant_label = QUADRANT_LABELS.get(quadrant, quadrant)
+
+        score_sum += score_val
+        quadrant_dist[quadrant] = quadrant_dist.get(quadrant, 0) + 1
+
+        ws.append([rank, login, score_val, error_score, quadrant_label, quadrant])
+
+    col_widths = {"A": 8, "B": 28, "C": 14, "D": 12, "E": 14, "F": 16}
+    for col_letter, width in col_widths.items():
+        ws.column_dimensions[col_letter].width = width
+
+    # 统计摘要 Sheet
+    summary_ws = wb.create_sheet(title="统计摘要")
+    summary_ws.append(["指标", "数值"])
+    for col_idx in (1, 2):
+        cell = summary_ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = center_align
+
+    total = len(sorted_scores)
+    stats = statistics or {}
+    mean_score = (
+        round(float(stats["score_mean"]), 2)
+        if stats.get("score_mean") is not None
+        else (round(score_sum / total, 2) if total else 0.0)
+    )
+    summary_ws.append(["生成时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
+    if version_id is not None:
+        summary_ws.append(["权重版本 ID", version_id])
+    summary_ws.append(["贡献者总数", total])
+    summary_ws.append(["平均分数", mean_score])
+    for q_key in ("INCENTIVE", "ENCOURAGE", "IMPROVE", "REPLACE"):
+        summary_ws.append([QUADRANT_LABELS.get(q_key, q_key), quadrant_dist.get(q_key, 0)])
+    summary_ws.column_dimensions["A"].width = 22
+    summary_ws.column_dimensions["B"].width = 24
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    prefix = f"contributor_scores_v{version_id}" if version_id is not None else "contributor_scores"
+    filename = f"{prefix}_{ts}.xlsx"
+    return buf.getvalue(), filename
 
 
 async def export_pdf(

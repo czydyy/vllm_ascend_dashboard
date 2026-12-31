@@ -35,6 +35,10 @@ from contributor_board.scoring_engine import (
     calculate_role_score,
     get_default_weights,
     infer_role,
+    normalize_weights,
+)
+from contributor_board.scoring_engine import (
+    is_doc_file as _is_doc_file,
 )
 from infrastructure.clients.github_client import (
     GitHubAPIError,
@@ -55,6 +59,7 @@ from infrastructure.persistence.models import (
     ImageBuildPlan,
 )
 from infrastructure.tasks.background_task import BackgroundTaskTracker
+from tooling.company_detector import detect_company
 
 # ── 日度明细补录常量 ─────────────────────────────────────────────
 DAILY_FLUSH_EVERY = 50   # 每处理 N 个 PR 提交一次 DB（避免 session 长期持有大量未提交对象）
@@ -67,20 +72,6 @@ logger = logging.getLogger(__name__)
 _REVERT_MESSAGE_RE = re.compile(r'^Revert\s+"(.+)"', re.DOTALL)
 # 从 email / bio 中提取内部工号 (如 Z0012345 / 30012345)
 _EMPLOYEE_ID_RE = re.compile(r"\bZ?\d{7,8}\b")
-
-# 文档/方案文件扩展名
-_DOC_EXT = {".md", ".rst", ".txt"}
-# 文档/方案目录前缀
-_DOC_DIR_PREFIXES = ("docs/", "releases/", "release_notes/")
-
-
-def _is_doc_file(filename: str) -> bool:
-    """判断是否为文档/方案文件。"""
-    low = filename.lower()
-    if any(low.startswith(p) for p in _DOC_DIR_PREFIXES):
-        return True
-    ext = low[low.rfind("."):]
-    return ext in _DOC_EXT
 
 
 def _min_dt(left, right):
@@ -1254,9 +1245,7 @@ class ContributorSyncCollector:
                 )
             ).scalars().first()
             if row and isinstance(row.setting_value, dict):
-                for key in weights:
-                    if key in row.setting_value:
-                        weights[key] = float(row.setting_value[key])
+                return normalize_weights(row.setting_value)
         except Exception as exc:
             logger.warning("Failed to load scoring weights, using defaults: %s", exc)
         return weights
@@ -1276,7 +1265,19 @@ class ContributorSyncCollector:
                 p["_github_id"] = user_info.get("id")
                 p["_name"] = user_info.get("name")
                 p["_avatar_url"] = user_info.get("avatar_url")
+                if user_info.get("company"):
+                    p["_company"] = user_info.get("company")
             profiles[login] = p
+        elif user_info:
+            p = profiles[login]
+            if not p.get("_github_id") and user_info.get("id"):
+                p["_github_id"] = user_info.get("id")
+            if not p.get("_name") and user_info.get("name"):
+                p["_name"] = user_info.get("name")
+            if not p.get("_avatar_url") and user_info.get("avatar_url"):
+                p["_avatar_url"] = user_info.get("avatar_url")
+            if not p.get("_company") and user_info.get("company"):
+                p["_company"] = user_info.get("company")
         return profiles[login]
 
     def _set_email(self, profile: dict[str, Any], email: str) -> None:
@@ -1475,6 +1476,8 @@ class ContributorSyncCollector:
                 result = await cdb.execute(stmt)
                 existing = result.scalars().first()
 
+                explicit_company = (user_info.get("company") or "").strip() or None
+
                 if existing:
                     if name:
                         existing.name = name
@@ -1484,11 +1487,18 @@ class ContributorSyncCollector:
                         existing.email = email
                     if employee_id:
                         existing.employee_id = employee_id
+                    if explicit_company:
+                        existing.company = explicit_company
+                    elif not existing.company:
+                        detected_company = detect_company(email or existing.email)
+                        if detected_company:
+                            existing.company = detected_company
                     existing.updated_at = datetime.now(UTC)
                     await cdb.commit()
                     return existing
 
                 is_community = not bool(employee_id)
+                resolved_company = explicit_company or detect_company(email)
                 new_c = Contributor(
                     github_id=actual_github_id,
                     login=login,
@@ -1497,7 +1507,7 @@ class ContributorSyncCollector:
                     name=name or None,
                     is_community=is_community,
                     role_types=[],
-                    company=(user_info.get("company") or None),
+                    company=resolved_company or None,
                     employee_id=employee_id,
                 )
                 cdb.add(new_c)
@@ -1517,6 +1527,13 @@ class ContributorSyncCollector:
                         existing.avatar_url = avatar_url or existing.avatar_url
                     if email:
                         existing.email = email
+                    explicit_company = (user_info.get("company") or "").strip() or None
+                    if explicit_company:
+                        existing.company = explicit_company
+                    elif not existing.company:
+                        detected_company = detect_company(email or existing.email)
+                        if detected_company:
+                            existing.company = detected_company
                     await cdb.commit()
                     return existing
                 raise
@@ -1563,9 +1580,11 @@ class ContributorSyncCollector:
                 "id": prof.get("_github_id"),
                 "name": prof.get("_name"),
                 "avatar_url": prof.get("_avatar_url"),
+                "company": prof.get("_company"),
                 "login": login,
             }
             employee_id = self._extract_employee_id(user_info, email)
+            explicit_company = (user_info.get("company") or "").strip() or None
             row = by_login.get(login)
             if row is not None:
                 if user_info.get("name"):
@@ -1576,14 +1595,19 @@ class ContributorSyncCollector:
                     row.email = email
                 if employee_id:
                     row.employee_id = employee_id
-                if user_info.get("company"):
-                    row.company = user_info["company"]
+                if explicit_company:
+                    row.company = explicit_company
+                elif not row.company:
+                    detected_company = detect_company(email or row.email)
+                    if detected_company:
+                        row.company = detected_company
                 row.is_community = not bool(employee_id or row.employee_id)
                 row.updated_at = datetime.now(UTC)
                 continue
 
             github_id = user_info.get("id")
             actual_github_id = github_id if github_id and github_id != 0 else hash(login) % (2**32)
+            resolved_company = explicit_company or detect_company(email)
             new_row = Contributor(
                 github_id=actual_github_id,
                 login=login,
@@ -1592,7 +1616,7 @@ class ContributorSyncCollector:
                 name=user_info.get("name") or None,
                 is_community=not bool(employee_id),
                 role_types=[],
-                company=user_info.get("company") or None,
+                company=resolved_company or None,
                 employee_id=employee_id,
             )
             self.db.add(new_row)
