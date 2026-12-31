@@ -220,24 +220,55 @@ export interface PRActivity {
   closed: number
 }
 
-export type PRWorkReason = 'first_review' | 'reviewing' | 'changes' | 'ci_failed' | 'ci_running' | 'ci_unknown' | 'verify'
+export type PRWorkReason =
+  | 'first_review'
+  | 'reviewing'
+  | 'changes'
+  | 'ci_failed'
+  | 'ci_running'
+  | 'ci_unknown'
+  | 'conflict'
+  | 'verify'
+
+export type PRWorkSort = 'updated_desc' | 'created_desc' | 'created_asc'
+
+export interface PRWorkItem {
+  pr_number: number
+  title: string
+  author: string
+  base_branch: string | null
+  created_at: string
+  updated_at?: string | null
+  has_conflict?: boolean
+  reasons: PRWorkReason[]
+}
+
 export interface PRWorkQueue {
   open_count: number
   draft_count: number
   total: number
   matched: number
   counts: Record<PRWorkReason, number>
-  items: (Pick<PullRequestResponse, 'pr_number' | 'title' | 'author' | 'base_branch' | 'created_at'> & {
-    reasons: PRWorkReason[]
-  })[]
+  items: PRWorkItem[]
 }
 
-export type PRQueueParams = { base_branch?: string[]; reason?: PRWorkReason; page: number; page_size: number }
+export type PRWorkQueueParams = {
+  base_branch?: string[]
+  reason?: PRWorkReason
+  sort_by?: PRWorkSort
+  search?: string
+  active_days?: number
+  exclude_conflicts?: boolean
+  page?: number
+  page_size?: number
+}
+
+export type PRQueueParams = PRWorkQueueParams
 
 export const getActivity = (scope: PRScope, signal: AbortSignal, limited = false) =>
   readPipeline<PRActivity>('activity', scope, signal, limited)
 
-export async function getWorkQueue(params: PRQueueParams, signal: AbortSignal, limited = false) {
+export async function getWorkQueue(params: PRWorkQueueParams, signal: AbortSignal, limited = false) {
   try {
     return await readPipeline<PRWorkQueue>('work-queue', params, signal, limited)
   } catch (error) {
