@@ -52,12 +52,13 @@ export const usePRActivity = (scope: api.PRScope) => {
   })
 }
 
-export const usePRWorkQueue = (params: api.PRQueueParams) => {
+export const usePRWorkQueue = (params: api.PRWorkQueueParams) => {
   const limited = !usePermissions()('pr.read')
   return useQuery({
     ...viewQuery,
     queryKey: ['pr-pipeline-work-queue', params, ...(limited ? ['summary'] : [])],
     queryFn: ({ signal }) => api.getWorkQueue(params, signal, limited),
+    placeholderData: keepPreviousData,
   })
 }
 

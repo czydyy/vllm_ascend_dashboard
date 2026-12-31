@@ -30,6 +30,30 @@ describe('PR 流水线概览与效能指标', () => {
     ])
   })
 
+  it('待办接口支持合并冲突、排序、搜索、活跃窗口与排除冲突参数，并兼容社区只读路径', async () => {
+    const fullParams = {
+      base_branch: ['main', 'releases/v0.35.0rc'],
+      reason: 'conflict' as const,
+      sort_by: 'updated_desc' as const,
+      search: 'mrope',
+      active_days: 30,
+      exclude_conflicts: true,
+      page: 2,
+      page_size: 50,
+    }
+    await getWorkQueue(fullParams, signal, false)
+    await getWorkQueue({ ...fullParams, sort_by: 'created_asc' }, signal, true)
+
+    expect(get.mock.calls.map(([url, config]) => [url, config.params, config.paramsSerializer])).toEqual([
+      ['/pr-pipeline/work-queue', fullParams, { indexes: null }],
+      ['/community/pull-requests/work-queue', { ...fullParams, sort_by: 'created_asc' }, { indexes: null }],
+    ])
+
+    const notFound = { isAxiosError: true, response: { status: 404 } }
+    get.mockRejectedValueOnce(notFound)
+    await expect(getWorkQueue({ page: 1, page_size: 20 }, signal, true)).rejects.toBe(notFound)
+  })
+
   it('待办接口未部署时才兼容旧看板，权限和网络错误继续抛出', async () => {
     const queue = { page: 1, page_size: 4 }
     get.mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } })

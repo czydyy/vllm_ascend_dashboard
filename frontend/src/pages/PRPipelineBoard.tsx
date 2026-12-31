@@ -1632,9 +1632,11 @@ const PRPipelineBoard = ({ view, children }: PRPipelineBoardProps) => {
 
   const viewportClass = view.id === 'list'
     ? ' pr-board--viewport pr-board--list'
-    : collaboration
-      ? ' pr-board--viewport pr-board--contributors'
-      : ''
+    : view.id === 'kanban' && !legacy
+      ? ' pr-board--viewport pr-board--kanban'
+      : collaboration
+        ? ' pr-board--viewport pr-board--contributors'
+        : ''
 
   const overview = <OverviewTab scope={scope} onDrillDown={handleDrillDown} />
   const stages = (
