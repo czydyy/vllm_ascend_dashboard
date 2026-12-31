@@ -42,6 +42,7 @@ import {
   Tabs,
   Tag,
   Timeline,
+  Tooltip,
   Typography,
 } from 'antd'
 import {
@@ -122,7 +123,10 @@ import {
   WEIGHT_DIMENSIONS,
   WEIGHT_LABELS,
   METHOD_CONFIG,
+  formatWeightPercent,
   normalizeWeights,
+  toCanonicalManualWeights,
+  toWeightPercentValue,
   type AutoWeightsResult,
   getSyncSchedule,
   updateSyncSchedule,
@@ -143,6 +147,9 @@ import { useChartPalette, type ChartPalette } from '../utils/chartPalette'
 const { Text, Paragraph } = Typography
 
 const EMPTY_CELL = <span className="cb-empty-cell">—</span>
+
+const RANKING_TIER_THRESHOLD_HINT =
+  '按绝对分数阈值划分：核心≥40、参与≥25或近90天活跃≥15天、成长≥15、其余观察（与贡献分布的中位数四象限口径不同）'
 
 function ConfidenceBullet({
   ratio,
@@ -921,7 +928,7 @@ function SingleChart({
     <div>
       <div ref={containerRef} className="cb-scatter-canvas" style={{ height }} />
       <div className="cb-scatter-note">
-        气泡大小按合并 PR 数（√PR）缩放；虚线为四象限分界阈值
+        气泡大小按合并 PR 数（√PR）缩放；{axis.key === 'open_count' ? '虚线为四象限分界阈值' : '虚线为当前全员中位数分界线'}
         {clampedCount > 0 ? ` · 坐标轴已按 P99 适配，${clampedCount} 个极端值已贴边显示（悬停查看原值）` : ''}
       </div>
     </div>
@@ -1074,6 +1081,9 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
 
   const quadCounts = published?.data?.quadrant_counts ?? quadrantData?.quadrant_counts ?? {}
   const kpiAxis = published ? distributionAxis(published.data) : axis
+  const quadrantMethodHint = !published
+    ? `按当前全员分数与${axis.label || '纵轴指标'}中位数动态划分四象限，与排行榜的固定分数分层口径不同`
+    : undefined
 
   return (
     <div className="ws-stack">
@@ -1106,7 +1116,20 @@ const QuadrantTab = memo(function QuadrantTab({ selectedRepo }: { selectedRepo?:
       <section className="ws-section-card cb-relative" aria-busy={isFetching}>
         <div className="ws-section-header">
           <div className="ws-section-header__copy">
-            <div className="ws-section-title">{published ? '创建 PR 与开放 PR' : axis.key ? `贡献分数与${axis.label}` : '贡献分数分布'}</div>
+            <div className="ws-section-title">
+              <span>{published ? '创建 PR 与开放 PR' : axis.key ? `贡献分数与${axis.label}` : '贡献分数分布'}</span>
+              {quadrantMethodHint && (
+                <Tooltip title={quadrantMethodHint}>
+                  <button
+                    type="button"
+                    className="cb-info-trigger"
+                    aria-label={quadrantMethodHint}
+                  >
+                    <InfoCircleOutlined aria-hidden="true" />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
           </div>
           <div className="ws-section-actions">
             <Radio.Group size="small" value={viewMode} onChange={e => setViewMode(e.target.value)}>
@@ -1347,10 +1370,23 @@ const RankingTab = memo(function RankingTab({ selectedRepo }: { selectedRepo?: s
       ),
     },
     {
-      title: '贡献分层',
+      title: (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <span>贡献分层</span>
+          <Tooltip title={RANKING_TIER_THRESHOLD_HINT}>
+            <button
+              type="button"
+              className="cb-info-trigger"
+              aria-label={RANKING_TIER_THRESHOLD_HINT}
+            >
+              <InfoCircleOutlined aria-hidden="true" />
+            </button>
+          </Tooltip>
+        </span>
+      ),
       dataIndex: 'dynamic_quadrant',
       key: 'dynamic_quadrant',
-      width: 96,
+      width: 120,
       render: (q: string | null) => q ? <Tag color={quadrantTagColors[q] || 'default'}>{quadrantLabels[q] || q}</Tag> : EMPTY_CELL,
     },
     {
@@ -1521,7 +1557,7 @@ const RankingTab = memo(function RankingTab({ selectedRepo }: { selectedRepo?: s
                 title="统计口径说明"
                 content={
                   <div className="cb-methodology-popover">
-                    活跃时间筛选参与者，分数、分层和贡献量按累计数据统计。上方汇总覆盖所选仓库的全部符合时间条件的人员，角色、分层和搜索只筛选表格。
+                    活跃时间筛选参与者，分数、分层和贡献量按累计数据统计。上方汇总覆盖所选仓库的全部符合时间条件的人员，角色、分层和搜索只筛选表格。{RANKING_TIER_THRESHOLD_HINT}。
                   </div>
                 }
               >
@@ -1537,13 +1573,17 @@ const RankingTab = memo(function RankingTab({ selectedRepo }: { selectedRepo?: s
             </div>
           </div>
           <div className="ws-section-actions">
-            <Select
-              aria-label="贡献分层"
-              className="cb-tier-select"
-              value={quadrantFilter}
-              onChange={tier => updateFilters({ tier })}
-              options={[{ label: '全部分层', value: '' }, ...Object.entries(quadrantLabels).map(([value, label]) => ({ value, label }))]}
-            />
+            <Tooltip title={RANKING_TIER_THRESHOLD_HINT} placement="top">
+              <span>
+                <Select
+                  aria-label="贡献分层"
+                  className="cb-tier-select"
+                  value={quadrantFilter}
+                  onChange={tier => updateFilters({ tier })}
+                  options={[{ label: '全部分层', value: '' }, ...Object.entries(quadrantLabels).map(([value, label]) => ({ value, label }))]}
+                />
+              </span>
+            </Tooltip>
             <Input
               placeholder="搜索用户名、工号或公司"
               aria-label="搜索贡献者"
@@ -2481,7 +2521,7 @@ function ContributorBoardSettingsPage() {
       setSnapshots(ss.snapshots)
       setAudits(au.audits)
       setSettings(st)
-      setManualWeights({ ...st.scoring_weights } as Record<string, number>)
+      setManualWeights(toCanonicalManualWeights(st.scoring_weights as unknown as Record<string, number>))
     } catch {
       setSettingsError(true)
     } finally {
@@ -2641,11 +2681,17 @@ function ContributorBoardSettingsPage() {
     if (!canEdit || (applyImmediately && !canPublish)) return
     try {
       setSavingWeights(true)
-      const normalized = normalizeWeights(manualWeights)
+      const draftWeights = Object.fromEntries(
+        WEIGHT_DIMENSIONS.map(dw => [
+          dw.key,
+          Number(manualWeights[dw.key] ?? settings?.scoring_weights[dw.key] ?? 0),
+        ]),
+      )
+      const normalized = normalizeWeights(draftWeights)
       await createScoringVersion({
         method: 'manual',
-        weights: normalized as Record<string, number>,
-        description: '手动调整权重（归一化）',
+        weights: normalized,
+        description: '手动调整权重（归一化至 100%）',
         apply_immediately: applyImmediately,
       })
       if (applyImmediately) {
@@ -2663,6 +2709,14 @@ function ContributorBoardSettingsPage() {
   }
 
   const handleSaveWeights = () => {
+    const total = WEIGHT_DIMENSIONS.reduce(
+      (sum, dw) => sum + Number(manualWeights[dw.key] ?? settings?.scoring_weights[dw.key] ?? 0),
+      0,
+    )
+    if (total <= 0) {
+      message.warning('请至少为一个维度设置大于 0 的权重')
+      return
+    }
     setApplyMode('draft')
   }
 
@@ -2745,7 +2799,7 @@ function ContributorBoardSettingsPage() {
                             />
                           </div>
                           <Text className="cb-weight-value">
-                            {typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : value}
+                            {typeof value === 'number' ? formatWeightPercent(value, activeVersion.weights) : value}
                           </Text>
                         </div>
                       ))}
@@ -2766,48 +2820,73 @@ function ContributorBoardSettingsPage() {
             </div>
           )}
 
-          {settings && canEdit && (
-            <div className="cb-subsection">
-              <div className="ws-section-header ws-section-header--plain">
-                <div className="ws-section-header__copy">
-                  <div className="ws-section-title">手动调整权重</div>
+          {settings && canEdit && (() => {
+            const manualTotal = WEIGHT_DIMENSIONS.reduce(
+              (sum, dw) => sum + Number(manualWeights[dw.key] ?? settings.scoring_weights[dw.key] ?? 0),
+              0,
+            )
+            return (
+              <div className="cb-subsection">
+                <div className="ws-section-header ws-section-header--plain">
+                  <div className="ws-section-header__copy">
+                    <div className="ws-section-title">手动调整权重</div>
+                  </div>
+                  <div className="ws-section-actions">
+                    <Text type="secondary" className="cb-meta-text cb-tabular">
+                      当前合计 {manualTotal.toFixed(1)}% · 量纲 0–100（保存时自动归一化为 100%）
+                    </Text>
+                  </div>
                 </div>
-                <div className="ws-section-actions">
-                  <Text type="secondary" className="cb-meta-text">
-                    * 量纲：绝对分值（0-100 分制），所有维度建议合计≈100
+                <Row gutter={[20, 14]}>
+                  {WEIGHT_DIMENSIONS.map(dw => {
+                    const currentVal = Number(manualWeights[dw.key] ?? settings.scoring_weights[dw.key] ?? 0)
+                    return (
+                      <Col xs={24} md={12} key={dw.key}>
+                        <div className="cb-slider-header" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text className="cb-slider-label">{dw.label}权重</Text>
+                          <InputNumber
+                            aria-label={`${dw.label}权重`}
+                            size="small"
+                            min={dw.min}
+                            max={dw.max}
+                            step={dw.step}
+                            value={currentVal}
+                            suffix="%"
+                            className="cb-tabular"
+                            style={{ width: 88 }}
+                            onChange={v => {
+                              if (typeof v === 'number' && Number.isFinite(v)) {
+                                setManualWeights(prev => ({
+                                  ...prev,
+                                  [dw.key]: Math.max(dw.min, Math.min(dw.max, v)),
+                                }))
+                              }
+                            }}
+                          />
+                        </div>
+                        <Slider
+                          value={currentVal}
+                          min={dw.min}
+                          max={dw.max}
+                          step={dw.step}
+                          onChange={v => setManualWeights(prev => ({ ...prev, [dw.key]: v }))}
+                          tooltip={{ formatter: (val) => `${val ?? 0}%` }}
+                        />
+                      </Col>
+                    )
+                  })}
+                </Row>
+                <div className="cb-save-bar">
+                  <Button type="primary" onClick={handleSaveWeights}>
+                    保存修改 — 创建新版本
+                  </Button>
+                  <Text className="cb-meta-text">
+                    保存后将自动归一化至 100% 并创建手动权重版本（草稿），可在版本历史中应用生效
                   </Text>
                 </div>
               </div>
-              <Row gutter={[20, 14]}>
-                {WEIGHT_DIMENSIONS.map(dw => (
-                  <Col xs={24} md={12} key={dw.key}>
-                    <div className="cb-slider-header">
-                      <Text className="cb-slider-label">{dw.label}权重</Text>
-                      <Text strong className="cb-slider-value">
-                        {manualWeights[dw.key]?.toFixed(2) ?? settings.scoring_weights[dw.key]}
-                      </Text>
-                    </div>
-                    <Slider
-                      value={manualWeights[dw.key] ?? settings.scoring_weights[dw.key]}
-                      min={dw.min}
-                      max={dw.max}
-                      step={dw.step}
-                      onChange={v => setManualWeights(prev => ({ ...prev, [dw.key]: v }))}
-                      tooltip={{ formatter: (val) => `${val}` }}
-                    />
-                  </Col>
-                ))}
-              </Row>
-              {canEdit && (<div className="cb-save-bar">
-                <Button type="primary" onClick={handleSaveWeights}>
-                  保存修改 — 创建新版本
-                </Button>
-                <Text className="cb-meta-text">
-                  保存后将创建新的手动权重版本（草稿），可在版本历史中应用生效
-                </Text>
-              </div>)}
-            </div>
-          )}
+            )
+          })()}
         </div>
       ),
     },
@@ -2836,41 +2915,61 @@ function ContributorBoardSettingsPage() {
                 options={versionSelectOptions}
                 onChange={v => setComparingVersion(v)}
               />
-              <Button type="primary" onClick={handleCompare}>开始对比</Button>
+              <Button
+                type="primary"
+                onClick={handleCompare}
+                disabled={!selectedForCompare || !comparingVersion || selectedForCompare === comparingVersion}
+              >
+                开始对比
+              </Button>
             </Space>
           </div>
 
-          {compareResult && (
-            <div className="cb-subsection">
-              <div className="ws-section-header ws-section-header--plain">
-                <div className="ws-section-header__copy">
-                  <div className="ws-section-title">
-                    {`对比: ${compareResult.version_a.version} vs ${compareResult.version_b.version}`}
+          {compareResult && (() => {
+            const diffEntries = Object.entries(compareResult.weight_diff)
+            const allFroms = diffEntries.map(([, d]) => Number(d.from))
+            const allTos = diffEntries.map(([, d]) => Number(d.to))
+            return (
+              <div className="cb-subsection">
+                <div className="ws-section-header ws-section-header--plain">
+                  <div className="ws-section-header__copy">
+                    <div className="ws-section-title">
+                      {`对比: ${compareResult.version_a.version} vs ${compareResult.version_b.version}`}
+                    </div>
+                  </div>
+                  <div className="ws-section-actions">
+                    <Button size="small" onClick={() => setCompareResult(null)}>关闭</Button>
                   </div>
                 </div>
-                <div className="ws-section-actions">
-                  <Button size="small" onClick={() => setCompareResult(null)}>关闭</Button>
-                </div>
+                <Descriptions column={4} size="small" className="cb-descriptions">
+                  {diffEntries.map(([key, diff]) => {
+                    const fromPct = toWeightPercentValue(Number(diff.from), allFroms)
+                    const toPct = toWeightPercentValue(Number(diff.to), allTos)
+                    const deltaPct = toPct - fromPct
+                    const safeDelta = Math.abs(deltaPct) < 0.05 ? 0 : deltaPct
+                    return (
+                      <Descriptions.Item
+                        key={key}
+                        label={WEIGHT_LABELS[key as keyof typeof WEIGHT_LABELS] || LEGACY_WEIGHT_LABELS[key] || key}
+                      >
+                        {formatWeightPercent(Number(diff.from), allFroms)} → {formatWeightPercent(Number(diff.to), allTos)} ({safeDelta > 0 ? '+' : ''}{safeDelta.toFixed(1)}%)
+                      </Descriptions.Item>
+                    )
+                  })}
+                </Descriptions>
+                {compareResult.score_impact?.quadrant_changes && compareResult.score_impact.quadrant_changes.length > 0 && (
+                  <div className="cb-helper-copy">
+                    <Text strong>分层变动 ({compareResult.score_impact.quadrant_changes.length} 人):</Text>
+                    <div className="cb-sort-rules-tags">
+                      {compareResult.score_impact.quadrant_changes.map((c, i: number) => (
+                        <Tag key={i}>{c.login}: {quadrantLabels[c.from] || c.from} → {quadrantLabels[c.to] || c.to}</Tag>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-              <Descriptions column={4} size="small" className="cb-descriptions">
-                {Object.entries(compareResult.weight_diff).map(([key, diff]) => (
-                  <Descriptions.Item key={key} label={WEIGHT_LABELS[key as keyof typeof WEIGHT_LABELS] || key}>
-                    {diff.from} → {diff.to} ({diff.change_pct > 0 ? '+' : ''}{diff.change_pct.toFixed(1)}%)
-                  </Descriptions.Item>
-                ))}
-              </Descriptions>
-              {compareResult.score_impact?.quadrant_changes && compareResult.score_impact.quadrant_changes.length > 0 && (
-                <div className="cb-helper-copy">
-                  <Text strong>象限变动 ({compareResult.score_impact.quadrant_changes.length} 人):</Text>
-                  <div className="cb-sort-rules-tags">
-                    {compareResult.score_impact.quadrant_changes.map((c, i: number) => (
-                      <Tag key={i}>{c.login}: {c.from} → {c.to}</Tag>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+            )
+          })()}
 
           {versions.length === 0 ? (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无版本记录" className="cb-empty-pad" />
@@ -3072,6 +3171,8 @@ function ContributorBoardSettingsPage() {
               rowExpandable: (r: ScoreUpdateAudit) => !!(r.weight_diff && Object.keys(r.weight_diff).length),
               expandedRowRender: (r: ScoreUpdateAudit) => {
                 const entries = Object.entries(r.weight_diff || {})
+                const allFroms = entries.map(([, d]) => Number(d.from))
+                const allTos = entries.map(([, d]) => Number(d.to))
                 return (
                   <div className="cb-audit-diff">
                     <div className="cb-audit-diff-header">
@@ -3080,20 +3181,23 @@ function ContributorBoardSettingsPage() {
                     </div>
                     <div className="cb-audit-diff-grid">
                       {entries.map(([key, d]) => {
-                        const change = Number(d.change) * 100
-                        const up = change > 0.001
-                        const down = change < -0.001
+                        const fromPct = toWeightPercentValue(Number(d.from), allFroms)
+                        const toPct = toWeightPercentValue(Number(d.to), allTos)
+                        const deltaPct = toPct - fromPct
+                        const safeDelta = Math.abs(deltaPct) < 0.05 ? 0 : deltaPct
+                        const up = safeDelta > 0
+                        const down = safeDelta < 0
                         return (
                           <div key={key} className="cb-audit-diff-row">
                             <Text className="cb-body-text">
                               {WEIGHT_LABELS[key as keyof typeof WEIGHT_LABELS] || LEGACY_WEIGHT_LABELS[key] || key}
                             </Text>
                             <Space size={8} className="cb-tabular">
-                              <Text type="secondary" className="cb-meta-text">{Number(d.from).toFixed(1)}%</Text>
+                              <Text type="secondary" className="cb-meta-text">{formatWeightPercent(Number(d.from), allFroms)}</Text>
                               <span className="cb-empty-cell">→</span>
-                              <Text className="cb-meta-text">{Number(d.to).toFixed(1)}%</Text>
+                              <Text className="cb-meta-text">{formatWeightPercent(Number(d.to), allTos)}</Text>
                               <Tag color={up ? 'red' : down ? 'green' : 'default'} className="cb-audit-delta-tag">
-                                {up ? '+' : ''}{change.toFixed(1)}%
+                                {up ? '+' : ''}{safeDelta.toFixed(1)}%
                               </Tag>
                             </Space>
                           </div>
@@ -3134,9 +3238,21 @@ function ContributorBoardSettingsPage() {
                 width: 110,
                 align: 'right' as const,
                 onCell: tabularCell,
-                render: (v: number | null) => v != null
-                  ? <Tag color={v > 30 ? 'red' : v > 15 ? 'orange' : 'green'}>{v.toFixed(1)}%</Tag>
-                  : EMPTY_CELL,
+                render: (v: number | null, r: ScoreUpdateAudit) => {
+                  if (v == null) return EMPTY_CELL
+                  let displayShift = v
+                  if (v > 100 && r.weight_diff && Object.keys(r.weight_diff).length > 0) {
+                    const diffEntries = Object.entries(r.weight_diff)
+                    const allFroms = diffEntries.map(([, d]) => Number(d.from))
+                    const allTos = diffEntries.map(([, d]) => Number(d.to))
+                    displayShift = Math.max(
+                      ...diffEntries.map(([, d]) => Math.abs(
+                        toWeightPercentValue(Number(d.to), allTos) - toWeightPercentValue(Number(d.from), allFroms),
+                      )),
+                    )
+                  }
+                  return <Tag color={displayShift > 30 ? 'red' : displayShift > 15 ? 'orange' : 'green'}>{displayShift.toFixed(1)}%</Tag>
+                },
               },
               { title: '时间', dataIndex: 'created_at', render: (v: string) => formatTimezone(v) || EMPTY_CELL, width: 180 },
             ]}
