@@ -933,7 +933,7 @@ class UpstreamTestCollector:
                 warnings.append(f"上游总用例数: {upstream_tests.get('reason')}")
 
             # 新格式：weekly CSV 只保留未通过用例的分析；通过用例改从当次 CI
-            # 使用的 vLLM 发布 tag 里取全集，CSV 没提到的都算通过。
+            # 的 upstream_config.yaml 取全集，CSV 没提到的都算通过。
             if (
                 weekly_csv_ok
                 and weekly_file
@@ -951,8 +951,21 @@ class UpstreamTestCollector:
                     {"available": False, "reason": "获取失败"},
                 )
                 if passed.get("available"):
+                    config_paths = passed["paths"]
+                    # 本周统计以 CI 配置全量为准：不在 upstream_config.yaml 里的
+                    # CSV 行（例如已删除/已下线的用例）不参与统计和展示。
+                    kept = [
+                        row for row in weekly_cases if row["test_path"] in config_paths
+                    ]
+                    dropped = len(weekly_cases) - len(kept)
+                    if dropped:
+                        logger.info(
+                            "Weekly CSV has %d rows not in CI config; excluded from stats",
+                            dropped,
+                        )
+                    weekly_cases = kept
                     known = {row["test_path"] for row in weekly_cases}
-                    for path in sorted(passed["paths"]):
+                    for path in sorted(config_paths):
                         if path in known:
                             continue
                         known.add(path)
@@ -1005,7 +1018,24 @@ class UpstreamTestCollector:
         # 版本用例里的未通过用例，按原因分类聚合成「简单原因」列表，
         # 供首页横条下方直接展示，避免用户为看原因而先点进详情。
         version_failure_reasons = _failure_reasons(version_cases)
-        weekly_failure_reasons = _failure_reasons(weekly_cases)
+
+        # 本周「已删除」用例（是否已删除=是）如果仍在 CI 配置里，仍会出现在 CSV
+        # 且失败；统计上单独记为「用例已删除」（排未通过原因第一项），并从
+        # 可迁移通过率的分母中排除；其他原因不再重复统计这些行。
+        deleted_rows = [row for row in weekly_cases if _is_removed(row.get("removed"))]
+        active_weekly_cases = [
+            row for row in weekly_cases if not _is_removed(row.get("removed"))
+        ]
+        weekly_deleted = len(deleted_rows)
+        deleted_failed = sum(
+            1 for row in deleted_rows if _norm_status(row.get("status")) != "passed"
+        )
+        weekly_failure_reasons = _failure_reasons(active_weekly_cases)
+        if deleted_failed:
+            weekly_failure_reasons = [
+                {"reason": "用例已删除", "count": deleted_failed},
+                *weekly_failure_reasons,
+            ]
 
         return {
             "fetched_at": _utcnow(),
@@ -1013,6 +1043,7 @@ class UpstreamTestCollector:
             "weekly_file": weekly_file,
             "weekly_cases": weekly_cases,
             "weekly_summary": _summary(weekly_cases),
+            "weekly_deleted": weekly_deleted,
             "weekly_failure_reasons": weekly_failure_reasons,
             "version_name": version_name,
             "version_file": version_file,

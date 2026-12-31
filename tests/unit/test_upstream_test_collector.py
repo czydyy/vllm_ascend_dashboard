@@ -553,10 +553,13 @@ def test_summarize_local_cases_excludes_removed_rows() -> None:
 
 WEEKLY_FAILED_ONLY = """test_path,status,关键片段,分析,原因分类,版本,是否已删除
 tests/v1/test_fail.py,failed,,,,,
+tests/v1/test_removed.py,failed,,已删除用例,,,是
+tests/v1/test_deleted.py,failed,,已删除用例,,,是
 """
 
 UPSTREAM_CONFIG_YAML = """e2e-upstream_singlecard:
   - name: tests/v1/test_fail.py
+  - name: tests/v1/test_deleted.py
   - name: tests/test_a.py
   - name: tests/v1/test_b.py
 e2e-upstream_pr:
@@ -623,10 +626,16 @@ async def test_collection_fills_passed_cases_from_ci_config(monkeypatch) -> None
     assert statuses["tests/v1/test_b.py"] == "passed"
     # 不在 upstream_config.yaml 里的用例不算 CI 全量
     assert "tests/v1/utils.py" not in statuses
+    # CSV 里已删除、且已不在 upstream_config.yaml 里的用例不参与统计和展示
+    assert "tests/v1/test_removed.py" not in statuses
+    # 已删除但仍留在 yaml 里的用例：保留在统计里，但单独计入「用例已删除」且排第一
+    assert statuses["tests/v1/test_deleted.py"] == "failed"
+    assert result["weekly_summary"]["total"] == 5
+    assert result["weekly_failure_reasons"][0] == {"reason": "用例已删除", "count": 1}
     # PR 套件同样属于「已上线 CI 的用例」，也要计入全量并视为通过
     assert statuses["tests/pr_only/test_pr_subset.py"] == "passed"
     assert result["weekly_summary"]["passed"] == 3
-    assert result["weekly_summary"]["failed"] == 1
+    assert result["weekly_summary"]["failed"] == 2
     assert result["local_case_summary"]["totals"]["total"] > 0
 
 
@@ -657,6 +666,7 @@ async def test_weekly_config_lookup_falls_back_to_scripts_path() -> None:
     assert result["available"] is True
     assert result["paths"] == {
         "tests/v1/test_fail.py",
+        "tests/v1/test_deleted.py",
         "tests/test_a.py",
         "tests/v1/test_b.py",
         "tests/pr_only/test_pr_subset.py",

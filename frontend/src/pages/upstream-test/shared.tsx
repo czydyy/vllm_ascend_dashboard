@@ -100,6 +100,10 @@ export interface MigrationFunnelBarProps {
   migratedCount: number
   /** Stage 3: 已通过用例数 */
   passedCount: number
+  /** 已删除用例数：从「已迁移未通过」中单独拆出，且不计入通过率分母 */
+  excludedCount?: number
+  /** 已删除切片的图例标签 */
+  deletedLabel?: string
   /** 3 个阶段的名称 */
   stageLabels?: [string, string, string]
   /** 3 个互斥切片的图例标签：[已通过, 已迁移待通过, 尚未或不可迁移] */
@@ -117,6 +121,8 @@ export function MigrationFunnelBar({
   totalUpstream,
   migratedCount,
   passedCount,
+  excludedCount = 0,
+  deletedLabel = '用例已删除',
   stageLabels = ['上游全量', 'CI 已迁移', 'CI 通过'],
   sliceLabels = ['CI 已通过', '已迁移未通过', '尚未或不可迁移'],
   embedded = false,
@@ -129,14 +135,22 @@ export function MigrationFunnelBar({
   const safeMigrated = Math.max(0, Number.isFinite(migratedCount) ? migratedCount : 0)
   const safePassed = Math.min(safeMigrated, Math.max(0, Number.isFinite(passedCount) ? passedCount : 0))
   const pendingInMigrated = Math.max(0, safeMigrated - safePassed)
+  const deletedInMigrated = Math.min(
+    pendingInMigrated,
+    Math.max(0, Number.isFinite(excludedCount) ? excludedCount : 0),
+  )
+  const pendingNotDeleted = pendingInMigrated - deletedInMigrated
   const denominator = hasUpstream ? Math.max(totalUpstream, safeMigrated) : safeMigrated
   const unmigrated = hasUpstream ? Math.max(0, denominator - safeMigrated) : 0
 
   const migrationRate = hasUpstream ? ((safeMigrated / totalUpstream) * 100).toFixed(1) : null
-  const passRate = safeMigrated > 0 ? ((safePassed / safeMigrated) * 100).toFixed(1) : null
+  const passDenominator = Math.max(0, safeMigrated - Math.max(0, excludedCount))
+  const passRate = passDenominator > 0 ? ((safePassed / passDenominator) * 100).toFixed(1) : null
   const endToEndRate = hasUpstream ? ((safePassed / totalUpstream) * 100).toFixed(1) : null
 
   const slices = useMemo(() => {
+    // 已删除用比「尚未或不可迁移」更深一点的灰色，跟随主题的 neutral 派生
+    const deletedColor = `color-mix(in oklab, ${palette.neutral} 72%, black)`
     const base = [
       {
         key: 'passed',
@@ -148,11 +162,20 @@ export function MigrationFunnelBar({
       {
         key: 'pending',
         label: sliceLabels[1],
-        value: pendingInMigrated,
+        value: pendingNotDeleted,
         color: palette.warning,
         tone: 'warning',
       },
     ]
+    if (deletedInMigrated > 0) {
+      base.push({
+        key: 'deleted',
+        label: deletedLabel,
+        value: deletedInMigrated,
+        color: deletedColor,
+        tone: 'neutral',
+      })
+    }
     if (hasUpstream) {
       base.push({
         key: 'unmigrated',
@@ -163,7 +186,18 @@ export function MigrationFunnelBar({
       })
     }
     return base
-  }, [hasUpstream, palette.neutral, palette.success, palette.warning, pendingInMigrated, safePassed, sliceLabels, unmigrated])
+  }, [
+    deletedInMigrated,
+    deletedLabel,
+    hasUpstream,
+    palette.neutral,
+    palette.success,
+    palette.warning,
+    pendingNotDeleted,
+    safePassed,
+    sliceLabels,
+    unmigrated,
+  ])
 
   if (denominator <= 0) return null
 
@@ -222,7 +256,9 @@ export function MigrationFunnelBar({
       />
 
       <div className="up-funnel-legend" role="list" aria-label="迁移漏斗切片图例">
-        {slices.map((item) => {
+        {slices
+          .filter((item) => item.value > 0)
+          .map((item) => {
           const pct = denominator > 0 ? ((item.value / denominator) * 100).toFixed(1) : '0.0'
           const isDimmed = activeKey !== null && activeKey !== item.key
           return (

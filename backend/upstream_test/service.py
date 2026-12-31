@@ -93,6 +93,36 @@ def _full_failure_reasons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"reason": reason, "count": count} for reason, count in ordered]
 
 
+def _weekly_deleted_counts(snapshot: Any) -> tuple[int, int]:
+    """返回本周（已删除用例数, 其中未通过数）。
+
+    依据快照 weekly_cases 里 CSV 的「是否已删除=是」标记；已删除用例仍可能
+    留在 CI 配置里并因此失败，需要单独展示且不计入可迁移通过率分母。
+    """
+    rows = cast(list[dict[str, Any]], getattr(snapshot, "weekly_cases", None) or [])
+    deleted = 0
+    deleted_failed = 0
+    for row in rows:
+        if not _is_removed(row.get("removed")):
+            continue
+        deleted += 1
+        if _norm_status(row.get("status")) != "passed":
+            deleted_failed += 1
+    return deleted, deleted_failed
+
+
+def _weekly_reason_rows(snapshot: Any, deleted_failed: int) -> list[dict[str, Any]]:
+    """本周未通过原因：保证「用例已删除」排在第一位。"""
+    reasons = list(
+        cast(list[dict[str, Any]], getattr(snapshot, "weekly_failure_reasons", None) or [])
+    )
+    if deleted_failed and not any(
+        str(item.get("reason")) == "用例已删除" for item in reasons
+    ):
+        reasons.insert(0, {"reason": "用例已删除", "count": deleted_failed})
+    return reasons
+
+
 class UpstreamTestService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -276,6 +306,8 @@ class UpstreamTestService:
             )
         ).all()
 
+        weekly_deleted, weekly_deleted_failed = _weekly_deleted_counts(snapshot)
+
         return {
             "available": True,
             "snapshot_id": snapshot.id,
@@ -286,10 +318,11 @@ class UpstreamTestService:
             "weekly": {
                 "file": snapshot.weekly_file,
                 "summary": snapshot.weekly_summary or {},
+                "deleted": weekly_deleted,
                 "categories": [
                     {"category": row[0], "count": int(row[1])} for row in category_rows
                 ],
-                "failure_reasons": snapshot.weekly_failure_reasons or [],
+                "failure_reasons": _weekly_reason_rows(snapshot, weekly_deleted_failed),
                 # 本周失败用例关联的开启中 issue 数（与 CI 详情页那块口径一致）
                 "issue_count": await self._count_issues_for_failed_cases(
                     snapshot.id, "weekly"
@@ -398,6 +431,9 @@ class UpstreamTestService:
 
         weekly_total = int(weekly_summary.get("total") or 0)
         weekly_passed = int(weekly_summary.get("passed") or 0)
+        weekly_deleted = sum(
+            1 for row in weekly_rows if _is_removed(row.get("removed"))
+        )
         version_total = int(version_summary.get("total") or 0)
         upstream_available = bool(upstream_meta.get("available"))
         upstream_count: int | None = None
@@ -409,8 +445,11 @@ class UpstreamTestService:
 
         numerator = weekly_total + pending
         rate_text = f"{numerator / upstream_count * 100:.1f}%" if upstream_count else "-"
+        weekly_pass_denominator = weekly_total - weekly_deleted
         weekly_pass_rate = (
-            f"{weekly_passed / weekly_total * 100:.1f}%" if weekly_total else "-"
+            f"{weekly_passed / weekly_pass_denominator * 100:.1f}%"
+            if weekly_pass_denominator > 0
+            else "-"
         )
 
         version_name = cast(str | None, snapshot.version_name) or upstream_meta.get("version")
@@ -444,7 +483,21 @@ class UpstreamTestService:
         )
 
         # 邮件里原因分类要完整列出：基于明细行重新聚合，不使用首页那份被截断的列表
-        weekly_failure_reasons = _full_failure_reasons(weekly_rows)
+        weekly_active_rows = [
+            row for row in weekly_rows if not _is_removed(row.get("removed"))
+        ]
+        weekly_failure_reasons = _full_failure_reasons(weekly_active_rows)
+        weekly_deleted_failed = sum(
+            1
+            for row in weekly_rows
+            if _is_removed(row.get("removed"))
+            and _norm_status(row.get("status")) != "passed"
+        )
+        if weekly_deleted_failed:
+            weekly_failure_reasons = [
+                {"reason": "用例已删除", "count": weekly_deleted_failed},
+                *weekly_failure_reasons,
+            ]
         version_failure_reasons = _full_failure_reasons(version_rows)
 
         # 看板详情链接：沿用每日报告的公开地址口径（DASHBOARD_PUBLIC_URL / CORS 来源）
@@ -499,6 +552,7 @@ class UpstreamTestService:
             "weekly": {
                 "file": snapshot.weekly_file,
                 "summary": weekly_summary,
+                "deleted": weekly_deleted,
                 "failure_reasons": weekly_failure_reasons,
                 "issue_count": weekly_issue_count,
             },
@@ -1080,6 +1134,7 @@ class UpstreamTestService:
         ).scalars().all()
 
         issues = await self._issues_for_paths(snapshot.id, list(failed_paths))
+        weekly_deleted, weekly_deleted_failed = _weekly_deleted_counts(snapshot)
         return {
             "cases": cases,
             "issues": issues,
@@ -1087,7 +1142,8 @@ class UpstreamTestService:
             "weekly": {
                 "file": snapshot.weekly_file,
                 "summary": snapshot.weekly_summary or {},
-                "failure_reasons": snapshot.weekly_failure_reasons or [],
+                "deleted": weekly_deleted,
+                "failure_reasons": _weekly_reason_rows(snapshot, weekly_deleted_failed),
             },
         }
 

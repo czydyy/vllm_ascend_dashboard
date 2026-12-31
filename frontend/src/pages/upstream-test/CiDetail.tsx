@@ -97,6 +97,14 @@ export default function UpstreamCiDetail() {
               <Alert type="info" showIcon message="CI 数据暂不可用" description={ci?.reason || undefined} />
             )}
             <StatusBar summary={detail?.weekly?.summary} />
+            {(detail?.weekly?.deleted ?? 0) > 0 && (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已删除{' '}
+                <Text strong className="up-tabular" style={{ fontSize: 13 }}>
+                  {detail?.weekly?.deleted}
+                </Text>
+              </Text>
+            )}
             <FailureReasonList reasons={detail?.weekly?.failure_reasons} />
           </Space>
         </Card>

@@ -82,6 +82,8 @@ export interface UpstreamOverview {
   weekly?: {
     file: string | null
     summary: StatusSummary
+    // 本周 CI 中已删除的用例数（不计入可迁移通过率分母）
+    deleted?: number
     categories: CategoryCount[]
     failure_reasons: FailureReason[]
     // 本周失败用例关联的开启中 issue 数（按 issue 去重）
@@ -332,6 +334,7 @@ export interface CiDetail {
   weekly?: {
     file: string | null
     summary: StatusSummary
+    deleted?: number
     failure_reasons: FailureReason[]
   }
 }

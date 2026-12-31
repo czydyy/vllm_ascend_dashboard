@@ -73,6 +73,7 @@ function OverviewStats({
   versionName,
   ciTotal,
   ciPassed,
+  ciDeleted,
   versionTotal,
   openIssues,
   upstreamTests,
@@ -80,11 +81,13 @@ function OverviewStats({
   versionName: string | null
   ciTotal: number
   ciPassed: number
+  ciDeleted: number
   versionTotal?: number
   openIssues?: number
   upstreamTests?: UpstreamTestsStat
 }) {
   const totalUpstream = upstreamTests?.available ? upstreamTests.count ?? null : null
+  const passDenominator = Math.max(0, ciTotal - ciDeleted)
   return (
     <>
       <div className="ws-section-body">
@@ -106,7 +109,7 @@ function OverviewStats({
           />
           <Statistic
             title={<Text style={{ fontSize: 12 }}>可迁移通过率</Text>}
-            value={formatPercent(ciPassed, ciTotal)}
+            value={formatPercent(ciPassed, passDenominator)}
             valueStyle={{ fontSize: 20 }}
           />
           <Statistic
@@ -124,6 +127,7 @@ function OverviewStats({
           totalUpstream={totalUpstream}
           migratedCount={ciTotal}
           passedCount={ciPassed}
+          excludedCount={ciDeleted}
           stageLabels={['上游全量', 'CI 已迁移', 'CI 通过']}
           sliceLabels={['CI 已通过', '已迁移未通过', '尚未或不可迁移']}
           ariaLabel="上游全量到 CI 迁移通过的三阶段漏斗"
@@ -144,7 +148,9 @@ function OverviewStats({
           </a>{' '}
           的 tests 目录下所有 test_*.py 文件数；
           可迁移率 = CI 用例数（{ciTotal}）/ 总用例数；
-          可迁移通过率 = CI 通过数（{ciPassed}）/ CI 用例数（{ciTotal}）。
+          {`可迁移通过率 = CI 通过数（${ciPassed}）/ CI 用例数（${ciTotal}${
+            ciDeleted > 0 ? ` − 已删除 ${ciDeleted}` : ''
+          }）。`}
           {upstreamTests?.available &&
             upstreamTests.commit_sha &&
             ` 统计 commit：${upstreamTests.commit_sha.slice(0, 8)}。`}
@@ -320,6 +326,7 @@ export default function UpstreamTest() {
           versionName={version?.name || null}
           ciTotal={weekly?.summary?.total || 0}
           ciPassed={weekly?.summary?.passed || 0}
+          ciDeleted={weekly?.deleted ?? 0}
           versionTotal={version?.summary?.total}
           openIssues={issueSummary.open}
           upstreamTests={overview?.upstream_tests}
@@ -398,6 +405,14 @@ export default function UpstreamTest() {
                   <Text type="secondary">暂无运行记录</Text>
                 )}
                 <StatusBar summary={weekly?.summary} />
+                {(weekly?.deleted ?? 0) > 0 && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    已删除{' '}
+                    <Text strong className="up-tabular" style={{ fontSize: 13 }}>
+                      {weekly?.deleted}
+                    </Text>
+                  </Text>
+                )}
                 <FailureReasonList reasons={weekly?.failure_reasons} />
                 <Space size={6}>
                   <BugOutlined className="up-tone-danger" />

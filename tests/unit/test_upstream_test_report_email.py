@@ -134,6 +134,7 @@ def _context(**overrides) -> dict:
         "weekly": {
             "file": "upstream_cases_20261221082117.csv",
             "summary": {"total": 10, "passed": 6, "failed": 2, "skipped": 1, "unknown": 1},
+            "deleted": 1,
             "failure_reasons": [{"reason": "无法执行-后端", "count": 4}],
             "issue_count": 2,
         },
@@ -204,6 +205,9 @@ def test_render_report_email_contains_all_sections_and_escapes_risks() -> None:
     assert "margin:0 auto" not in html
     assert 'width="920"' in html and 'align="left"' in html
     assert "可迁移率" in html and "12.0%" in html
+    # 本周 CI 通过率分母排除已删除用例：6 / (10 - 1) = 66.7%
+    assert "66.7%" in html
+    assert "已删除" in html
     # 「请勿直接回复」移到页头标题下方，只出现一次
     assert html.count("请勿直接回复") == 1
     assert html.index("请勿直接回复") < html.index("数据时间")
@@ -275,6 +279,30 @@ async def test_report_context_computes_migration_rate_and_issues() -> None:
     assert [row["version"] for row in context["version_trend"]] == ["local", "v0.34.0"]
     assert "可迁移率 11.0%" in context["conclusion"]
     assert "VLLM" not in context["conclusion"]
+
+
+@pytest.mark.asyncio
+async def test_report_context_excludes_deleted_from_weekly_pass_rate() -> None:
+    snapshot = _snapshot()
+    snapshot.weekly_cases = [
+        {"test_path": "tests/a.py", "status": "passed"},
+        {"test_path": "tests/b.py", "status": "failed", "category": "无法执行-后端"},
+        {"test_path": "tests/deleted.py", "status": "failed", "removed": "是"},
+    ]
+    service = UpstreamTestService(_FakeSession(issue_count=0))
+
+    context = await service._report_context(snapshot, [])
+
+    assert context["weekly"]["deleted"] == 1
+    # 已删除用例单独列为「用例已删除」，排在未通过原因第一项
+    assert context["weekly"]["failure_reasons"][0] == {
+        "reason": "用例已删除",
+        "count": 1,
+    }
+    # weekly_summary: total=10, passed=6；通过率分母去掉 1 条已删除 → 6/9 = 66.7%
+    assert "通过率 66.7%" in context["conclusion"]
+    # 可迁移率仍按 本周CI执行 10 + 待迁入 1 = 11 / 100
+    assert "可迁移率 11.0%" in context["conclusion"]
 
 
 @pytest.mark.asyncio

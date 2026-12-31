@@ -336,6 +336,11 @@ def render_report_email(
     version_summary = version_info.get("summary") or {}
     ci_latest = ci.get("latest") or {}
 
+    weekly_deleted = int(weekly.get("deleted") or 0)
+    weekly_pass_denominator = max(
+        0, int(weekly_summary.get("total") or 0) - weekly_deleted
+    )
+
     dashboard_link = str(context.get("dashboard_link") or "")
     dashboard_link_text = (
         dashboard_link.split("://", 1)[1] if "://" in dashboard_link else dashboard_link
@@ -354,7 +359,7 @@ def render_report_email(
         ),
         (
             "本周 CI 通过率",
-            _esc(_pct(weekly_summary.get("passed"), weekly_summary.get("total"))),
+            _esc(_pct(weekly_summary.get("passed"), weekly_pass_denominator)),
             "#16a34a",
         ),
         (
@@ -429,6 +434,11 @@ def render_report_email(
         ci_run_html
         + f'<div style="{_TEXT}">本周 CI 用例执行情况（数据来自 {_esc(weekly.get("file") or "-")}）：</div>'
         + _status_table(weekly_summary)
+        + (
+            f'<div style="{_TEXT}">已删除 <b>{weekly_deleted}</b> 条（不计入本周 CI 通过率分母）。</div>'
+            if weekly_deleted > 0
+            else ""
+        )
         + _reason_table(weekly.get("failure_reasons") or [])
         + f'<div style="{_TEXT}margin-top:6px;">本周 CI 失败用例关联的未关闭 issue：'
         f"<b>{_esc(weekly.get('issue_count') or 0)}</b> 个（按 issue 去重）。</div>"
