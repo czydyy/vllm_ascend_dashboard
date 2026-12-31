@@ -172,7 +172,7 @@ def test_normalize_weights_handles_canonical_legacy_and_edge_cases():
     assert normalize_weights(legacy) == DEFAULT_WEIGHTS
 
     # Slightly drifted legacy fractional weights (sum == 1.0003 <= 1.05)
-    drifted_legacy = {k: 0.1429 for k in DEFAULT_WEIGHTS}
+    drifted_legacy = dict.fromkeys(DEFAULT_WEIGHTS, 0.1429)
     normalized_drifted = normalize_weights(drifted_legacy)
     assert sum(normalized_drifted.values()) == pytest.approx(100.0)
     assert all(14.0 <= v <= 15.0 for v in normalized_drifted.values())
@@ -195,7 +195,7 @@ def test_normalize_weights_handles_canonical_legacy_and_edge_cases():
     # Empty / all-zero / None fall back to DEFAULT_WEIGHTS
     assert normalize_weights(None) == DEFAULT_WEIGHTS
     assert normalize_weights({}) == DEFAULT_WEIGHTS
-    assert normalize_weights({k: 0.0 for k in DEFAULT_WEIGHTS}) == DEFAULT_WEIGHTS
+    assert normalize_weights(dict.fromkeys(DEFAULT_WEIGHTS, 0.0)) == DEFAULT_WEIGHTS
 
 
 def test_calculate_score_matches_between_legacy_and_canonical_weights():
