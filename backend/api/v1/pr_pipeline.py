@@ -18,6 +18,7 @@ from contracts.schemas.pr_pipeline import (
     PRPipelineTrendsResponse,
     PRWorkQueue,
     PRWorkReason,
+    PRWorkSortBy,
     PullRequestResponse,
 )
 from infrastructure.core.config import settings
@@ -77,10 +78,27 @@ async def work_queue(
     current_user: CurrentUser,
     base_branch: Annotated[list[str] | None, Query(description="PR 目标分支，可重复传入")] = None,
     reason: PRWorkReason | None = None,
+    sort_by: PRWorkSortBy = Query(default="updated_desc"),
+    search: str | None = Query(default=None, max_length=200),
+    active_days: int | None = Query(default=None, ge=1, le=3650),
+    exclude_conflicts: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
-    return await get_work_queue(db, OWNER, REPO, base_branch, reason, page, page_size)
+    return await get_work_queue(
+        db,
+        OWNER,
+        REPO,
+        base_branch,
+        reason,
+        page,
+        page_size,
+        sort_by=sort_by,
+        search=search,
+        active_days=active_days,
+        exclude_conflicts=exclude_conflicts,
+        allow_author_search=True,
+    )
 
 
 @router.get("/kanban", response_model=PRPipelineKanban)

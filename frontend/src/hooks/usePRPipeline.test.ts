@@ -1,8 +1,16 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query'
-import { describe, expect, it, vi } from 'vitest'
-import { refreshPRView } from './usePRPipeline'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PRWorkQueue, PRWorkQueueParams } from '../services/prPipeline'
+import { refreshPRView, usePRWorkQueue } from './usePRPipeline'
 
-vi.mock('../services/prPipeline', () => ({}))
+const { getWorkQueue } = vi.hoisted(() => ({ getWorkQueue: vi.fn() }))
+vi.mock('../services/prPipeline', () => ({ getWorkQueue }))
+
+beforeEach(() => {
+  getWorkQueue.mockReset()
+})
 
 describe('PR 页面刷新', () => {
   it.each([
@@ -55,5 +63,86 @@ describe('PR 页面刷新', () => {
     expect(client.getQueryData(key)).toBe(47)
     stop()
     client.clear()
+  })
+})
+
+describe('usePRWorkQueue', () => {
+  const sampleQueue: PRWorkQueue = {
+    open_count: 10,
+    draft_count: 2,
+    total: 8,
+    matched: 1,
+    counts: {
+      first_review: 1,
+      reviewing: 2,
+      changes: 1,
+      ci_failed: 1,
+      ci_running: 0,
+      ci_unknown: 0,
+      conflict: 1,
+      verify: 2,
+    },
+    items: [
+      {
+        pr_number: 42,
+        title: 'Demo PR',
+        author: 'demo',
+        base_branch: 'main',
+        created_at: '2026-08-01T00:00:00Z',
+        updated_at: '2026-08-30T10:00:00Z',
+        has_conflict: true,
+        reasons: ['conflict'],
+      },
+    ],
+  }
+
+  function Probe({ params }: { params: PRWorkQueueParams }) {
+    const query = usePRWorkQueue(params)
+    return createElement('span', null, query.data?.matched ?? 'empty')
+  }
+
+  it('forwards full filter params and uses full vs community mode according to pr.read permission', async () => {
+    const params: PRWorkQueueParams = {
+      base_branch: ['main'],
+      reason: 'conflict',
+      sort_by: 'created_asc',
+      search: 'demo',
+      active_days: 30,
+      exclude_conflicts: true,
+      page: 2,
+      page_size: 50,
+    }
+    getWorkQueue.mockResolvedValue(sampleQueue)
+
+    const fullClient = new QueryClient()
+    fullClient.setQueryData(['current-user'], { is_active: true, permissions: ['pr.read'] })
+    try {
+      renderToStaticMarkup(
+        createElement(QueryClientProvider, { client: fullClient }, createElement(Probe, { params })),
+      )
+      const fullQuery = fullClient.getQueryCache().find({ queryKey: ['pr-pipeline-work-queue', params], exact: true })
+      expect(fullQuery).toBeDefined()
+      await fullQuery?.fetch()
+      expect(getWorkQueue).toHaveBeenLastCalledWith(params, expect.any(AbortSignal), false)
+    } finally {
+      fullClient.clear()
+    }
+
+    const communityClient = new QueryClient()
+    communityClient.setQueryData(['current-user'], { is_active: true, permissions: ['community.pr.read'] })
+    try {
+      renderToStaticMarkup(
+        createElement(QueryClientProvider, { client: communityClient }, createElement(Probe, { params })),
+      )
+      const summaryQuery = communityClient.getQueryCache().find({
+        queryKey: ['pr-pipeline-work-queue', params, 'summary'],
+        exact: true,
+      })
+      expect(summaryQuery).toBeDefined()
+      await summaryQuery?.fetch()
+      expect(getWorkQueue).toHaveBeenLastCalledWith(params, expect.any(AbortSignal), true)
+    } finally {
+      communityClient.clear()
+    }
   })
 })
