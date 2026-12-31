@@ -14,7 +14,7 @@ from sqlalchemy import case, func, select
 from api.deps import CurrentUser, DbSession
 from api.v1 import issue_board
 from api.v1.pr_pipeline import ScopedPipeline
-from contracts.schemas.pr_pipeline import PRActivity, PRWorkQueue, PRWorkReason
+from contracts.schemas.pr_pipeline import PRActivity, PRWorkQueue, PRWorkReason, PRWorkSortBy
 from contributor_board.service import get_contributor_board_service
 from infrastructure.clients.github_http import GITHUB_API_URL, GitHubAsyncClient
 from infrastructure.core.github_credentials import global_github_credential
@@ -177,10 +177,31 @@ async def public_activity(db: DbSession, _: CurrentUser, pipeline: ScopedPipelin
 
 @router.get("/pull-requests/work-queue", response_model=PRWorkQueue)
 async def public_work_queue(
-    db: DbSession, _: CurrentUser, base_branch: Annotated[list[str] | None, Query()] = None,
-    reason: PRWorkReason | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    db: DbSession,
+    _: CurrentUser,
+    base_branch: Annotated[list[str] | None, Query()] = None,
+    reason: PRWorkReason | None = None,
+    sort_by: PRWorkSortBy = Query(default="updated_desc"),
+    search: str | None = Query(default=None, max_length=200),
+    active_days: int | None = Query(default=None, ge=1, le=3650),
+    exclude_conflicts: bool = Query(default=False),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
 ):
-    result = await get_work_queue(db, _OWNER, _REPO, base_branch, reason, page, page_size)
+    result = await get_work_queue(
+        db,
+        _OWNER,
+        _REPO,
+        base_branch,
+        reason,
+        page,
+        page_size,
+        sort_by=sort_by,
+        search=search,
+        active_days=active_days,
+        exclude_conflicts=exclude_conflicts,
+        allow_author_search=False,
+    )
     queue = PRWorkQueue.model_validate(result)
     for item in queue.items:
         item.author = _public_login(item.author) or "—"

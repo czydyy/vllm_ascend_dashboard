@@ -7,7 +7,17 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 PRDateBasis = Literal["created", "merged", "closed"]
-PRWorkReason = Literal["first_review", "reviewing", "changes", "ci_failed", "ci_running", "ci_unknown", "verify"]
+PRWorkReason = Literal[
+    "first_review",
+    "reviewing",
+    "changes",
+    "ci_failed",
+    "ci_running",
+    "ci_unknown",
+    "conflict",
+    "verify",
+]
+PRWorkSortBy = Literal["updated_desc", "created_desc", "created_asc"]
 
 
 class PRActivity(BaseModel):
@@ -22,6 +32,8 @@ class PRWorkItem(BaseModel):
     author: str
     base_branch: str | None
     created_at: datetime
+    updated_at: datetime | None = None
+    has_conflict: bool = False
     reasons: list[PRWorkReason]
 
 

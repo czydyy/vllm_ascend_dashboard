@@ -63,7 +63,19 @@ def test_every_registered_api_has_an_explicit_policy():
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/activity"] == "pr.read"
     assert ROUTE_PERMISSIONS["GET /api/v1/pr-pipeline/work-queue"] == "pr.read"
     work_params = paths["/api/v1/pr-pipeline/work-queue"]["get"]["parameters"]
-    assert {p["name"] for p in work_params if p["in"] == "query"} == {"base_branch", "reason", "page", "page_size"}
+    expected_work_params = {
+        "base_branch",
+        "reason",
+        "sort_by",
+        "search",
+        "active_days",
+        "exclude_conflicts",
+        "page",
+        "page_size",
+    }
+    assert {p["name"] for p in work_params if p["in"] == "query"} == expected_work_params
+    community_work_params = paths["/api/v1/community/pull-requests/work-queue"]["get"]["parameters"]
+    assert {p["name"] for p in community_work_params if p["in"] == "query"} == expected_work_params
     for view in ("overview", "activity", "kanban", "list", "metrics", "contributors", "trends"):
         query = paths[f"/api/v1/pr-pipeline/{view}"]["get"]["parameters"]
         assert {"base_branch", "start_date", "end_date", "all_time"} <= {param["name"] for param in query}
@@ -98,16 +110,26 @@ def test_pr_activity_and_queue_require_full_pr_access(monkeypatch):
     monkeypatch.setattr(community_project, "get_work_queue", queue)
     public = "/api/v1/community/pull-requests"
     assert client.get(f"{public}/activity?all_time=true").json()["created"] == 1
-    assert client.get(f"{public}/work-queue?reason=ci_failed&base_branch=main").json()["total"] == 0
+    assert client.get(f"{public}/work-queue?reason=ci_failed&base_branch=main&search=fix&active_days=30&exclude_conflicts=true&sort_by=created_asc").json()["total"] == 0
     assert queue.await_args.args[3:5] == (["main"], "ci_failed")
+    assert queue.await_args.kwargs == {
+        "sort_by": "created_asc",
+        "search": "fix",
+        "active_days": 30,
+        "exclude_conflicts": True,
+        "allow_author_search": False,
+    }
     access["permissions"] = []
     assert client.get(f"{public}/activity").status_code == 403
     assert client.get(f"{public}/work-queue").status_code == 403
     access["permissions"] = ["pr.read"]
     assert client.get("/api/v1/pr-pipeline/activity?all_time=true").json()["created"] == 1
-    assert client.get("/api/v1/pr-pipeline/work-queue?reason=ci_failed&base_branch=main").json()["total"] == 0
+    assert client.get("/api/v1/pr-pipeline/work-queue?reason=ci_failed&base_branch=main&search=alice").json()["total"] == 0
     assert queue.await_args.args[3:5] == (["main"], "ci_failed")
+    assert queue.await_args.kwargs["allow_author_search"] is True
     assert client.get("/api/v1/pr-pipeline/work-queue?reason=unsupported").status_code == 422
+    assert client.get("/api/v1/pr-pipeline/work-queue?sort_by=unsupported").status_code == 422
+    assert client.get("/api/v1/pr-pipeline/work-queue?active_days=0").status_code == 422
     assert client.get("/api/v1/pr-pipeline/list?date_basis=unsupported").status_code == 422
     assert client.get("/api/v1/pr-pipeline/activity?start_date=2026-01-01").status_code == 422
     contributors = AsyncMock(return_value={"total": 1, "items": [{
