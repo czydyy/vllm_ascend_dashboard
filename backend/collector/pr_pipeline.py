@@ -9,7 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.clients.github_client import GitHubAPIError, GitHubClient, GitHubRateLimitError
 from infrastructure.persistence.models import CIResult, ProjectDashboardConfig, PullRequest
-from pr_pipeline.rules import CI_FAILED_STATUSES, CI_RUNNING_STATUSES, reviewer_login
+from pr_pipeline.rules import (
+    CI_FAILED_STATUSES,
+    CI_RUNNING_STATUSES,
+    calculate_pipeline_stage_from_fields,
+    calculate_review_status,
+    parse_pr_datetime,
+    recompute_pr_review_fields,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -243,40 +250,31 @@ class PRPipelineCollector:
         user_info = pr.get("user") or {}
         author = user_info.get("login") or ""
         author_avatar_url = user_info.get("avatar_url", "")
-        review_status = self.calculate_review_status(reviews, author)
+        created_at = self._parse_datetime(pr.get("created_at"))
+        pr_state = pr.get("state", "open")
+        merged_at = self._parse_datetime(pr.get("merged_at")) if pr.get("merged_at") else None
+        closed_at = self._parse_datetime(pr.get("closed_at")) if pr.get("closed_at") else None
+
+        if pr.get("merged") or merged_at:
+            pr_state = "merged"
+
         ci_status, ci_workflow_run_id, ci_started_at, ci_completed_at = await self._get_ci_status_for_sha(
             pr.get("head_sha") or (pr.get("head", {}) or {}).get("sha"),
             owner,
             repo,
         )
-        pipeline_stage = self.calculate_pipeline_stage(
-            pr=pr, ci_status=ci_status, review_status=review_status
+        review_summary = recompute_pr_review_fields(
+            reviews,
+            author=author,
+            created_at=created_at,
+            state=pr_state,
+            ci_status=ci_status,
         )
-
-        reviewers_list = []
-        created_at = self._parse_datetime(pr.get("created_at"))
-        first_review_at = None
-        first_approved_at = None
-        for review in reviews:
-            login = reviewer_login(review, author)
-            if not login:
-                continue
-            state = str(review.get("state") or "").upper()
-            user = review.get("user")
-            submitted = self._parse_datetime(review.get("submitted_at"))
-            if submitted and created_at and submitted < created_at:
-                submitted = None
-            reviewers_list.append({
-                "id": review.get("id"),
-                "login": login,
-                "avatar_url": user.get("avatar_url", "") if isinstance(user, dict) else "",
-                "state": state,
-                "submitted_at": submitted.isoformat() if submitted else None,
-            })
-            if submitted and (first_review_at is None or submitted < first_review_at):
-                first_review_at = submitted
-            if state == "APPROVED" and submitted and (first_approved_at is None or submitted < first_approved_at):
-                first_approved_at = submitted
+        reviewers_list = review_summary["reviewers"]
+        first_review_at = review_summary["first_review_at"]
+        first_approved_at = review_summary["first_approved_at"]
+        review_status = review_summary["review_status"]
+        pipeline_stage = review_summary["pipeline_stage"]
 
         # Fetch author email from PR commits (best-effort, non-fatal)
         author_email = None
@@ -331,13 +329,6 @@ class PRPipelineCollector:
         total_deletions = sum(f.get("deletions", 0) for f in files) if files and deletions == 0 else deletions
         total_changed = len(files) if files and changed_files == 0 else changed_files
 
-        pr_state = pr.get("state", "open")
-        merged_at = self._parse_datetime(pr.get("merged_at")) if pr.get("merged_at") else None
-        closed_at = self._parse_datetime(pr.get("closed_at")) if pr.get("closed_at") else None
-
-        if pr.get("merged") or merged_at:
-            pr_state = "merged"
-
         stmt = select(PullRequest).where(
             PullRequest.pr_number == pr_number,
             PullRequest.owner == owner,
@@ -359,6 +350,8 @@ class PRPipelineCollector:
             "user": user_info,
             "labels": pr.get("labels", []),
             "draft": pr.get("draft", False),
+            "mergeable": pr.get("mergeable"),
+            "mergeable_state": pr.get("mergeable_state"),
             "merged": pr.get("merged", False),
             "merged_at": pr.get("merged_at"),
             "closed_at": pr.get("closed_at"),
@@ -457,52 +450,95 @@ class PRPipelineCollector:
             if pr.get("merged") or pr.get("merged_at"):
                 state = "merged"
 
-        if state == "merged":
-            return "merged"
-        if state == "closed":
-            return "closed"
-        if state == "open":
-            if ci_status in CI_FAILED_STATUSES:
-                return "ci_failed"
-            if ci_status in CI_RUNNING_STATUSES:
-                return "ci_running"
-            if ci_status == "success" and review_status == "approved":
-                return "merging"
-            if ci_status == "success":
-                return "ci_passed"
-            if review_status == "approved":
-                return "approved"
-            if review_status in ("changes_requested", "reviewing"):
-                return "reviewing"
-            return "submitted"
-        return "submitted"
+        return calculate_pipeline_stage_from_fields(state, ci_status, review_status)
 
     @staticmethod
     def calculate_review_status(reviews: list[dict[str, Any]], author: str = "") -> str:
-        if not reviews:
-            return "none"
+        return calculate_review_status(reviews, author)
 
-        latest_by_user: dict[str, str] = {}
-        for review in reviews:
-            login = reviewer_login(review, author)
-            if not login:
+    @staticmethod
+    def _ci_row_sort_key(row: CIResult) -> tuple[float, float, int, int]:
+        created = parse_pr_datetime(getattr(row, "created_at", None))
+        started = parse_pr_datetime(getattr(row, "started_at", None))
+        return (
+            created.timestamp() if created else float("-inf"),
+            started.timestamp() if started else float("-inf"),
+            int(getattr(row, "run_id", None) or 0),
+            int(getattr(row, "id", None) or 0),
+        )
+
+    @classmethod
+    def _aggregate_ci_results(
+        cls, rows: list[CIResult],
+    ) -> tuple[str | None, int | None, datetime | None, datetime | None]:
+        latest_by_workflow: dict[str, CIResult] = {}
+        for row in rows:
+            if getattr(row, "deleted_at", None) is not None:
                 continue
-            state = str(review.get("state") or "").upper()
-            if not state or state == "COMMENTED":
-                continue
-            login = login.lower()
-            if state == "DISMISSED":
-                latest_by_user.pop(login, None)
+            workflow_key = (
+                str(getattr(row, "workflow_name", None) or "").strip()
+                or f"__run_{getattr(row, 'run_id', None) or id(row)}"
+            )
+            previous = latest_by_workflow.get(workflow_key)
+            if previous is None or cls._ci_row_sort_key(row) > cls._ci_row_sort_key(previous):
+                latest_by_workflow[workflow_key] = row
+
+        if not latest_by_workflow:
+            return (None, None, None, None)
+
+        deduped = sorted(latest_by_workflow.values(), key=cls._ci_row_sort_key, reverse=True)
+        running_runs: list[CIResult] = []
+        failed_runs: list[CIResult] = []
+        success_runs: list[CIResult] = []
+        other_runs: list[tuple[CIResult, str | None]] = []
+
+        started_at: datetime | None = None
+        started_utc: datetime | None = None
+        completed_at: datetime | None = None
+        completed_utc: datetime | None = None
+
+        for row in deduped:
+            row_started = getattr(row, "started_at", None)
+            row_started_utc = parse_pr_datetime(row_started)
+            if row_started_utc is not None and (started_utc is None or row_started_utc < started_utc):
+                started_utc = row_started_utc
+                started_at = row_started if isinstance(row_started, datetime) else row_started_utc
+
+            row_completed = getattr(row, "completed_at", None)
+            row_completed_utc = parse_pr_datetime(row_completed)
+            if row_completed_utc is not None and (completed_utc is None or row_completed_utc > completed_utc):
+                completed_utc = row_completed_utc
+                completed_at = row_completed if isinstance(row_completed, datetime) else row_completed_utc
+
+            status_val = str(getattr(row, "status", None) or "").strip().lower()
+            conclusion_val = str(getattr(row, "conclusion", None) or "").strip().lower() or None
+
+            if status_val in CI_RUNNING_STATUSES:
+                running_runs.append(row)
+            elif (status_val == "completed" and conclusion_val in CI_FAILED_STATUSES) or (
+                status_val in CI_FAILED_STATUSES
+            ):
+                failed_runs.append(row)
+            elif status_val == "completed" and conclusion_val == "success":
+                success_runs.append(row)
             else:
-                latest_by_user[login] = state
+                effective = conclusion_val if status_val == "completed" else (status_val or conclusion_val)
+                other_runs.append((row, effective))
 
-        # Approval from another reviewer cannot clear a request for changes.
-        decisions = latest_by_user.values()
-        if "CHANGES_REQUESTED" in decisions:
-            return "changes_requested"
-        if "APPROVED" in decisions:
-            return "approved"
-        return "reviewing" if latest_by_user else "none"
+        if running_runs:
+            ci_status: str | None = "in_progress"
+            representative = running_runs[0]
+        elif failed_runs:
+            ci_status = "failure"
+            representative = failed_runs[0]
+        elif success_runs:
+            ci_status = "success"
+            representative = success_runs[0]
+        else:
+            representative, ci_status = other_runs[0]
+
+        run_id = getattr(representative, "run_id", None)
+        return (ci_status, run_id, started_at, completed_at)
 
     async def _get_ci_status_for_sha(
         self,
@@ -517,38 +553,22 @@ class PRPipelineCollector:
             select(CIResult)
             .where(
                 CIResult.head_sha == head_sha,
+                CIResult.deleted_at.is_(None),
             )
-            .order_by(CIResult.created_at.desc())
-            .limit(1)
+            .order_by(
+                CIResult.created_at.desc(),
+                CIResult.started_at.desc(),
+                CIResult.run_id.desc(),
+                CIResult.id.desc(),
+            )
         )
         result = await self.db.execute(stmt)
-        ci_result = result.scalar_one_or_none()
+        ci_results = list(result.scalars().all())
 
-        if ci_result:
-            ci_status = None
-            if ci_result.status == "completed":
-                conclusion = ci_result.conclusion
-                if conclusion == "success":
-                    ci_status = "success"
-                elif conclusion == "failure":
-                    ci_status = "failure"
-                elif conclusion == "cancelled":
-                    ci_status = "cancelled"
-                else:
-                    ci_status = conclusion
-            elif ci_result.status == "in_progress":
-                ci_status = "in_progress"
-            elif ci_result.status == "queued":
-                ci_status = "queued"
-            else:
-                ci_status = ci_result.status
-
-            return (
-                ci_status,
-                ci_result.run_id,
-                ci_result.started_at,
-                ci_result.completed_at,
-            )
+        if ci_results:
+            aggregated = self._aggregate_ci_results(ci_results)
+            if any(value is not None for value in aggregated):
+                return aggregated
 
         if owner and repo:
             try:
