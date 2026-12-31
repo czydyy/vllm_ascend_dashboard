@@ -59,17 +59,21 @@ from contributor_board.scoring_engine import (
     calculate_score,
     get_default_weights,
     infer_role,
+    is_doc_file,
+    normalize_weights,
     recalculate_all_scores,
 )
 from infrastructure.persistence.models import (
     Contributor,
     ContributorBoardSettings,
     ContributorProfile,
+    ContributorReviewEvent,
     ContributorSyncCheckpoint,
     ContributorSyncRecord,
     DailyCommit,
     DailyPR,
     ImageBuildPlan,
+    ProjectDashboardConfig,
 )
 from infrastructure.tasks.background_task import BackgroundTaskTracker
 
@@ -158,6 +162,50 @@ def _normalize_tier(value: str | None) -> str | None:
     value = value.upper()
     v = _LEGACY_TIER_MAP.get(value.lower()) or value
     return v if v in _TIER_ORDER else None
+
+
+async def load_contributor_sync_schedule_dict(db) -> dict[str, Any] | None:
+    """读取贡献者定时同步配置。
+
+    优先读取 ``contributor_board_settings`` (`setting_key='sync_schedule'`)；
+    若不存在则回退读取历史表 ``project_dashboard_config`` (`config_key='contributor_sync_schedule'`)。
+    两张表均无记录时返回 ``None``。
+    """
+    setting = (
+        await db.execute(
+            select(ContributorBoardSettings).where(
+                ContributorBoardSettings.setting_key == "sync_schedule"
+            )
+        )
+    ).scalars().first()
+    if setting is not None and setting.setting_value is not None:
+        raw = setting.setting_value
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                raw = None
+        if isinstance(raw, dict):
+            return dict(raw)
+
+    legacy = (
+        await db.execute(
+            select(ProjectDashboardConfig).where(
+                ProjectDashboardConfig.config_key == "contributor_sync_schedule"
+            )
+        )
+    ).scalars().first()
+    if legacy is not None and legacy.config_value is not None:
+        raw_legacy = legacy.config_value
+        if isinstance(raw_legacy, str):
+            try:
+                raw_legacy = json.loads(raw_legacy)
+            except (TypeError, ValueError):
+                raw_legacy = None
+        if isinstance(raw_legacy, dict):
+            return dict(raw_legacy)
+
+    return None
 
 
 class ContributorBoardService:
@@ -1131,8 +1179,8 @@ class ContributorBoardService:
         )
 
     async def update_scoring_weights(self, db, request: UpdateScoringWeightsRequest) -> ContributorBoardSetting:
-        # 直接保存 7 个维度（与 scoring_engine.DEFAULT_WEIGHTS 键对齐，合计应≈100）
-        value = {
+        # 规范化 7 个维度权重到标准 0-100 口径（兼容旧版 0-1 小数输入，合计精确 100.0）
+        raw_value = {
             "commit_count": float(request.commit_count),
             "code_files": float(request.code_files),
             "doc_files": float(request.doc_files),
@@ -1141,12 +1189,7 @@ class ContributorBoardService:
             "active_days_90": float(request.active_days_90),
             "span_days": float(request.span_days),
         }
-        # 合计偏差 > 10% 时打 warning（不阻断，前端滑杆可能微调）
-        s = sum(value.values())
-        if s > 1e-9 and abs(s - 100.0) / 100.0 > 0.1:
-            logger.warning(
-                "scoring_weights sum=%.2f 偏离基准 100 超 10%%，仍按原值保存", s
-            )
+        value = normalize_weights(raw_value)
         await self._upsert_setting(db, "scoring_weights", value, "贡献者 7 维权重（合计100）")
         await db.commit()
         return ContributorBoardSetting(setting_key="scoring_weights", setting_value=value)
@@ -1207,12 +1250,9 @@ class ContributorBoardService:
     # ══════════════════════════ 同步定时设置 ══════════════════════════
 
     async def get_sync_schedule(self, db) -> ContributorSyncScheduleConfig:
-        setting = (
-            await db.execute(
-                select(ContributorBoardSettings).where(ContributorBoardSettings.setting_key == "sync_schedule")
-            )
-        ).scalars().first()
-        value = self._load_setting(setting, ContributorSyncScheduleConfig())
+        defaults = ContributorSyncScheduleConfig().model_dump()
+        stored = await load_contributor_sync_schedule_dict(db)
+        value = {**defaults, **stored} if stored else defaults
         return ContributorSyncScheduleConfig(
             full_cron=value.get("full_cron", "0 2 * * *"),
             incremental_interval_minutes=value.get("incremental_interval_minutes", 360),
@@ -1238,13 +1278,13 @@ class ContributorBoardService:
         self, db, login: str,
         period_start: date | None = None, period_end: date | None = None,
     ) -> dict:
-        """贡献者详情页趋势：直接从 daily_commits / daily_prs 读真实日度数据。
+        """贡献者详情页趋势：直接从 daily_commits / daily_prs / contributor_review_events 读真实日度数据。
 
-        - commit_trend: 每日 commit 数 / 代码增删行数（按 DailyCommit 聚合）
-        - review_trend: 空结构（当前不采集 review 日度明细，前端图会显示"无数据"）
-        - score_trend:  窗口内累计贡献分数（基于到当天为止的真实聚合，按 scoring_engine 重算）
+        - commit_trend: 每日合并 PR 数 / 代码增删行数（按 DailyCommit + DailyPR 聚合）
+        - review_trend: 每日 Review 次数与 Approval 次数（按 ContributorReviewEvent 聚合）
+        - score_trend:  窗口内累计贡献分数（基于到当天为止的真实文件分类与聚合指标重算）
 
-        无日度数据时（贡献者未跑过新采集器），返回空结构，前端显示空图。
+        无日度数据时，返回全 0 序列。
         窗口：默认最近 90 天；可被 period_start / period_end 覆盖。
         """
         from contracts.schemas.contributor_board import (
@@ -1298,6 +1338,28 @@ class ContributorBoardService:
         pr_rows = (await db.execute(pr_stmt_all)).all()
         pr_by_day: dict[date, int] = {r[0]: int(r[1]) for r in pr_rows if r[0] is not None}
 
+        # 批量拉取窗口内该贡献者的 Review 事件（用于真实日度 review_trend）
+        ws_dt = datetime(ws.year, ws.month, ws.day, tzinfo=UTC)
+        we_dt_excl = datetime(we.year, we.month, we.day, tzinfo=UTC) + timedelta(days=1)
+        review_stmt = (
+            select(ContributorReviewEvent.submitted_at, ContributorReviewEvent.state)
+            .where(ContributorReviewEvent.reviewer == login)
+            .where(ContributorReviewEvent.submitted_at >= ws_dt)
+            .where(ContributorReviewEvent.submitted_at < we_dt_excl)
+        )
+        review_rows = (await db.execute(review_stmt)).all()
+        review_by_day: dict[date, int] = {}
+        approval_by_day: dict[date, int] = {}
+        for submitted_at, state in review_rows:
+            if submitted_at is None:
+                continue
+            r_date = submitted_at.date() if isinstance(submitted_at, datetime) else submitted_at
+            if r_date < ws or r_date > we:
+                continue
+            review_by_day[r_date] = review_by_day.get(r_date, 0) + 1
+            if str(state or "").upper() == "APPROVED":
+                approval_by_day[r_date] = approval_by_day.get(r_date, 0) + 1
+
         # 生成连续日期序列
         all_days = [(ws + timedelta(days=i)) for i in range((we - ws).days + 1)]
 
@@ -1306,10 +1368,13 @@ class ContributorBoardService:
         score_points: list[ScoreTrendPoint] = []
 
         cum_pr = 0
-        cum_add = 0
-        cum_del = 0
         cum_commit = 0
-        cum_days_active = 0
+        cum_code_files = 0
+        cum_doc_files = 0
+        cum_reviews = 0
+        cum_approvals = 0
+        seen_files_by_group: dict[Any, set[str]] = {}
+        active_dates: set[date] = set()
         span_start: date | None = None
 
         for d in all_days:
@@ -1318,6 +1383,32 @@ class ContributorBoardService:
             today_add = sum(c.additions or 0 for c in day_commits)
             today_del = sum(c.deletions or 0 for c in day_commits)
             today_pr = pr_by_day.get(d, 0)
+            today_reviews = review_by_day.get(d, 0)
+            today_approvals = approval_by_day.get(d, 0)
+
+            for c in day_commits:
+                raw_files = c.files_changed
+                if isinstance(raw_files, str):
+                    try:
+                        raw_files = json.loads(raw_files)
+                    except (TypeError, ValueError):
+                        raw_files = []
+                if not isinstance(raw_files, (list, tuple, set)):
+                    continue
+                group_key = (
+                    f"pr:{c.pr_number}"
+                    if getattr(c, "pr_number", None) is not None
+                    else f"sha:{c.sha or id(c)}"
+                )
+                seen_group = seen_files_by_group.setdefault(group_key, set())
+                for fname in raw_files:
+                    if not fname or not isinstance(fname, str) or fname in seen_group:
+                        continue
+                    seen_group.add(fname)
+                    if is_doc_file(fname):
+                        cum_doc_files += 1
+                    else:
+                        cum_code_files += 1
 
             commit_points.append(CommitTrendPoint(
                 date=d.isoformat(),
@@ -1325,41 +1416,42 @@ class ContributorBoardService:
                 code_additions=today_add,
                 code_deletions=today_del,
             ))
-            # review_trend 暂不采集日度 → 全 0
             review_points.append(ReviewTrendPoint(
                 date=d.isoformat(),
-                review_count=0,
-                approval_count=0,
+                review_count=today_reviews,
+                approval_count=today_approvals,
             ))
 
             # 累计
             cum_pr += today_pr
-            cum_add += today_add
-            cum_del += today_del
             cum_commit += today_commits
-            if today_pr > 0 or today_commits > 0:
-                cum_days_active += 1
+            cum_reviews += today_reviews
+            cum_approvals += today_approvals
+            if today_pr > 0 or today_commits > 0 or today_reviews > 0:
+                active_dates.add(d)
                 if span_start is None:
                     span_start = d
             span_days = (d - span_start).days + 1 if span_start else 1
+            active_cutoff = d - timedelta(days=90)
+            active_days_90 = sum(1 for ad in active_dates if ad >= active_cutoff)
 
             metrics = {
                 "commit_count": cum_commit,
-                "code_files": cum_add,
-                "doc_files": cum_del,
+                "code_files": cum_code_files,
+                "doc_files": cum_doc_files,
                 "pr_merged": cum_pr,
                 "pr_open": 0,
                 "pr_closed": 0,
-                "active_days_90": cum_days_active,
+                "active_days_90": active_days_90,
                 "span_days": span_days,
-                "review_count": 0,
-                "approval_count": 0,
+                "review_count": cum_reviews,
+                "approval_count": cum_approvals,
             }
             score_points.append(ScoreTrendPoint(
                 date=d.isoformat(),
                 contribution_score=calculate_score(metrics, weights),
                 error_score=0,
-                review_count=0,
+                review_count=today_reviews,
                 merged_pr_count=today_pr,
                 code_additions=today_add,
             ))
@@ -1727,20 +1819,16 @@ class ContributorBoardService:
 
     @staticmethod
     def _load_weights_setting(setting_row) -> dict[str, float]:
-        weights = get_default_weights()
         if setting_row is not None:
             try:
-                import json
                 raw = setting_row.setting_value
                 if isinstance(raw, str):
                     raw = json.loads(raw)
                 if isinstance(raw, dict):
-                    for k in weights:
-                        if k in raw:
-                            weights[k] = float(raw[k])
+                    return normalize_weights(raw)
             except Exception as e:
                 logger.warning("Failed to load scoring weights: %s", e)
-        return weights
+        return get_default_weights()
 
     @staticmethod
     def _load_setting(setting_row, default_value: dict[str, Any]) -> dict[str, Any]:

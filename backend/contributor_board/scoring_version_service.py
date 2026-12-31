@@ -7,7 +7,11 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from contributor_board.scoring_engine import calculate_score
+from contributor_board.scoring_engine import (
+    DEFAULT_WEIGHTS,
+    calculate_score,
+    normalize_weights,
+)
 from contributor_board.scoring_version_schemas import (
     ScoreSnapshotResponse,
     ScoreUpdateAuditResponse,
@@ -118,11 +122,12 @@ class ScoringVersionService:
         repo_name = request.repo_name
 
         next_version = await ScoringVersionService._next_version_number(db, repo_name)
+        normalized_weights = normalize_weights(request.weights)
 
         version = ContributorScoringVersion(
             version=next_version,
             repo_name=repo_name,
-            weights=request.weights,
+            weights=normalized_weights,
             method=request.method,
             status="active" if request.apply_immediately else "draft",
             data_summary=request.data_summary,
@@ -171,6 +176,8 @@ class ScoringVersionService:
         version = await db.get(ContributorScoringVersion, version_id)
         if not version:
             raise ValueError(f"Scoring version {version_id} not found")
+
+        version.weights = normalize_weights(version.weights)
 
         # Weight diff against the latest active version
         currents = await ScoringVersionService._get_active_versions(db, version.repo_name)
@@ -227,9 +234,10 @@ class ScoringVersionService:
         weight_diff = ScoringVersionService._compute_weight_diff(va.weights, vb.weights)
 
         score_impact = None
-        result = await db.execute(select(ContributorProfile).where(
-            ContributorProfile.repo_name == va.repo_name
-        ))
+        profile_stmt = select(ContributorProfile)
+        if va.repo_name:
+            profile_stmt = profile_stmt.where(ContributorProfile.repo_name == va.repo_name)
+        result = await db.execute(profile_stmt)
         profiles = result.scalars().all()
         if profiles:
             def _metrics(p):
@@ -393,10 +401,9 @@ class ScoringVersionService:
             return
         from sqlalchemy import select
 
-        from contributor_board.scoring_engine import DEFAULT_WEIGHTS
         from infrastructure.persistence.models import ContributorBoardSettings
-        # 规范化：只保留 7 维 key 并对齐默认权重
-        weights = {k: float(weights.get(k, DEFAULT_WEIGHTS[k])) for k in DEFAULT_WEIGHTS}
+
+        normalized = normalize_weights(weights)
 
         row = (await db.execute(
             select(ContributorBoardSettings).where(
@@ -404,11 +411,14 @@ class ScoringVersionService:
             )
         )).scalars().first()
         if row:
-            cur = row.setting_value if isinstance(row.setting_value, dict) else {}
-            cur.update(weights)
-            row.setting_value = {k: float(cur.get(k, DEFAULT_WEIGHTS[k])) for k in DEFAULT_WEIGHTS}
+            row.setting_value = dict(normalized)
         else:
-            db.add(ContributorBoardSettings(setting_key="scoring_weights", setting_value=dict(weights)))
+            db.add(
+                ContributorBoardSettings(
+                    setting_key="scoring_weights",
+                    setting_value=dict(normalized),
+                )
+            )
 
         logger.info("Scoring weights synced to ContributorBoardSettings from applied version")
 
@@ -422,7 +432,6 @@ class ScoringVersionService:
         from contributor_board.scoring_engine import (
             assign_tier,
             calculate_role_score,
-            get_default_weights,
             infer_role,
         )
 
@@ -432,10 +441,10 @@ class ScoringVersionService:
             stmt = stmt.where(ContributorProfile.repo_name == repo_name)
         profiles = (await db.execute(stmt)).scalars().all()
 
-        # 应用版本权重
-        weights: dict[str, float] = dict(get_default_weights())
-        if version.weights and isinstance(version.weights, dict):
-            weights.update(version.weights)
+        # 应用版本权重（统一规范化到 0-100 口径）
+        weights: dict[str, float] = normalize_weights(
+            version.weights if isinstance(version.weights, dict) else None
+        )
 
         metrics_by_login: dict[str, dict[str, float]] = {}
         # 同时建立 login -> profile 映射，用于回写宽表
@@ -509,32 +518,35 @@ class ScoringVersionService:
         return snapshot.id
 
     @staticmethod
-    def _compute_weight_diff(old_w: dict, new_w: dict) -> dict:
-        all_keys = set(list(old_w.keys()) + list(new_w.keys()))
+    def _compute_weight_diff(old_w: dict | None, new_w: dict | None) -> dict:
+        old_norm = normalize_weights(old_w) if old_w else {}
+        new_norm = normalize_weights(new_w) if new_w else {}
+        all_keys = list(DEFAULT_WEIGHTS.keys())
+        for k in list(old_norm.keys()) + list(new_norm.keys()):
+            if k not in all_keys:
+                all_keys.append(k)
         diff = {}
         for k in all_keys:
-            o = float(old_w.get(k, 0))
-            n = float(new_w.get(k, 0))
-            change = round(n - o, 4)
-            # 避免除以接近0的值产生天文数字百分比；使用绝对差值作为主指标
+            o = float(old_norm.get(k, 0.0))
+            n = float(new_norm.get(k, 0.0))
+            change = round(n - o, 2)
+            # 避免除以接近0的值产生天文数字百分比；使用相对变化并在 [-100, 100] 封顶
             if abs(o) > 0.001:
-                change_pct = round(change / o * 100, 2)
+                change_pct = round(change / o * 100.0, 2)
             elif abs(n) > 0:
-                change_pct = round(n * 100, 2)  # 从0到有，用新值*100表示变化
+                change_pct = round(n, 2)  # 0-100 口径下直接以新权重百分点表示变化
             else:
                 change_pct = 0.0
-            # 百分比封顶（避免单个维度变化被过度放大）
             change_pct = max(-100.0, min(100.0, change_pct))
             diff[k] = {"from": o, "to": n, "change": change, "change_pct": change_pct}
         return diff
 
     @staticmethod
     def _max_weight_shift(weight_diff: dict) -> float:
-        """最大权重变动幅度：使用绝对差值*100（百分比点），而非相对百分比"""
+        """最大权重变动幅度：0-100 口径下的绝对差值（百分点）。"""
         if not weight_diff:
             return 0.0
-        # 取绝对差值的最大值，更稳定反映实际变化
-        return round(max(abs(d["change"]) for d in weight_diff.values()) * 100, 2)
+        return round(max(abs(d["change"]) for d in weight_diff.values()), 2)
 
     @staticmethod
     def _create_audit(

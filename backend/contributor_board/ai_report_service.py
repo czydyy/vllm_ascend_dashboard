@@ -315,7 +315,7 @@ async def export_comprehensive_pdf(
     llm_config = await get_active_llm_config(db)
     if llm_config:
         try:
-            from contributor_board.llm_client import LLMClient
+            from infrastructure.clients.llm_client import LLMClient
 
             client = LLMClient()
             top_n_brief = "\n".join(
@@ -343,7 +343,7 @@ async def export_comprehensive_pdf(
                 provider=llm_config.provider,
                 model=llm_config.default_model,
                 api_key=llm_config.decrypted_api_key,
-                api_base=llm_config.api_base_url,
+                api_base=llm_config.api_base_url or None,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 temperature=0.3,
@@ -358,7 +358,8 @@ async def export_comprehensive_pdf(
                 try:
                     parsed = json.loads(m.group(0))
                     for tc in parsed.get("top_contributors", [])[:top_n]:
-                        ai_evaluations[tc.get("login", "")] = tc.get("evaluation", "")
+                        if isinstance(tc, dict) and tc.get("login"):
+                            ai_evaluations[str(tc["login"])] = str(tc.get("evaluation") or "")
                     recommendations = parsed.get("recommendations", [])
                     risk_level = parsed.get("risk_level")
                     conf = parsed.get("confidence_overall")

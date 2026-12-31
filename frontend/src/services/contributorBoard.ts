@@ -643,15 +643,15 @@ export interface WeightDimensionConfig {
 }
 
 // 7 维权重维度配置 — 键名严格对齐后端 scoring_engine.DEFAULT_WEIGHTS（合计 100）
-// 量纲：绝对分值（0-100 分制），默认值与 DEFAULT_WEIGHTS 一致；max 统一 50 便于调节
+// 量纲：绝对分值（0-100 分制），默认值与 DEFAULT_WEIGHTS 一致
 export const WEIGHT_DIMENSIONS: WeightDimensionConfig[] = [
-  { key: 'commit_count', label: '提交数', min: 0, max: 50, step: 1 },
-  { key: 'code_files', label: '代码文件', min: 0, max: 50, step: 1 },
-  { key: 'doc_files', label: '文档文件', min: 0, max: 50, step: 1 },
-  { key: 'pr_merged_rate', label: 'PR 合并率', min: 0, max: 50, step: 1 },
-  { key: 'pr_total', label: 'PR 总量', min: 0, max: 50, step: 1 },
-  { key: 'active_days_90', label: '活跃天数（近90天）', min: 0, max: 50, step: 1 },
-  { key: 'span_days', label: '贡献持续期', min: 0, max: 50, step: 1 },
+  { key: 'commit_count', label: '提交数', min: 0, max: 100, step: 1 },
+  { key: 'code_files', label: '代码文件', min: 0, max: 100, step: 1 },
+  { key: 'doc_files', label: '文档文件', min: 0, max: 100, step: 1 },
+  { key: 'pr_merged_rate', label: 'PR 合并率', min: 0, max: 100, step: 1 },
+  { key: 'pr_total', label: 'PR 总量', min: 0, max: 100, step: 1 },
+  { key: 'active_days_90', label: '活跃天数（近90天）', min: 0, max: 100, step: 1 },
+  { key: 'span_days', label: '贡献持续期', min: 0, max: 100, step: 1 },
 ]
 
 export const WEIGHT_LABELS: Record<WeightKey, string> = Object.fromEntries(
@@ -672,19 +672,85 @@ export interface QuaddrantYAxisConfig {
   y_axis_type: string
 }
 
-/** 归一化权重：将原始倍数量纲值归一化为总和为 1 的比例 */
+const LEGACY_FRACTIONAL_WEIGHT_SUM_THRESHOLD = 1.05
+
+/** 判断权重集合是否为历史 0–1 比例量纲（总和处于 (0, 1.05]） */
+export function isLegacyFractionalWeights(
+  allWeights?: Record<string, number> | readonly number[] | null
+): boolean {
+  if (!allWeights) return false
+  const values = Array.isArray(allWeights) ? allWeights : Object.values(allWeights)
+  const finite = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  if (finite.length === 0) return false
+  const total = finite.reduce((sum, v) => sum + Math.abs(v), 0)
+  return total > 0 && total <= LEGACY_FRACTIONAL_WEIGHT_SUM_THRESHOLD
+}
+
+/** 将单个权重值转换为 0–100 百分数数值（标准 0–100 直接保留，历史 0–1 乘 100 展示） */
+export function toWeightPercentValue(
+  weight: number,
+  allWeights?: Record<string, number> | readonly number[] | null
+): number {
+  if (!Number.isFinite(weight)) return 0
+  if (allWeights != null) {
+    return isLegacyFractionalWeights(allWeights) ? weight * 100 : weight
+  }
+  return Math.abs(weight) > 0 && Math.abs(weight) <= LEGACY_FRACTIONAL_WEIGHT_SUM_THRESHOLD
+    ? weight * 100
+    : weight
+}
+
+/** 格式化权重百分比展示：标准 0–100 渲染为 25.0%，历史 0–1 归档版本自动 ×100 避免 2500.0% 或 0.3% */
+export function formatWeightPercent(
+  weight: number,
+  allWeights?: Record<string, number> | readonly number[] | null,
+  decimals = 1
+): string {
+  return `${toWeightPercentValue(weight, allWeights).toFixed(decimals)}%`
+}
+
+/** 归一化权重：将任意非负权重按比例归一化为总和恰好为 100 的标准 0–100 权重 */
 export function normalizeWeights(weights: Record<string, number>): Record<string, number> {
   const entries = Object.entries(weights)
-  const total = entries.reduce((sum, [, v]) => sum + v, 0)
-  if (total <= 0) {
-    const n = entries.length
-    return Object.fromEntries(entries.map(([k]) => [k, Number((1 / n).toFixed(4))]))
+  if (entries.length === 0) return {}
+
+  const sanitized = entries.map(([k, v]) => [k, Number.isFinite(v) && v > 0 ? v : 0] as const)
+  const total = sanitized.reduce((sum, [, v]) => sum + v, 0)
+  const totalUnits = 10_000 // 0.01 精度整数单位，确保所有维度精确合计 100.00
+
+  const exactUnits = total <= 0
+    ? sanitized.map(([k]) => ({ key: k, exact: totalUnits / sanitized.length }))
+    : sanitized.map(([k, v]) => ({ key: k, exact: (v / total) * totalUnits }))
+
+  const items = exactUnits.map(({ key, exact }, index) => {
+    const snapped = Math.abs(exact - Math.round(exact)) < 1e-9 ? Math.round(exact) : exact
+    const floored = Math.floor(snapped)
+    return { key, index, floored, remainder: snapped - floored }
+  })
+
+  const remaining = totalUnits - items.reduce((sum, item) => sum + item.floored, 0)
+  const byRemainder = [...items].sort((a, b) => (b.remainder - a.remainder) || (a.index - b.index))
+  for (let i = 0; i < remaining; i += 1) {
+    byRemainder[i % byRemainder.length].floored += 1
   }
+
   const result: Record<string, number> = {}
-  for (const [k, v] of entries) {
-    result[k] = Number((v / total).toFixed(4))
+  for (const item of items) {
+    result[item.key] = Number((item.floored / 100).toFixed(2))
   }
   return result
+}
+
+/** 将服务端返回的设置权重整理为 7 维 0–100 编辑草稿（兼容历史 0–1 数据） */
+export function toCanonicalManualWeights(
+  weights: Partial<Record<string, number>> | null | undefined
+): Record<string, number> {
+  const extracted: Record<string, number> = {}
+  for (const dw of WEIGHT_DIMENSIONS) {
+    const raw = weights?.[dw.key]
+    extracted[dw.key] = typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0
+  }
+  return isLegacyFractionalWeights(extracted) ? normalizeWeights(extracted) : extracted
 }
 
 /** 贡献者 7 维权重配置，键名对齐后端 scoring_engine.DEFAULT_WEIGHTS，合计应≈100 */
@@ -871,7 +937,10 @@ export interface VersionCompareResult {
   version_a: ScoringVersion
   version_b: ScoringVersion
   weight_diff: Record<string, { from: number; to: number; change: number; change_pct: number }>
-  score_impact: { quadrant_changes?: Array<{ login: string; from: string; to: string }> } | null
+  score_impact: {
+    contributor_count?: number
+    quadrant_changes?: Array<{ login: string; from: string; to: string; old_score?: number; new_score?: number }>
+  } | null
 }
 
 export interface ScoreSnapshot {
@@ -958,8 +1027,9 @@ export const rollbackScoringVersion = async (versionId: number) => {
 }
 
 export const compareScoringVersions = async (versionIdA: number, versionIdB: number) => {
-  const response = await api.get<VersionCompareResult>(
+  const response = await api.post<VersionCompareResult>(
     '/contributor-board/settings/scoring/versions/compare',
+    null,
     { params: { version_id_a: versionIdA, version_id_b: versionIdB } }
   )
   return response.data

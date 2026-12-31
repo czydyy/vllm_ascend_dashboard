@@ -99,6 +99,21 @@ describe('贡献者分析子页面', () => {
     expect(reversed.labels.REPLACE).toBe('低贡献 · 出错评分低')
   })
 
+  it('贡献分布展示中位数四象限口径提示，贡献排行展示固定分数阈值分层提示', () => {
+    const quadrantHtml = render('quadrant', [read])
+    expect(quadrantHtml).toContain('按当前全员分数与评审占比中位数动态划分四象限')
+
+    const legacyQuadrantHtml = render('quadrant', [read], 'error_score')
+    expect(legacyQuadrantHtml).toContain('按当前全员分数与出错评分中位数动态划分四象限')
+    expect(legacyQuadrantHtml).not.toContain('评审占比')
+
+    const communityQuadrantHtml = render('quadrant', ['contributor.summary'])
+    expect(communityQuadrantHtml).not.toContain('按当前全员分数')
+
+    const rankingHtml = render('ranking', [read])
+    expect(rankingHtml).toContain('按绝对分数阈值划分：核心≥40、参与≥25或近90天活跃≥15天、成长≥15、其余观察')
+  })
+
   it('贡献排行的个人详情保留仓库，按权限显示 CSV，避免链接到其他仓库的 PR', () => {
     const html = render('ranking', [read, 'pr.read'])
     expect(html).toContain('累计合并 PR')

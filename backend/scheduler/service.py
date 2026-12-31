@@ -43,6 +43,18 @@ async def _read_config_async(config_key: str) -> dict | None:
         return None
 
 
+async def _read_contributor_sync_schedule_async() -> dict | None:
+    """从 contributor_board_settings('sync_schedule') 读取贡献者同步定时配置，兼容回退旧表。"""
+    try:
+        from contributor_board.service import load_contributor_sync_schedule_dict
+
+        async with SessionLocal() as db:
+            return await load_contributor_sync_schedule_dict(db)
+    except Exception as e:
+        logger.warning(f"Failed to read contributor sync schedule from database: {e}")
+        return None
+
+
 def _next_incremental_since(last_record, now_date: date | None = None) -> date | None:
     """计算下一次增量同步起点。
 
@@ -902,7 +914,7 @@ class DataSyncScheduler:
 
         # Contributor sync schedule overrides
         try:
-            cs_schedule = await _read_config_async('contributor_sync_schedule')
+            cs_schedule = await _read_contributor_sync_schedule_async()
             if cs_schedule:
                 self.update_contributor_sync_schedule(cs_schedule)
         except Exception as e:
