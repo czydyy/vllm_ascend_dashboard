@@ -1,7 +1,7 @@
 """上游测试周报邮件：把最新快照渲染成 HTML 正文。
 
 邮件结构：
-1. 总览指标 + 一句话结论（含「需迁移率」口径说明）
+1. 总览指标 + 一句话结论（含「可迁移率」口径说明）
 2. 风险列表（可选）
 3. 本版新增用例情况（含新增 issue 表格）
 4. 本周 CI 执行情况
@@ -17,22 +17,25 @@ from typing import Any
 
 BEIJING = timezone(timedelta(hours=8))
 
+# 字体回退顺序：Windows/Outlook 优先微软雅黑，避免回退到宋体导致观感不一致
+FONT_STACK = "'Microsoft YaHei','PingFang SC','Segoe UI',Arial,sans-serif"
+
 _SECTION_H = (
-    "margin:22px 0 10px 0;font-size:15px;color:#111827;"
-    "border-left:4px solid #2563eb;padding-left:8px;"
+    f"margin:0;font-size:15px;color:#111827;line-height:1.5;font-family:{FONT_STACK};"
 )
-_TEXT = "font-size:12px;color:#4b5563;line-height:1.7;"
-_MUTED = "font-size:12px;color:#6b7280;line-height:1.6;"
+_TEXT = f"font-size:12px;color:#4b5563;line-height:1.7;font-family:{FONT_STACK};"
+_MUTED = f"font-size:12px;color:#6b7280;line-height:1.6;font-family:{FONT_STACK};"
 _TH = (
     "padding:8px 10px;background:#f3f4f6;border-bottom:1px solid #e5e7eb;"
-    "text-align:left;font-size:12px;color:#374151;white-space:nowrap;"
+    f"text-align:left;font-size:12px;color:#374151;white-space:nowrap;font-family:{FONT_STACK};"
 )
 _TD = (
     "padding:7px 10px;border-bottom:1px solid #f0f2f5;"
-    "font-size:12px;color:#1f2937;vertical-align:top;"
+    f"font-size:12px;color:#1f2937;vertical-align:top;font-family:{FONT_STACK};"
 )
 _TD_NUM = _TD + "white-space:nowrap;"
 _TABLE = "width:100%;border-collapse:collapse;margin:6px 0 2px 0;"
+_TABLE_ATTRS = 'width="100%" cellpadding="0" cellspacing="0" border="0"'
 
 
 def _esc(value: Any) -> str:
@@ -90,9 +93,16 @@ def _summary_cells(summary: Mapping[str, Any]) -> tuple[str, str, str, str, str,
 def _status_table(summary: Mapping[str, Any]) -> str:
     cells = _summary_cells(summary)
     headers = ("用例数", "通过", "失败", "跳过", "未知", "通过率")
-    head = "".join(f'<th style="{_TH}">{_esc(h)}</th>' for h in headers)
-    body = "".join(f'<td style="{_TD_NUM}">{_esc(c)}</td>' for c in cells)
-    return f'<table style="{_TABLE}"><tr>{head}</tr><tr>{body}</tr></table>'
+    head = "".join(
+        f'<td bgcolor="#f3f4f6" style="{_TH}">{_esc(h)}</td>' for h in headers
+    )
+    body = "".join(
+        f'<td bgcolor="#ffffff" style="{_TD_NUM}">{_esc(c)}</td>' for c in cells
+    )
+    return (
+        f'<table role="presentation" {_TABLE_ATTRS} style="{_TABLE}">'
+        f"<tr>{head}</tr><tr>{body}</tr></table>"
+    )
 
 
 def _table(
@@ -111,23 +121,28 @@ def _table(
         return style + (f"width:{width};" if width else "")
 
     head = "".join(
-        f'<th style="{with_width(_TH, col)}">{_esc(h)}</th>'
+        f'<td bgcolor="#f3f4f6" style="{with_width(_TH, col)}">{_esc(h)}</td>'
         for col, h in enumerate(header_list)
     )
     body_parts: list[str] = []
     for index, row in enumerate(rows):
         tds = []
+        bg = "#fafafa" if index % 2 else "#ffffff"
         for col, cell in enumerate(row):
             base = _TD_NUM if numeric_from is not None and col >= numeric_from else _TD
-            tds.append(f'<td style="{with_width(base, col)}">{cell}</td>')
-        bg = "#fafafa" if index % 2 else "#ffffff"
-        body_parts.append(f'<tr style="background:{bg};">{"".join(tds)}</tr>')
+            tds.append(
+                f'<td bgcolor="{bg}" style="{with_width(base, col)}background:{bg};">{cell}</td>'
+            )
+        body_parts.append(f'<tr>{"".join(tds)}</tr>')
     if not body_parts:
         return (
-            f'<table style="{_TABLE}"><tr>{head}</tr>'
+            f'<table role="presentation" {_TABLE_ATTRS} style="{_TABLE}"><tr>{head}</tr>'
             f'<tr><td style="{_TD}" colspan="{len(header_list)}">{_esc(empty)}</td></tr></table>'
         )
-    return f'<table style="{_TABLE}"><tr>{head}</tr>{"".join(body_parts)}</table>'
+    return (
+        f'<table role="presentation" {_TABLE_ATTRS} style="{_TABLE}">'
+        f'<tr>{head}</tr>{"".join(body_parts)}</table>'
+    )
 
 
 def _section(title: str, body: str, tag: str = "") -> str:
@@ -136,7 +151,17 @@ def _section(title: str, body: str, tag: str = "") -> str:
         if tag
         else ""
     )
-    return f'<div><h3 style="{_SECTION_H}">{_esc(title)}{tag_html}</h3>{body}</div>'
+    return (
+        f'<table role="presentation" {_TABLE_ATTRS} style="width:100%;border-collapse:collapse;">'
+        f'<tr><td style="padding:22px 0 0 0;font-family:{FONT_STACK};">'
+        f'<table role="presentation" {_TABLE_ATTRS} style="width:100%;border-collapse:collapse;">'
+        '<tr><td style="padding:0 0 10px 8px;border-left:4px solid #2563eb;vertical-align:top;'
+        f'font-family:{FONT_STACK};">'
+        f'<h3 style="{_SECTION_H}">{_esc(title)}{tag_html}</h3>'
+        "</td></tr>"
+        f'<tr><td style="padding:0;">{body}</td></tr>'
+        "</table></td></tr></table>"
+    )
 
 
 def _reason_table(
@@ -170,20 +195,21 @@ def _kpi_grid(items: list[tuple[str, str, str]]) -> str:
     cells: list[str] = []
     for title, value, color in items:
         cells.append(
-            '<td style="width:25%;padding:10px 12px;background:#f9fafb;'
-            'border:1px solid #e5e7eb;border-radius:10px;vertical-align:top;">'
-            f'<div style="font-size:12px;color:#6b7280;">{_esc(title)}</div>'
-            f'<div style="font-size:20px;font-weight:700;color:{color};margin-top:4px;'
-            f'line-height:1.2;">{value}</div></td>'
+            '<td width="25%" valign="top" bgcolor="#f9fafb" style="width:25%;padding:10px 12px;'
+            'background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;vertical-align:top;'
+            f'font-family:{FONT_STACK};">'
+            f'<div style="font-size:12px;color:#6b7280;line-height:1.4;font-family:{FONT_STACK};">{_esc(title)}</div>'
+            f'<div style="font-size:20px;font-weight:700;color:{color};padding-top:4px;'
+            f'line-height:1.2;font-family:{FONT_STACK};">{value}</div></td>'
         )
     rows: list[str] = []
     for i in range(0, len(cells), 4):
         chunk = cells[i : i + 4]
         while len(chunk) < 4:
-            chunk.append('<td style="width:25%;"></td>')
+            chunk.append('<td width="25%" style="width:25%;"></td>')
         rows.append(
-            '<table role="presentation" style="width:100%;border-collapse:separate;'
-            f'border-spacing:8px;"><tr>{"".join(chunk)}</tr></table>'
+            f'<table role="presentation" {_TABLE_ATTRS} cellspacing="8" '
+            f'style="width:100%;border-collapse:separate;"><tr>{"".join(chunk)}</tr></table>'
         )
     return "".join(rows)
 
@@ -194,7 +220,8 @@ def _issue_summary_table(summary: Mapping[str, Any]) -> str:
     other = int(summary.get("other") or 0)
     total = opened + resolved + other
     head = "".join(
-        f'<th style="{_TH}">{_esc(h)}</th>' for h in ("未关闭", "已修复", "其他", "合计")
+        f'<td bgcolor="#f3f4f6" style="{_TH}">{_esc(h)}</td>'
+        for h in ("未关闭", "已修复", "其他", "合计")
     )
     body = (
         f'<td style="{_TD_NUM}">{opened}</td>'
@@ -202,7 +229,10 @@ def _issue_summary_table(summary: Mapping[str, Any]) -> str:
         f'<td style="{_TD_NUM}">{other}</td>'
         f'<td style="{_TD_NUM}"><b>{total}</b></td>'
     )
-    return f'<table style="{_TABLE}"><tr>{head}</tr><tr>{body}</tr></table>'
+    return (
+        f'<table role="presentation" {_TABLE_ATTRS} style="{_TABLE}">'
+        f"<tr>{head}</tr><tr>{body}</tr></table>"
+    )
 
 
 def _risk_table(risks: Iterable[Mapping[str, Any]]) -> str:
@@ -328,7 +358,7 @@ def render_report_email(
             "#16a34a",
         ),
         (
-            "需迁移率",
+            "可迁移率",
             _esc(migration.get("rate_text") or "-"),
             "#2563eb",
         ),
@@ -346,19 +376,20 @@ def render_report_email(
     ]
 
     migration_formula = (
-        f"需迁移率 = （本周 CI 执行 {migration.get('weekly', 0)}"
+        f"可迁移率 = （本周 CI 执行 {migration.get('weekly', 0)}"
         f" + 本版待迁移上 CI {migration.get('pending', 0)}）"
         f" / 上游全量用例 {migration.get('denominator') if migration.get('denominator') is not None else '-'}"
         f" = {migration.get('rate_text') or '-'}"
     )
 
     overview_body = (
-        '<div style="margin-top:8px;">'
-        f'<div style="font-size:13px;color:#111827;background:#eff6ff;border:1px solid #dbeafe;'
-        f'border-radius:8px;padding:10px 12px;line-height:1.7;">'
-        f'<b>一句话结论：</b>{_esc(context.get("conclusion") or "-")}</div>'
-        f'<p style="{_MUTED}margin:8px 0 0 0;">{_esc(migration_formula)}</p>'
-        "</div>"
+        f'<table role="presentation" {_TABLE_ATTRS} style="width:100%;border-collapse:collapse;">'
+        '<tr><td bgcolor="#eff6ff" style="padding:10px 12px;background:#eff6ff;'
+        'border:1px solid #dbeafe;border-radius:8px;font-size:13px;color:#111827;line-height:1.7;'
+        'font-family:' + FONT_STACK + ';">'
+        f'<b>一句话结论：</b>{_esc(context.get("conclusion") or "-")}</td></tr>'
+        f'<tr><td style="padding:8px 0 0 0;{_MUTED}">{_esc(migration_formula)}</td></tr>'
+        "</table>"
     )
 
     parts: list[str] = []
@@ -415,28 +446,45 @@ def render_report_email(
 
     body = "".join(parts)
     html_content = (
-        '<div style="background:#ffffff;padding:0;margin:0;'
-        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,sans-serif;"
+        "<!DOCTYPE html>"
+        '<html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "</head>"
+        f'<body style="margin:0;padding:0;background:#ffffff;font-family:{FONT_STACK};'
         'color:#1f2937;text-align:left;">'
-        '<div style="max-width:920px;margin:0;background:#ffffff;overflow:hidden;">'
-        '<div style="background:#1d4ed8;color:#ffffff;padding:20px 24px;">'
-        f'<div style="font-size:22px;font-weight:700;color:#ffffff;">vLLM 上游用例昇腾执行情况 · {_esc(version)}</div>'
-        '<div style="font-size:12px;color:#ffffff;opacity:.8;margin-top:6px;">本邮件由 vLLM Ascend Dashboard 上游测试模块自动生成，请勿直接回复。</div>'
-        '<table role="presentation" style="width:100%;border-collapse:collapse;margin-top:6px;"><tr>'
-        f'<td style="padding:0;font-size:12px;color:#ffffff;opacity:.85;">数据时间 {_esc(context.get("fetched_at_text") or "-")}'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="width:100%;border-collapse:collapse;background:#ffffff;">'
+        '<tr><td align="left" valign="top" style="padding:0;background:#ffffff;">'
+        '<table role="presentation" width="920" cellpadding="0" cellspacing="0" border="0" align="left" '
+        f'style="width:920px;border-collapse:collapse;background:#ffffff;font-family:{FONT_STACK};">'
+        "<tr>"
+        f'<td bgcolor="#1d4ed8" style="background:#1d4ed8;padding:20px 24px;color:#ffffff;'
+        f'font-family:{FONT_STACK};">'
+        f'<div style="font-size:22px;font-weight:700;color:#ffffff;line-height:1.3;'
+        f'font-family:{FONT_STACK};">vLLM 上游用例昇腾执行情况 · {_esc(version)}</div>'
+        f'<div style="font-size:12px;color:#dbeafe;padding-top:6px;line-height:1.5;'
+        f'font-family:{FONT_STACK};">本邮件由 vLLM Ascend Dashboard 上游测试模块自动生成，请勿直接回复。</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="width:100%;border-collapse:collapse;"><tr>'
+        f'<td style="padding:6px 0 0 0;font-size:12px;color:#e5edff;line-height:1.5;'
+        f'font-family:{FONT_STACK};">数据时间 {_esc(context.get("fetched_at_text") or "-")}'
         f' · 数据来源 {_esc(context.get("source_repo") or "vllm-ascend/upstream-test")}</td>'
         + (
-            '<td style="padding:0;font-size:12px;color:#ffffff;opacity:.95;text-align:right;white-space:nowrap;">'
-            f'详情见 <a href="{_esc(dashboard_link)}" style="color:#ffffff;text-decoration:underline;">'
+            '<td align="right" style="padding:6px 0 0 0;font-size:12px;color:#e5edff;'
+            f'line-height:1.5;white-space:nowrap;font-family:{FONT_STACK};">'
+            f'详情见 <a href="{_esc(dashboard_link)}" style="color:#ffffff;text-decoration:underline;'
+            f'font-family:{FONT_STACK};">'
             f"{_esc(dashboard_link_text)}</a></td>"
             if dashboard_link
             else ""
         )
         + "</tr></table>"
-        "</div>"
-        f'<div style="padding:20px 24px;">'
-        f'{_kpi_grid(kpis)}'
+        "</td></tr>"
+        f'<tr><td style="padding:20px 24px;background:#ffffff;font-family:{FONT_STACK};">'
+        f"{_kpi_grid(kpis)}"
         f"{body}"
-        "</div></div></div>"
+        "</td></tr></table>"
+        "</td></tr></table>"
+        "</body></html>"
     )
     return subject, html_content
