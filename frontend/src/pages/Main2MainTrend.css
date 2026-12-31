@@ -1,7 +1,10 @@
 .m2m-trend {
-  --m2m-blue: var(--info-fill);
-  --m2m-gold: var(--warning-fill);
-  --m2m-red: var(--danger-fill);
+  /* 上下游品牌序列色，取自已发布的标志文件，不跟随状态语义令牌：
+     蓝 #63a1fc / 黄 #ebb431 取自 vllm-project/vllm 的 docs/assets/logos/vllm-logo-only-light.png，
+     红 #c31d20 取自已随仓库发布的 frontend/src/assets/vllm-ascend-logo.png。 */
+  --m2m-blue: #63a1fc;
+  --m2m-gold: #ebb431;
+  --m2m-red: #c31d20;
   container: m2m-trend / inline-size;
   min-width: 0;
   color: var(--m2m-ink);
@@ -31,7 +34,7 @@
   content: '';
   width: 24px;
   height: 5px;
-  background: linear-gradient(var(--m2m-blue) 50%, var(--m2m-gold) 50%);
+  background: linear-gradient(var(--m2m-gold) 50%, var(--m2m-blue) 50%);
 }
 .m2m-trend-legend span + span::before { height: 3px; background: var(--m2m-red); }
 .m2m-trend-guides { margin: 11px 0 3px; gap: 5px 16px; color: var(--m2m-sub); }
