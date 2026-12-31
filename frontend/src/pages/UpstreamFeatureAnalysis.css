@@ -1,0 +1,497 @@
+/* Full-bleed host toolbar + embedded upstream feature dashboard. */
+.ufa-page {
+  --ufa-toolbar-height: 48px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--app-header-height));
+  height: calc(100dvh - var(--app-header-height));
+  margin: -20px calc(var(--workspace-gap, 24px) * -1) -48px;
+  overflow: hidden;
+  background: #f2f5f7;
+}
+
+.ufa-page:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  background: var(--surface-canvas);
+}
+
+.ufa-toolbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--ufa-toolbar-height);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Match the source page's content grid so both headers share the same edges. */
+.ufa-toolbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(1240px, calc(100% - 80px));
+  margin-inline: auto;
+}
+
+.ufa-page:fullscreen .ufa-toolbar {
+  padding-inline: 24px;
+}
+
+.ufa-page:fullscreen .ufa-toolbar-inner {
+  width: 100%;
+  max-width: none;
+}
+
+.ufa-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ufa-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--brand-200);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--brand-50);
+  color: var(--brand-600);
+  font-size: 15px;
+}
+
+.ufa-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+
+.ufa-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--brand-100);
+  border-radius: var(--radius-xs, 6px);
+  background: var(--brand-50);
+  color: var(--brand-700);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ufa-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+}
+
+.ufa-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-end: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ufa-source .anticon {
+  font-size: 12px;
+}
+
+.ufa-divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--border-subtle);
+}
+
+.ufa-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 13px/1 var(--font-primary);
+  font-feature-settings: "ss01" on;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color var(--motion-fast, 120ms) ease, background-color var(--motion-fast, 120ms) ease;
+}
+
+.ufa-tool:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.ufa-tool:active {
+  background: var(--accent-nav-selected-bg, var(--brand-50));
+}
+
+.ufa-tool:focus-visible,
+.ufa-entry:focus-visible,
+.ufa-primary-button:focus-visible,
+.ufa-secondary-button:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--brand-600));
+  outline-offset: 2px;
+}
+
+.ufa-tool:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.ufa-tool:disabled:hover {
+  color: var(--text-secondary);
+  background: transparent;
+}
+
+.ufa-entry-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.ufa-entry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--action-blue);
+  color: var(--on-accent, #ffffff);
+  box-shadow: var(--action-shadow);
+  font: 600 13px/1 var(--font-primary);
+  font-feature-settings: "ss01" on;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: filter var(--motion-fast, 120ms) ease;
+}
+
+.ufa-entry:hover {
+  color: var(--on-accent, #ffffff);
+  filter: brightness(1.06);
+}
+
+.ufa-entry:active {
+  color: var(--on-accent, #ffffff);
+  filter: brightness(0.98);
+}
+
+.ufa-entry .anticon {
+  font-size: 14px;
+}
+
+.ufa-entry .ufa-entry-arrow {
+  font-size: 12px;
+  opacity: 1;
+}
+
+.ufa-tip {
+  position: absolute;
+  top: calc(100% + 11px);
+  left: 50%;
+  z-index: 20;
+  display: block;
+  width: 372px;
+  max-width: calc(100vw - 32px);
+  padding: 11px 14px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: 0 10px 30px rgba(18, 35, 63, 0.16), 0 2px 8px rgba(18, 35, 63, 0.08);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition: opacity var(--motion-fast, 120ms) ease, transform var(--motion-fast, 120ms) ease, visibility var(--motion-fast, 120ms);
+}
+
+.ufa-entry-wrap:hover .ufa-tip,
+.ufa-entry-wrap:focus-within .ufa-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+.ufa-tip-title {
+  display: block;
+  color: var(--text-primary);
+  font: 600 12.5px/1.5 var(--font-primary);
+}
+
+.ufa-tip-body {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.ufa-tip-arrow {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  border-left: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.ufa-tool .anticon {
+  font-size: 14px;
+}
+
+.ufa-tool-icon {
+  width: 30px;
+  padding: 0;
+}
+
+.ufa-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #f2f5f7;
+}
+
+.ufa-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: #f2f5f7;
+}
+
+.ufa-loading,
+.ufa-error {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: var(--surface-canvas);
+  color: var(--text-secondary);
+  font-size: 14px;
+  text-align: center;
+}
+
+.ufa-error {
+  z-index: 3;
+  gap: 8px;
+}
+
+.ufa-loading[hidden],
+.ufa-error[hidden] {
+  display: none !important;
+}
+
+.ufa-loading .loading-ring {
+  color: var(--brand-600);
+  font-size: 24px;
+}
+
+.ufa-loading-note {
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+
+.ufa-error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  border-radius: var(--radius-lg, 12px);
+  background: var(--brand-50);
+  color: var(--brand-600);
+  font-size: 22px;
+}
+
+.ufa-error h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ufa-error p {
+  max-width: 420px;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.ufa-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ufa-primary-button,
+.ufa-secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm, 8px);
+  font: 600 13px/1 var(--font-primary);
+  font-feature-settings: "ss01" on;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.ufa-primary-button {
+  border: 1px solid transparent;
+  background: var(--action-blue);
+  color: var(--on-accent, #ffffff);
+  box-shadow: var(--action-shadow);
+}
+
+.ufa-primary-button:hover {
+  color: var(--on-accent, #ffffff);
+  filter: brightness(1.04);
+}
+
+.ufa-secondary-button {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+}
+
+.ufa-secondary-button:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+@media (max-width: 960px) {
+  .ufa-toolbar-inner {
+    width: calc(100% - 44px);
+  }
+}
+
+@media (max-width: 1180px) {
+  .ufa-source,
+  .ufa-divider {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .ufa-page {
+    --ufa-toolbar-height: 46px;
+  }
+
+  .ufa-toolbar-inner {
+    width: calc(100% - 28px);
+    gap: 8px;
+  }
+
+  .ufa-icon {
+    width: 26px;
+    height: 26px;
+    font-size: 14px;
+  }
+
+  .ufa-title {
+    font-size: 13px;
+  }
+
+  .ufa-badge,
+  .ufa-tool-label {
+    display: none;
+  }
+
+  .ufa-tool {
+    width: 30px;
+    padding: 0;
+  }
+
+  .ufa-entry {
+    height: 30px;
+    padding: 0 4px;
+    gap: 3px;
+    font-size: 12px;
+  }
+
+  .ufa-entry .ufa-entry-arrow {
+    font-size: 11px;
+  }
+
+  .ufa-tool-icon,
+  .ufa-tip {
+    display: none;
+  }
+
+  .ufa-actions {
+    gap: 2px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ufa-page {
+    margin: -14px -14px -36px;
+  }
+}
+
+@media (max-width: 359px) {
+  .ufa-entry {
+    padding: 0 6px;
+    gap: 3px;
+    font-size: 11.5px;
+  }
+
+  .ufa-entry .anticon-github {
+    display: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .ufa-badge {
+    display: none;
+  }
+
+  .ufa-entry {
+    padding: 0 4px;
+    gap: 0;
+    font-size: 11px;
+  }
+
+  .ufa-entry > .anticon {
+    display: none;
+  }
+}

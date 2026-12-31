@@ -72,6 +72,7 @@ const LogCenter = lazy(() => import('./pages/LogCenter'))
 const ShareReport = lazy(() => import('./pages/ShareReport'))
 const ShareContributorReport = lazy(() => import('./pages/ShareContributorReport'))
 const ReleaseManagement = lazy(() => import('./components/release/ReleaseManagement'))
+const UpstreamFeatureAnalysis = lazy(() => import('./pages/UpstreamFeatureAnalysis'))
 const BuildRunDetail = lazy(() => import('./pages/BuildRunDetail'))
 const ImageBuild = lazy(() => import('./pages/ImageBuild'))
 const ImageBuildCollectionDetail = lazy(() => import('./pages/ImageBuildCollection').then((m) => ({ default: m.ImageBuildCollectionDetail })))
@@ -466,6 +467,7 @@ function App() {
                   <Route path="test-board" element={<TestObservabilityDashboard />} />
                   {/* 发布件管理 */}
                   <Route path="release-management" element={<ReleaseManagement />} />
+                  <Route path="upstream-feature-analysis" element={<UpstreamFeatureAnalysis />} />
                   {/* 构建运行详情 */}
                   <Route path="release-management/runs/:runId" element={<BuildRunDetail />} />
                   {/* 日志中心（仅开发模式） */}

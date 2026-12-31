@@ -17,6 +17,7 @@ import {
   MessageOutlined,
   NotificationOutlined,
   PullRequestOutlined,
+  RadarChartOutlined,
   PlayCircleOutlined,
   ReadOutlined,
   RocketOutlined,
@@ -118,6 +119,7 @@ const navigation: NavItem[] = [
         ],
       },
       { path: '/release-management', icon: <CloudUploadOutlined />, name: '发布件管理' },
+      { path: '/upstream-feature-analysis', icon: <RadarChartOutlined />, name: '上游特性分析' },
     ],
   },
   {
