@@ -93,10 +93,9 @@ for (const [category, suffixes] of categories) {
 const overrides: Record<string, string> = {
   'actions.schedule.groups': '编辑与分派', 'actions.schedule.toggle': '执行与调度',
   'release.maintain': '配置与管理', 'contributor.publish': '配置与管理',
-  'daily.config.contacts': '专项查看', 'notify.contacts': '配置与管理',
+  'notify.contacts': '配置与管理',
   'notify.smtp_view': '专项查看', 'notify.smtp_test': '执行与调度',
   'system.status': '专项查看', 'iam.user.status': '配置与管理',
-  'code.maintain': '配置与管理', 'project.force_merge': '执行与调度',
 }
 
 export function permissionKind(page: PermissionPage, code: string) {

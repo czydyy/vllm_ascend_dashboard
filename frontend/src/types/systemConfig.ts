@@ -105,11 +105,6 @@ export interface AppConfigUpdate {
   debug?: boolean
 }
 
-export interface GitHubConfigUpdate {
-  github_token?: string
-  clear_token?: boolean
-}
-
 export interface GitHubOAuthConfig {
   enabled: boolean
   client_id: string

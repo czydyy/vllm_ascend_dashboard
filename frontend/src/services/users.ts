@@ -44,14 +44,6 @@ export const getUsers = async (): Promise<User[]> => {
 }
 
 /**
- * 获取用户详情
- */
-export const getUser = async (userId: number): Promise<User> => {
-  const response = await api.get<User>(`/users/${userId}`)
-  return response.data
-}
-
-/**
  * 创建用户（仅超级管理员）
  */
 export const createUser = async (data: UserCreate): Promise<User> => {
@@ -80,10 +72,6 @@ export const updateUser = async (userId: number, data: UserUpdate): Promise<User
   }
   const response = await api.put<User>(`/users/${userId}`, payload)
   return response.data
-}
-
-export const setUserStatus = async (userId: number, isActive: boolean, reason: string): Promise<void> => {
-  await api.patch(`/users/${userId}/status`, { is_active: isActive, reason: reason.trim() })
 }
 
 export const batchUserStatus = async (ids: number[], isActive: boolean, reason: string) => {

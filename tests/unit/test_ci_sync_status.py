@@ -1,67 +1,34 @@
+"""Scheduler heartbeat liveness (the retired GET /ci/sync/status must stay unregistered)."""
+
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from types import SimpleNamespace
+import os
+from datetime import UTC, datetime, timedelta
 
-import pytest
+os.environ.setdefault("JWT_SECRET", "test-secret-key-for-heartbeat-unit-tests-32chars")
 
+from fastapi.testclient import TestClient
 
-class _Session:
-    def __init__(self, heartbeat):
-        self.heartbeat = heartbeat
-
-    async def get(self, _model, _key):
-        return self.heartbeat
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return False
+from api.main import create_app
+from api.v1 import ci
+from api.v1.system_config import heartbeat_is_live
 
 
-@pytest.mark.asyncio
-async def test_ci_sync_status_reads_scheduler_heartbeat(monkeypatch):
-    import infrastructure.db.base as db_base
-    from api.v1 import ci
-
-    heartbeat = SimpleNamespace(
-        running=True,
-        updated_at=datetime.now(UTC),
-        jobs={
-            "ci_data_sync": {"name": "CI Data Sync", "next_run": "2026-08-16T02:00:00+00:00"},
-        },
-    )
-    monkeypatch.setattr(db_base, "SessionLocal", lambda: _Session(heartbeat))
-
-    result = await ci.get_sync_status()
-
-    assert result["scheduler_running"] is True
-    assert result["jobs"] == [
-        {
-            "id": "ci_data_sync",
-            "name": "CI Data Sync",
-            "next_run_time": "2026-08-16T02:00:00+00:00",
-        }
-    ]
-    assert result["error"] is None
+def test_fresh_running_heartbeat_is_live():
+    now = datetime.now(UTC)
+    assert heartbeat_is_live(True, now - timedelta(seconds=10), now) is True
+    # Naive database timestamps are read as UTC.
+    assert heartbeat_is_live(True, (now - timedelta(seconds=10)).replace(tzinfo=None), now) is True
 
 
-@pytest.mark.asyncio
-async def test_ci_sync_status_reports_stale_heartbeat(monkeypatch):
-    from datetime import timedelta
+def test_stale_stopped_or_missing_heartbeat_is_not_live():
+    now = datetime.now(UTC)
+    assert heartbeat_is_live(True, now - timedelta(seconds=120), now) is False
+    assert heartbeat_is_live(False, now, now) is False
+    assert heartbeat_is_live(True, None, now) is False
 
-    import infrastructure.db.base as db_base
-    from api.v1 import ci
 
-    heartbeat = SimpleNamespace(
-        running=True,
-        updated_at=datetime.now(UTC) - timedelta(seconds=120),
-        jobs={},
-    )
-    monkeypatch.setattr(db_base, "SessionLocal", lambda: _Session(heartbeat))
-
-    result = await ci.get_sync_status()
-
-    assert result["scheduler_running"] is False
-    assert result["error"] == "scheduler heartbeat unavailable"
+def test_retired_ci_sync_status_endpoint_is_not_registered():
+    assert not hasattr(ci, "get_sync_status")
+    client = TestClient(create_app(), raise_server_exceptions=False)
+    assert client.get("/api/v1/ci/sync/status").status_code == 404

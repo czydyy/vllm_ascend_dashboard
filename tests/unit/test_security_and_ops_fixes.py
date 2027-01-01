@@ -57,6 +57,7 @@ from infrastructure.core.security import create_access_token, create_refresh_tok
         ("GET", "/api/v1/contributor-board/scoring/versions", None),
         ("GET", "/api/v1/contributor-board/scoring/snapshots", None),
         ("GET", "/api/v1/contributor-board/scoring/audit", None),
+        ("GET", "/api/v1/logs/app:1", None),
     ],
 )
 def test_retired_ci_board_endpoints_are_not_registered(method: str, path: str, body: dict | None):

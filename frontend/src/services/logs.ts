@@ -76,9 +76,3 @@ export const queryLogs = async (
   const response = await api.post<LogQueryResponse>('/logs/query', filters)
   return response.data
 }
-
-export const getLogEntry = async (logId: string): Promise<LogEntry> => {
-  const encodedId = encodeURIComponent(logId)
-  const response = await api.get<LogEntry>(`/logs/${encodedId}`)
-  return response.data
-}
