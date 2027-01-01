@@ -430,43 +430,6 @@ async def get_duplication(
     }
 
 
-@router.get("/security", summary="安全规范明细")
-async def get_security(
-    current_user: CurrentUser,
-    db: DbSession,
-    limit: int = Query(50, ge=1, le=500),
-):
-    """获取最新快照的安全规范明细"""
-    latest = await db.execute(
-        select(CodeMetricsSnapshot.id)
-        .order_by(CodeMetricsSnapshot.snapshot_date.desc())
-        .limit(1)
-    )
-    snapshot_id = latest.scalar_one_or_none()
-    if not snapshot_id:
-        return {"items": []}
-    stmt = (
-        select(CodeSecurityDetail)
-        .where(CodeSecurityDetail.snapshot_id == snapshot_id)
-        .order_by(CodeSecurityDetail.severity.asc())
-        .limit(limit)
-    )
-    result = await db.execute(stmt)
-    return {
-        "items": [
-            {
-                "file_path": r.file_path,
-                "line_number": r.line_number,
-                "severity": r.severity,
-                "tool": r.tool,
-                "rule_id": r.rule_id,
-                "message": r.message,
-            }
-            for r in result.scalars().all()
-        ]
-    }
-
-
 @router.get("/heatmap", summary="文件热力图")
 async def get_heatmap(
     current_user: CurrentUser,
@@ -688,51 +651,6 @@ async def compare_versions(
     return {"a": a, "b": b, "deltas": deltas}
 
 
-@router.post("/cleanup", summary="清理过期明细数据（管理员）")
-async def cleanup_old_details(
-    current_user: CurrentAdminUser,
-    db: DbSession,
-    retention_days: int = Query(365, ge=30, le=3650),
-):
-    """清理超过保留期限的明细数据"""
-    cutoff_date = date.today() - timedelta(days=retention_days)
-
-    # 找到过期快照 ID
-    old_snapshots = await db.execute(
-        select(CodeMetricsSnapshot.id).where(
-            CodeMetricsSnapshot.snapshot_date < cutoff_date
-        )
-    )
-    old_ids = [row[0] for row in old_snapshots]
-
-    if not old_ids:
-        return {"deleted": 0, "message": "No expired data found"}
-
-    # 删除关联明细
-    await db.execute(
-        delete(CodeComplexityDetail).where(
-            CodeComplexityDetail.snapshot_id.in_(old_ids)
-        )
-    )
-    await db.execute(
-        delete(CodeDuplicationDetail).where(
-            CodeDuplicationDetail.snapshot_id.in_(old_ids)
-        )
-    )
-    await db.execute(
-        delete(CodeSecurityDetail).where(
-            CodeSecurityDetail.snapshot_id.in_(old_ids)
-        )
-    )
-    # 删除快照本身
-    await db.execute(
-        delete(CodeMetricsSnapshot).where(CodeMetricsSnapshot.id.in_(old_ids))
-    )
-    await db.commit()
-
-    return {"deleted": len(old_ids), "retention_days": retention_days}
-
-
 @router.get("/derived-metrics", summary="衍生指标（PR 维度聚合）")
 async def get_derived_metrics(
     current_user: CurrentUser,
@@ -818,31 +736,6 @@ async def trigger_collection(
             "message": "CI 工作流未配置或触发失败，请在 vllm-ascend 仓库创建 code-metrics.yml 工作流",
             "branch": branch,
         }
-
-
-@router.post("/collect", summary="本地采集代码度量（管理员）")
-async def collect_locally(
-    current_user: CurrentAdminUser,
-    db: DbSession,
-    branch: str = Query("main", description="目标分支"),
-):
-    """在 Dashboard 服务器上直接运行 cloc/lizard/jscpd 采集代码度量"""
-    from infrastructure.tasks.task_manager import TaskManager
-
-    task_id = await TaskManager.create_task(
-        db,
-        "code_metrics_collect",
-        {"branch": branch},
-        f"code_metrics:manual:{branch}",
-        required_capability="python",
-        priority=10,
-    )
-    await db.commit()
-    return {
-        "status": "queued" if task_id else "already_queued",
-        "task_id": task_id,
-        "branch": branch,
-    }
 
 
 @router.get("/alerts", summary="代码度量告警检查")
@@ -962,51 +855,6 @@ async def get_ci_correlation(
             "ci_days": len(ci_by_date),
             "matched_days": len(correlation_data),
         }
-    }
-
-
-@router.get("/snapshot/{snapshot_id}", summary="快照详情（下钻）")
-async def get_snapshot_detail(
-    snapshot_id: int,
-    current_user: CurrentUser,
-    db: DbSession,
-):
-    """获取指定快照的完整详情"""
-    stmt = select(CodeMetricsSnapshot).where(CodeMetricsSnapshot.id == snapshot_id)
-    result = await db.execute(stmt)
-    snap = result.scalar_one_or_none()
-    if not snap:
-        return {"error": "Snapshot not found"}
-    return {
-        "id": snap.id,
-        "snapshot_date": snap.snapshot_date.isoformat() if snap.snapshot_date else None,
-        "collection_status": snap.collection_status,
-        "health_score": snap.health_score,
-        "health_scores": {
-            "complexity": snap.health_score_complexity,
-            "security": snap.health_score_security,
-            "duplication": snap.health_score_duplication,
-            "method_size": snap.health_score_method_size,
-            "tech_debt": snap.health_score_tech_debt,
-            "lint": snap.health_score_lint,
-        },
-        "metrics": {
-            "total_loc": snap.total_loc,
-            "total_functions": snap.total_functions,
-            "total_files": snap.total_files,
-            "cc_per_method": snap.cc_per_method,
-            "cc_maximum": snap.cc_maximum,
-            "cc_huge_count": snap.cc_huge_count,
-            "dup_ratio": snap.dup_ratio,
-            "dup_blocks": snap.dup_blocks,
-            "unsafe_functions_count": snap.unsafe_functions_count,
-            "lint_errors": snap.lint_errors,
-            "todo_count": snap.todo_count,
-            "fixme_count": snap.fixme_count,
-            "hack_count": snap.hack_count,
-        },
-        "language_loc": snap.language_loc or {},
-        "module_loc": snap.module_loc or {},
     }
 
 

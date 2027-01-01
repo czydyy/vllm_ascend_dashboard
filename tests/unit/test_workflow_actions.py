@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from api.deps import get_current_user, get_db
 from api.v1.workflow_actions import router
 from infrastructure.core.github_credentials import GitHubCredential
-from infrastructure.persistence.models import User, WorkflowActionSchedule
+from infrastructure.persistence.models import User
 from workflow_actions.schemas import (
     WorkflowActionPermissionCreate,
     WorkflowActionPermissionUpdate,
@@ -67,21 +67,9 @@ def dispatch_request(**overrides):
 
 
 @pytest.mark.asyncio
-async def test_schedule_viewer_can_read_details_but_cannot_manage():
-    payload = {
-        "name": "A3 nightly",
-        "workflow_path": ".github/workflows/schedule_nightly_test_a3.yaml",
-        "ref": "main",
-        "inputs_yaml": "test_cases:\n  default: all\n",
-        "cron_expression": "0 9 * * 1",
-        "enabled": True,
-    }
-    schedule = WorkflowActionSchedule(
-        id=1, last_output="GitHub 返回：204", last_submission_status="submitted", **payload
-    )
+async def test_viewer_without_actions_permission_gets_allowed_false():
     db = AsyncMock()
     db.execute.return_value = MagicMock()
-    db.execute.return_value.scalars.return_value.all.return_value = [schedule]
     db.execute.return_value.scalar_one_or_none.return_value = None
     app = FastAPI()
     app.include_router(router, prefix="/workflow-actions")
@@ -93,35 +81,6 @@ async def test_schedule_viewer_can_read_details_but_cannot_manage():
     ) as client:
         permission = await client.get("/workflow-actions/operation-permission")
         assert permission.json() == {"allowed": False}
-
-        response = await client.get("/workflow-actions/schedules")
-        assert response.status_code == 200
-        item = response.json()["items"][0]
-        assert item["inputs_yaml"] == payload["inputs_yaml"]
-        assert item["last_output"] == schedule.last_output
-        assert item["last_submission_status"] == "submitted"
-        assert item["cron_preview_expression"] == "0 9 * * tue"
-        assert item["next_run_at"] is not None
-
-        response = await client.get(
-            "/workflow-actions/schedules/cron-preview", params={"expression": "0 9 * * 6"}
-        )
-        assert response.json() == {"expression": "0 9 * * sun"}
-
-        response = await client.get(
-            "/workflow-actions/schedules/cron-preview", params={"expression": "0 9 * * 7"}
-        )
-        assert response.status_code == 400
-
-        for method, path, body in [
-            ("POST", "/schedules", payload),
-            ("DELETE", "/schedules", {"ids": [1, 2]}),
-            ("PUT", "/schedules/1", payload),
-            ("PATCH", "/schedules/1/enabled", {"enabled": False}),
-            ("POST", "/schedules/1/trigger", None),
-        ]:
-            response = await client.request(method, f"/workflow-actions{path}", json=body)
-            assert response.status_code == 403
 
 
 def test_workflow_yaml_extracts_only_default_values():

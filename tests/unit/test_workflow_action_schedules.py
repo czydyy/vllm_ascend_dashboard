@@ -1,24 +1,14 @@
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from pydantic import ValidationError
 
 from infrastructure.core.github_credentials import GitHubCredential
 from infrastructure.persistence.models import User
 from scheduler.service import DataSyncScheduler
-from workflow_actions.schedule_schemas import WorkflowScheduleCreate, cron_preview, cron_trigger
-from workflow_actions.schedules import (
-    ScheduleRunningError,
-    create_schedule,
-    delete_schedules,
-    run_scheduled_task,
-    set_schedule_enabled,
-    trigger_schedule,
-    update_schedule,
-)
+from workflow_actions.schedule_schemas import cron_trigger
+from workflow_actions.schedules import run_scheduled_task
 from workflow_actions.schemas import WorkflowActionRequest
 from workflow_actions.service import (
     GitHubAsyncClient,
@@ -79,19 +69,6 @@ class FakeDB:
         return None
 
 
-def schedule_request(**overrides):
-    values = {
-        "name": "A3 nightly",
-        "workflow_path": ".github/workflows/schedule_nightly_test_a3.yaml",
-        "ref": "main",
-        "inputs_yaml": "aop_enabled:\n  default: false\n",
-        "cron_expression": "0 2 * * *",
-        "enabled": True,
-    }
-    values.update(overrides)
-    return WorkflowScheduleCreate(**values)
-
-
 @pytest.fixture(autouse=True)
 def no_reload(monkeypatch):
     async def emit(db):
@@ -101,165 +78,8 @@ def no_reload(monkeypatch):
 
 
 def test_cron_validation():
-    with pytest.raises(ValidationError):
-        schedule_request(cron_expression="not-a-cron")
-
-
-@pytest.mark.parametrize(
-    ("weekday", "normalized"),
-    [
-        ("0", "mon"),
-        ("1", "tue"),
-        ("0-4", "mon-fri"),
-        ("5-6", "sat,sun"),
-        ("*/2", "mon,wed,fri,sun"),
-    ],
-)
-def test_cron_preview_matches_scheduler_weekdays(weekday, normalized):
-    expression = f"0 9 * * {weekday}"
-    preview = cron_preview(expression)
-    assert preview == f"0 9 * * {normalized}"
-    start = datetime(2026, 11, 16, tzinfo=UTC)
-    assert cron_trigger(expression).get_next_fire_time(None, start) == cron_trigger(
-        preview
-    ).get_next_fire_time(None, start)
-
-
-@pytest.mark.asyncio
-async def test_actions_permission_is_required_for_creation():
-    db = FakeDB(permission=None)
-    with pytest.raises(PermissionError, match="无 Actions 模块操作权限"):
-        await create_schedule(db, User(id=1, username="user"), schedule_request())
-    assert db.added == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("deleted", "reloads"), [(2, 1), (1, 1), (0, 0)])
-async def test_bulk_delete_skips_missing_and_reloads_once(monkeypatch, deleted, reloads):
-    db = AsyncMock()
-    db.execute.side_effect = [FakeResult(1), FakeResult(None, rowcount=deleted)]
-    db.scalar.return_value = None
-    reload = AsyncMock()
-    monkeypatch.setattr("workflow_actions.schedules.emit_scheduler_reload", reload)
-    assert await delete_schedules(db, User(id=1), {1, 2}) == deleted
-    assert reload.await_count == reloads
-    db.commit.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_bulk_delete_rolls_back_when_a_selected_function_is_running(monkeypatch):
-    db = AsyncMock()
-    db.execute.side_effect = [FakeResult(1), FakeResult(None, rowcount=1)]
-    db.scalar.return_value = 2
-    reload = AsyncMock()
-    monkeypatch.setattr("workflow_actions.schedules.emit_scheduler_reload", reload)
-    with pytest.raises(ScheduleRunningError):
-        await delete_schedules(db, User(id=1), {1, 2})
-    db.rollback.assert_awaited_once()
-    db.commit.assert_not_awaited()
-    reload.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_invalid_inputs_yaml_is_rejected_before_schedule_creation():
-    db = FakeDB()
     with pytest.raises(ValueError):
-        await create_schedule(
-            db,
-            User(id=1, username="user"),
-            schedule_request(inputs_yaml="run_date:\n  default: 2026-11-17\n"),
-        )
-    assert db.added == []
-    assert db.commits == 0
-
-
-@pytest.mark.asyncio
-async def test_outbox_failure_rolls_back_schedule_creation(monkeypatch):
-    db = FakeDB()
-
-    async def fail_reload(db):
-        raise RuntimeError("outbox unavailable")
-
-    monkeypatch.setattr("workflow_actions.schedules.emit_scheduler_reload", fail_reload)
-
-    with pytest.raises(RuntimeError, match="outbox unavailable"):
-        await create_schedule(db, User(id=1, username="user"), schedule_request())
-
-    assert db.rollbacks == 1
-    assert db.commits == 0
-
-
-@pytest.mark.asyncio
-async def test_create_update_and_toggle_schedule():
-    db = FakeDB()
-    user = User(id=1, username="user")
-    schedule = await create_schedule(db, user, schedule_request())
-    assert schedule.setter_username == "user"
-    assert schedule.timezone == "Asia/Shanghai"
-
-    other_user = User(id=2, username="manager")
-    updated = await update_schedule(
-        db,
-        other_user,
-        schedule.id,
-        schedule_request(cron_expression="*/10 * * * *"),
-    )
-    assert updated.cron_expression == "*/10 * * * *"
-    assert updated.setter_username == "manager"
-
-    disabled = await set_schedule_enabled(db, other_user, schedule.id, False)
-    assert disabled.enabled is False
-
-
-@pytest.mark.asyncio
-async def test_immediate_trigger_uses_actions_permission_not_workflow_permission(monkeypatch):
-    schedule = SimpleNamespace(
-        id=1,
-        workflow_path=".github/workflows/a.yaml",
-        ref="main",
-        inputs_yaml="",
-        enabled=True,
-        last_output=None,
-        last_run_at=None,
-    )
-    db = FakeDB(schedule=schedule)
-    seen = {}
-
-    async def execute(db, user, request, **kwargs):
-        seen.update(kwargs)
-        return {"success": True, "output": "submitted", "run_url": None}
-
-    monkeypatch.setattr("workflow_actions.schedules.execute_workflow_action", execute)
-    user = User(id=2, username="manager")
-    check = AsyncMock(return_value=user)
-    monkeypatch.setattr("workflow_actions.schedules.require_execution_user", check)
-    result = await trigger_schedule(db, user, 1)
-
-    check.assert_awaited_once_with(db, 2, "actions.command.trigger", "actions.command.dispatch")
-    assert result["success"] is True
-    assert seen["require_workflow_permission"] is False
-    assert seen["log_source"] == "（立即）"
-    assert schedule.last_output == "submitted"
-    assert schedule.last_submission_status == "submitted"
-    assert schedule.last_run_at is not None
-
-
-@pytest.mark.asyncio
-async def test_running_schedule_rejects_duplicate_immediate_trigger():
-    schedule = SimpleNamespace(
-        id=1,
-        workflow_path=".github/workflows/a.yaml",
-        ref="main",
-        inputs_yaml="",
-        enabled=True,
-    )
-    db = FakeDB(schedule=schedule)
-    async def no_acquire(statement):
-        return FakeResult(object(), rowcount=0)
-
-    db.execute = no_acquire
-    with pytest.raises(ScheduleRunningError):
-        await trigger_schedule(db, User(id=2, username="manager"), 1)
+        cron_trigger("not-a-cron")
 
 
 @pytest.mark.asyncio

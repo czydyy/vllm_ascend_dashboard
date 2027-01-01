@@ -238,23 +238,8 @@ async def delete_group(group_id: int, db: DbSession, _: CurrentAdminUser) -> dic
 
 
 # ----------------------------------------------------------------------
-# Events & deliveries
+# Deliveries & inbox
 # ----------------------------------------------------------------------
-
-@router.get("/events")
-async def list_events(
-    db: DbSession,
-    _: CurrentAdminUser,
-    source: str | None = Query(default=None),
-    severity: str | None = Query(default=None),
-    status: str | None = Query(default=None),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=100),
-) -> dict[str, Any]:
-    return await NotificationDispatcher(db).list_events(
-        page=page, page_size=page_size, source=source, severity=severity, status=status
-    )
-
 
 @router.get("/deliveries")
 async def list_deliveries(

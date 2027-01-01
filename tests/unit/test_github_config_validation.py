@@ -37,9 +37,9 @@ async def test_github_config_rejects_credentials_rejected_by_github(monkeypatch)
     monkeypatch.setattr(github_client, "GitHubClient", _RejectedClient)
 
     with pytest.raises(HTTPException) as exc_info:
-        await system_config.update_github_config(
-            payload=system_config.GitHubConfigUpdateRequest(
-                github_token="ghp_invalid_for_test"
+        await system_config.add_github_token_endpoint(
+            request=system_config.GitHubTokenAddRequest(
+                token="ghp_invalid_for_test"
             ),
             current_user=None,
         )

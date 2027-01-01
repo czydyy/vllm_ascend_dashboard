@@ -77,7 +77,6 @@ def test_retired_ci_board_endpoints_are_not_registered(method: str, path: str, b
         ("POST", "/api/v1/contributor-board/settings/scoring/ai-evaluate", None),
         ("GET", "/api/v1/logs/sources", None),
         ("POST", "/api/v1/logs/query", {"page": 1, "page_size": 10}),
-        ("GET", "/api/v1/logs/app:1", None),
         ("GET", "/api/v1/contributor-board/contributors/alice", None),
         ("GET", "/api/v1/contributor-board/settings", None),
         ("GET", "/api/v1/contributor-board/settings/sync-schedule", None),

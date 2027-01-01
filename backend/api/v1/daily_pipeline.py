@@ -22,7 +22,6 @@ from daily_pipeline.case_recommendation.service import (
     recommendation_preview,
     scan_recommendations,
 )
-from daily_pipeline.case_rerun import rerun_daily_case
 from daily_pipeline.cases import CaseRecommendationSchedule, CatalogSourceError, DailyCaseService
 from daily_pipeline.collection import DailyCollectionService
 from daily_pipeline.collection_source import CollectionSourceError
@@ -30,12 +29,9 @@ from daily_pipeline.dispatch import trigger_daily_pipeline
 from daily_pipeline.history import DailyTriggerHistoryService
 from daily_pipeline.notification_config import (
     failure_notification_config,
-    notification_config,
     save_failure_notification_config,
-    save_notification_config,
 )
 from daily_pipeline.notification_consumption import DailyNotificationConsumptionService
-from daily_pipeline.notification_recipients import DailyNotificationRecipientService
 from daily_pipeline.overview import daily_overview
 from daily_pipeline.processing_rollback import rollback_processing_node, rollback_version_stage
 from daily_pipeline.shared_processing import share_processing_flow, unshare_processing_flow
@@ -65,7 +61,6 @@ from infrastructure.persistence.daily_pipeline_collection import DailyCollection
 from infrastructure.persistence.daily_pipeline_history import DailyTriggerHistoryRepository
 from infrastructure.persistence.daily_pipeline_notifications import (
     DailyNotificationOutboxRepository,
-    DailyNotificationRecipientRepository,
 )
 from infrastructure.persistence.daily_pipeline_schedules import read_schedule
 from tooling.parsers.workflow_dispatch import WorkflowInputValue
@@ -301,11 +296,6 @@ async def list_cases_paginated(
         raise HTTPException(502, "无法读取 Nightly 用例配置") from exc
 
 
-@router.get("/cases/limits")
-async def get_case_limits(user: CurrentUser, service: CaseService):
-    return await service.case_limits()
-
-
 @router.get("/cases/recommendations", response_model=list[RecommendedCase])
 async def get_case_recommendations(user: CurrentUser, db: DbSession):
     return (await recommendation_preview(db))["cases"]
@@ -380,11 +370,6 @@ class CollectionRunIds(BaseModel):
     runIds: set[Annotated[int, Field(gt=0)]] = Field(min_length=1)
 
 
-@router.get("/collection/runs")
-async def list_collection_runs(user: CurrentUser, service: CollectionService):
-    return await service.list_runs()
-
-
 @router.get("/collection/runs/paginated")
 async def list_collection_runs_paginated(
     user: CurrentUser,
@@ -419,18 +404,6 @@ async def rerun_collection_workflow(
         raise HTTPException(409, str(exc)) from exc
     except CollectionSourceError as exc:
         raise HTTPException(502, str(exc)) from exc
-
-
-@router.post("/collection/runs/{run_id}/recollect")
-async def recollect_run(
-    run_id: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, service: CollectionService,
-):
-    try:
-        return await service.recollect(run_id)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except SchedulerUpdateError as exc:
-        raise HTTPException(503, str(exc)) from exc
 
 
 @router.delete("/collection/runs")
@@ -534,18 +507,6 @@ async def unshare_failed_case_processing_flow(failure_id: int, user: CurrentAdmi
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/failed-cases/version-flow/share")
-async def share_failed_case_version_flow(body: ProcessingFlowShareInput, user: CurrentAdminUser, db: DbSession):
-    try:
-        return await share_processing_flow(
-            db, body.failureIds, body.targetFailureId, operator=user.username, version_only=True
-        )
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
 class VersionFlowActionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["external_recovered", "track_pr", "track_build", "complete_build"]
@@ -596,18 +557,6 @@ async def failed_case_detail(failure_id: int, user: CurrentUser, db: DbSession):
         raise HTTPException(404, str(exc)) from exc
 
 
-@router.post("/failed-cases/{failure_id}/rerun")
-async def rerun_failed_case(failure_id: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, db: DbSession):
-    try:
-        return await rerun_daily_case(db, failure_id)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except CollectionSourceError as exc:
-        raise HTTPException(502, str(exc)) from exc
-
-
 @router.get("/issues")
 async def tracking_issues(user: CurrentUser, db: DbSession):
     return await DailyTrackingService(db).issues()
@@ -636,59 +585,8 @@ async def delete_tracking_issues(body: IssueNumbers, user: CurrentAdminUser, db:
         raise HTTPException(404, str(exc)) from exc
 
 
-class NodeStart(BaseModel):
-    requestData: dict = Field(default_factory=dict)
-
-
-class NodeFinish(BaseModel):
-    success: bool
-    result: dict = Field(default_factory=dict)
-    message: str = Field(default="", max_length=10000)
-
-
 def _tracking(db, request, user):
     return DailyTrackingService(db, actor_id=user.id, grants=getattr(request.state, "grants", frozenset()))
-
-
-@router.post("/processing/nodes/{node_id}/start")
-async def start_processing_node(node_id: int, body: NodeStart, user: CurrentAdminUser, db: DbSession, request: Request):
-    try:
-        return await _tracking(db, request, user).start_node(node_id, body.requestData)
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
-@router.post("/processing/executions/{execution_id}/finish")
-async def finish_processing_node(execution_id: int, body: NodeFinish, user: CurrentAdminUser, db: DbSession, request: Request):
-    try:
-        return await _tracking(db, request, user).finish_node(execution_id, body.success, body.result, body.message)
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
-class NodeWait(BaseModel):
-    result: dict
-    message: str = Field(default="等待外部结果", max_length=10000)
-
-
-@router.post("/processing/executions/{execution_id}/wait")
-async def wait_processing_node(execution_id: int, body: NodeWait, user: CurrentAdminUser, db: DbSession, request: Request):
-    try:
-        return await _tracking(db, request, user).wait_node(execution_id, body.result, body.message)
-    except PermissionError as exc:
-        raise HTTPException(403, str(exc)) from exc
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
 
 
 class ManualNodeResult(BaseModel):
@@ -753,24 +651,6 @@ async def retry_processing_node(node_id: Annotated[int, ApiPath(gt=0)], user: Cu
     return result
 
 
-class NotificationConfigInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    token: SecretStr | None = Field(default=None, max_length=4096)
-
-
-@router.get("/notification-config")
-async def get_notification_config(user: CurrentUser, db: DbSession):
-    return await notification_config(db)
-
-
-@router.put("/notification-config")
-async def update_notification_config(body: NotificationConfigInput, user: CurrentSuperAdminUser, db: DbSession):
-    token = body.token.get_secret_value().strip() if body.token else None
-    if token:
-        await audit(db, user.id, "daily.config.credential", "daily:notification", {}, {"replaced": True}, "更换通知通道凭据")
-    return await save_notification_config(db, token)
-
-
 NotificationGitHubName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$"),
 ]
@@ -789,81 +669,6 @@ async def get_failure_notification_config(user: CurrentUser, db: DbSession):
 @router.put("/failure-notification-config")
 async def update_failure_notification_config(body: FailureNotificationConfigInput, user: CurrentAdminUser, db: DbSession):
     return await save_failure_notification_config(db, body.githubNames)
-
-
-class NotificationRecipientInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    githubName: NotificationGitHubName
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    account: SecretStr | None = Field(default=None, max_length=100)
-
-
-def get_recipient_service(db: DbSession):
-    return DailyNotificationRecipientService(DailyNotificationRecipientRepository(db))
-
-
-RecipientService = Annotated[DailyNotificationRecipientService, Depends(get_recipient_service)]
-
-
-@router.get("/notification-recipients")
-async def list_notification_recipients(user: CurrentUser, service: RecipientService):
-    return await service.list()
-
-
-@router.get("/notification-recipients/paginated")
-async def list_notification_recipients_paginated(
-    user: CurrentUser,
-    service: RecipientService,
-    github_name: Annotated[list[str] | None, Query()] = None,
-    name: Annotated[list[str] | None, Query()] = None,
-    page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=200)] = 5,
-):
-    return await service.list_paginated(
-        github_names=github_name,
-        names=name,
-        page=page,
-        page_size=page_size,
-    )
-
-
-@router.post("/notification-recipients")
-async def add_notification_recipient(body: NotificationRecipientInput, user: CurrentAdminUser, service: RecipientService):
-    try:
-        return await service.save(body.githubName, body.name, body.account.get_secret_value().strip() if body.account else None)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
-@router.put("/notification-recipients/{identity}")
-async def edit_notification_recipient(identity: Annotated[int, ApiPath(gt=0)], body: NotificationRecipientInput, user: CurrentAdminUser, service: RecipientService):
-    try:
-        return await service.save(body.githubName, body.name, body.account.get_secret_value().strip() if body.account else None, identity)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
-@router.delete("/notification-recipients/{identity}")
-async def delete_notification_recipient(identity: Annotated[int, ApiPath(gt=0)], user: CurrentAdminUser, service: RecipientService):
-    try:
-        return await service.delete(identity)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
-
-
-class NotificationRecipientIds(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    ids: set[Annotated[int, Field(gt=0)]] = Field(min_length=1)
-
-
-@router.delete("/notification-recipients")
-async def delete_notification_recipients(body: NotificationRecipientIds, user: CurrentAdminUser, service: RecipientService):
-    try:
-        return await service.delete_many(body.ids)
-    except LookupError as exc:
-        raise HTTPException(404, str(exc)) from exc
 
 
 class NotificationMessage(BaseModel):

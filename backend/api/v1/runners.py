@@ -170,13 +170,6 @@ async def list_runner_jobs(
     ]
 
 
-@router.post("/snapshots", response_model=RunnerSnapshotResponse)
-async def capture_runner_snapshot(db: DbSession, current_user: CurrentAdminUser):
-    """Capture one runner health aggregate snapshot."""
-
-    return await capture_snapshot(db)
-
-
 @router.post("/refresh", response_model=RunnerSnapshotResponse)
 async def refresh_runner_collection(db: DbSession, current_user: CurrentAdminUser):
     """Force a live collection and persist both cluster payloads and trend rows."""

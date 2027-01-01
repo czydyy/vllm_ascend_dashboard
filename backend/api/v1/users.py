@@ -481,39 +481,6 @@ async def create_user(
     return _serialize_user_response(user)
 
 
-@router.get("/{user_id}", response_model=UserResponse)
-async def get_user(
-    db: DbSession,
-    user_id: int,
-    current_user: CurrentSuperAdminUser
-):
-    """获取用户详情"""
-    stmt = select(User).where(User.id == user_id)
-    result = await db.execute(stmt)
-    user = result.scalar_one_or_none()
-
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在",
-        )
-
-    binding = None
-    try:
-        binding = (
-            await db.execute(
-                select(UserOAuthAccount).where(
-                    UserOAuthAccount.provider == GITHUB_PROVIDER,
-                    UserOAuthAccount.user_id == user.id,
-                )
-            )
-        ).scalar_one_or_none()
-    except Exception:
-        binding = None
-    avatar_meta = await safe_load_user_avatar_meta(db, user.id)
-    return _serialize_user_response(user, binding, avatar_meta)
-
-
 @router.put("/{user_id}", response_model=UserResponse)
 async def update_user(
     db: DbSession,
@@ -591,11 +558,6 @@ class AccountStatus(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     is_active: bool = Field(strict=True)
     reason: str = Field(min_length=1, max_length=500)
-
-
-@router.patch("/{user_id}/status", response_model=Message)
-async def change_status(user_id: int, data: AccountStatus, db: DbSession, current_user: CurrentSuperAdminUser):
-    return await _apply_status([user_id], data, db, current_user)
 
 
 class BatchStatus(AccountStatus):

@@ -2,7 +2,6 @@
 
 import json
 import re
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
@@ -12,7 +11,6 @@ from infrastructure.persistence.models import (
     ActionsModulePermission,
     User,
     WorkflowActionLog,
-    WorkflowActionSchedule,
 )
 from workflow_actions.credentials import (
     clear_github_token,
@@ -38,23 +36,6 @@ from workflow_actions.function_schedules import (
     update_command_schedule,
 )
 from workflow_actions.permissions import has_actions_permission
-from workflow_actions.schedule_schemas import (
-    SCHEDULE_TIMEZONE,
-    WorkflowScheduleCreate,
-    WorkflowScheduleDelete,
-    WorkflowScheduleEnabledUpdate,
-    WorkflowScheduleUpdate,
-    cron_preview,
-    cron_trigger,
-)
-from workflow_actions.schedules import (
-    ScheduleRunningError,
-    create_schedule,
-    delete_schedules,
-    set_schedule_enabled,
-    trigger_schedule,
-    update_schedule,
-)
 from workflow_actions.schemas import (
     WorkflowActionCredentialUpdate,
     WorkflowActionGitHubPolicyUpdate,
@@ -151,45 +132,6 @@ async def list_action_logs(
             "github_runs": gh_runs,
         })
     return {"total": total or 0, "page": page, "page_size": page_size, "items": entries}
-
-
-def _schedule_dict(schedule: WorkflowActionSchedule) -> dict:
-    preview_expression = None
-    next_run_at = None
-    try:
-        trigger = cron_trigger(schedule.cron_expression, schedule.timezone or SCHEDULE_TIMEZONE)
-        preview_expression = cron_preview(schedule.cron_expression)
-        if schedule.enabled:
-            next_run_at = trigger.get_next_fire_time(None, datetime.now(UTC))
-    except ValueError:
-        # Keep legacy tasks with invalid stored expressions visible for editing.
-        pass
-    return {
-        "id": schedule.id,
-        "name": schedule.name,
-        "workflow_path": schedule.workflow_path,
-        "ref": schedule.ref,
-        "inputs_yaml": schedule.inputs_yaml,
-        "cron_expression": schedule.cron_expression,
-        "cron_preview_expression": preview_expression,
-        "timezone": schedule.timezone,
-        "enabled": schedule.enabled,
-        "setter_username": schedule.setter_username,
-        "created_at": schedule.created_at,
-        "updated_at": schedule.updated_at,
-        "last_run_at": schedule.last_run_at,
-        "last_output": schedule.last_output,
-        "last_submission_status": schedule.last_submission_status,
-        "next_run_at": next_run_at,
-    }
-
-
-@router.get("/schedules")
-async def list_schedules(db: DbSession, current_user: CurrentUser):
-    result = await db.execute(
-        select(WorkflowActionSchedule).order_by(WorkflowActionSchedule.id.desc())
-    )
-    return {"items": [_schedule_dict(item) for item in result.scalars().all()]}
 
 
 @router.get("/command-schedules")
@@ -317,96 +259,6 @@ async def set_command_schedule_group_endpoint(
     if schedule is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="定时任务不存在")
     return schedule
-
-
-@router.get("/schedules/cron-preview")
-async def preview_schedule_cron(
-    current_user: CurrentUser,
-    expression: str = Query(min_length=5, max_length=100),
-):
-    try:
-        cron_trigger(expression)
-        return {"expression": cron_preview(expression)}
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.post("/schedules", status_code=status.HTTP_201_CREATED)
-async def create_schedule_endpoint(
-    request: WorkflowScheduleCreate,
-    db: DbSession,
-    current_user: CurrentUser,
-):
-    try:
-        schedule = await create_schedule(db, current_user, request)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return _schedule_dict(schedule)
-
-
-@router.delete("/schedules")
-async def delete_schedules_endpoint(request: WorkflowScheduleDelete, db: DbSession, current_user: CurrentUser):
-    try:
-        return {"deleted": await delete_schedules(db, current_user, request.ids)}
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except ScheduleRunningError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-
-@router.put("/schedules/{schedule_id}")
-async def update_schedule_endpoint(
-    schedule_id: int,
-    request: WorkflowScheduleUpdate,
-    db: DbSession,
-    current_user: CurrentUser,
-):
-    try:
-        schedule = await update_schedule(db, current_user, schedule_id, request)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    if schedule is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="函数不存在")
-    return _schedule_dict(schedule)
-
-
-@router.patch("/schedules/{schedule_id}/enabled")
-async def set_schedule_enabled_endpoint(
-    schedule_id: int,
-    request: WorkflowScheduleEnabledUpdate,
-    db: DbSession,
-    current_user: CurrentUser,
-):
-    try:
-        schedule = await set_schedule_enabled(db, current_user, schedule_id, request.enabled)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    if schedule is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="函数不存在")
-    return _schedule_dict(schedule)
-
-
-@router.post("/schedules/{schedule_id}/trigger")
-async def trigger_schedule_endpoint(
-    schedule_id: int,
-    db: DbSession,
-    current_user: CurrentUser,
-):
-    try:
-        result = await trigger_schedule(db, current_user, schedule_id)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except ScheduleRunningError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    if result is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="函数不存在")
-    return result
 
 
 @router.get("/operation-permission")

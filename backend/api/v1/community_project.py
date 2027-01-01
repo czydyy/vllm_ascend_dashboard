@@ -1,14 +1,11 @@
 """Read-only community summaries for the public vLLM Ascend repository."""
 
-import asyncio
 import re
-import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 
-import httpx
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import AfterValidator, BaseModel
+from pydantic import BaseModel
 from sqlalchemy import case, func, select
 
 from api.deps import CurrentUser, DbSession
@@ -16,8 +13,6 @@ from api.v1 import issue_board
 from api.v1.pr_pipeline import ScopedPipeline
 from contracts.schemas.pr_pipeline import PRActivity, PRWorkQueue, PRWorkReason, PRWorkSortBy
 from contributor_board.service import get_contributor_board_service
-from infrastructure.clients.github_http import GITHUB_API_URL, GitHubAsyncClient
-from infrastructure.core.github_credentials import global_github_credential
 from infrastructure.persistence.models import PullRequest
 from pr_pipeline.pr_pipeline_service import PRPipelineService
 from pr_pipeline.work_queue import get_work_queue
@@ -28,7 +23,6 @@ _OWNER = "vllm-project"
 _REPO = "vllm-ascend"
 _PUBLIC_REPO = f"{_OWNER}/{_REPO}"
 _PUBLIC_PRS = (PullRequest.owner == _OWNER, PullRequest.repo == _REPO)
-_PR_FIELDS = (PullRequest.pr_number, PullRequest.title, PullRequest.author, PullRequest.base_branch)
 
 
 def _public_login(value: str | None) -> str | None:
@@ -36,55 +30,11 @@ def _public_login(value: str | None) -> str | None:
     return value if value and re.fullmatch(r"[a-zA-Z0-9-]+(?:\[bot\])?", value) else None
 
 
-PublicLogin = Annotated[str | None, AfterValidator(_public_login)]
-
-
-class PullRequestRow(BaseModel):
-    pr_number: int
-    title: str
-    author: PublicLogin
-    base_branch: str | None
-    state: str
-    is_draft: bool | None
-    pipeline_stage: str | None
-    ci_status: str | None
-    updated_at: datetime | None
-
-
 class ContributorRow(BaseModel):
     author: str
     pr_count: int
     merged_count: int
     open_count: int
-
-
-class IssueRow(BaseModel):
-    number: int
-    title: str
-    author: PublicLogin
-    state: Literal["open", "closed"]
-    comments: int
-    updated_at: datetime | None
-
-
-@router.get("/pull-requests", response_model=list[PullRequestRow])
-async def pull_requests(db: DbSession, _: CurrentUser):
-    stmt = (
-        select(
-            *_PR_FIELDS, PullRequest.state, PullRequest.is_draft,
-            PullRequest.pipeline_stage, PullRequest.ci_status, PullRequest.updated_at,
-        )
-        .where(*_PUBLIC_PRS)
-        .order_by(PullRequest.updated_at.desc(), PullRequest.pr_number.desc())
-        .limit(200)
-    )
-    return [PullRequestRow.model_validate(row) for row in (await db.execute(stmt)).mappings()]
-
-
-@router.get("/contributors", response_model=list[ContributorRow])
-async def contributors(db: DbSession, _: CurrentUser):
-    # Preserve the bounded snapshot for clients using the previous endpoint.
-    return await _contributor_activity(db, limit=100)
 
 
 async def _contributor_activity(db: DbSession, *, limit: int | None = None):
@@ -105,64 +55,6 @@ async def _contributor_activity(db: DbSession, *, limit: int | None = None):
         ContributorRow.model_validate(row)
         for row in (await db.execute(stmt)).mappings() if _public_login(row["author"])
     ]
-
-
-_issue_lock = asyncio.Lock()
-_issue_cache: tuple[float, list[IssueRow] | None] | None = None
-_ISSUE_LIMIT = 100
-_RETRY_SECONDS = 60
-
-
-async def _fetch_issues() -> list[IssueRow]:
-    # An explicit empty candidate disables credential lookup, including global settings.
-    async with GitHubAsyncClient(
-        audit_source="community_project", credential=global_github_credential(candidate=""),
-        trust_env=False, follow_redirects=False, timeout=8,
-    ) as client:
-        response = await client.get("/search/issues", params={
-            "q": f"repo:{_PUBLIC_REPO} is:issue", "sort": "updated", "order": "desc", "per_page": _ISSUE_LIMIT,
-        })
-        response.raise_for_status()
-        data = response.json()
-    if not isinstance(data, dict) or data.get("incomplete_results") or not isinstance(data.get("items"), list):
-        raise ValueError("Invalid GitHub search response")
-    rows = []
-    for item in data["items"][:_ISSUE_LIMIT]:
-        if not isinstance(item, dict) or "pull_request" in item:
-            continue
-        number = item.get("number")
-        if (
-            type(number) is not int or number <= 0
-            or item.get("repository_url") != f"{GITHUB_API_URL}/repos/{_PUBLIC_REPO}"
-            or item.get("html_url") != f"https://github.com/{_PUBLIC_REPO}/issues/{number}"
-        ):
-            continue
-        user = item.get("user")
-        rows.append(IssueRow(
-            number=number, title=item.get("title"), author=user.get("login") if isinstance(user, dict) else None,
-            state=item.get("state"), comments=item.get("comments"), updated_at=item.get("updated_at"),
-        ))
-    return rows
-
-
-@router.get("/issues", response_model=list[IssueRow])
-async def issues(_: CurrentUser) -> list[IssueRow]:
-    """Coalesce concurrent requests and also back off on upstream failures."""
-    global _issue_cache
-    async with _issue_lock:
-        if _issue_cache is None or time.monotonic() >= _issue_cache[0]:
-            try:
-                rows = await _fetch_issues()
-            except (httpx.HTTPError, ValueError):
-                _issue_cache = (time.monotonic() + _RETRY_SECONDS, None)
-            else:
-                _issue_cache = (time.monotonic() + 300, rows)
-        if _issue_cache[1] is None:
-            raise HTTPException(
-                status_code=503, detail="公开 Issue 暂时不可用，请稍后重试",
-                headers={"Retry-After": str(_RETRY_SECONDS)},
-            )
-        return _issue_cache[1]
 
 
 @router.get("/pull-requests/branches", response_model=list[str])

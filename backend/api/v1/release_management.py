@@ -180,17 +180,6 @@ async def discover_workflows(
     return await svc.discover_and_register(owner, repo)
 
 
-@router.put("/release-management/workflows/{workflow_id}/toggle")
-async def toggle_workflow(
-    db: DbSession,
-    current_user: CurrentUser,
-    workflow_id: int,
-    enabled: bool = Query(True),
-):
-    svc = ReleaseManagementService(db, _make_github())
-    return await svc.toggle_workflow(workflow_id, enabled)
-
-
 # ==================== Sync ====================
 
 def _task_to_dict(task: ReleaseAnalysisTask, workflow_name: str | None = None) -> dict[str, Any]:
@@ -789,75 +778,6 @@ async def get_comparison(
     return {"comparisons": comparisons, "days_back": days_back}
 
 
-# ==================== Trends ====================
-
-@router.get("/release-management/trends/duration")
-async def get_duration_trend(
-    db: DbSession,
-    current_user: CurrentUser,
-    workflow_ids: str = Query(None),
-    days_back: int = Query(30, ge=1, le=365),
-    aggregate: str = Query("day", pattern="^(day|week)$"),
-):
-    from datetime import timedelta
-
-    stmt = (
-        select(ReleaseBuildRun)
-        .where(ReleaseBuildRun.created_at_remote >= datetime.now(UTC) - timedelta(days=days_back))
-        .order_by(ReleaseBuildRun.created_at_remote)
-    )
-    if workflow_ids:
-        ids = [int(x.strip()) for x in workflow_ids.split(",") if x.strip()]
-        stmt = stmt.where(ReleaseBuildRun.workflow_id.in_(ids))
-
-    result = await db.execute(stmt)
-    runs = result.scalars().all()
-
-    if aggregate == "day":
-        def key_func(r):
-            return r.created_at_remote.strftime("%Y-%m-%d") if r.created_at_remote else ""
-    else:
-        def key_func(r):
-            return r.created_at_remote.strftime("%Y-W%V") if r.created_at_remote else ""
-
-    grouped: dict[str, list[float]] = {}
-    status_map: dict[str, list[str]] = {}
-    for r in runs:
-        k = key_func(r)
-        if k not in grouped:
-            grouped[k] = []
-            status_map[k] = []
-        if r.exec_duration > 0:
-            grouped[k].append(r.exec_duration)
-        status_map[k].append(r.status)
-
-    trend = []
-    for k in sorted(grouped.keys()):
-        durs = grouped[k]
-        statuses = status_map[k]
-        success_ct = sum(1 for s in statuses if s == "success")
-        trend.append({
-            "period": k,
-            "count": len(durs),
-            "success_count": success_ct,
-            "success_rate": round(success_ct / max(len(statuses), 1) * 100, 1),
-            "avg_duration": round(sum(durs) / len(durs), 2) if durs else 0,
-            "min_duration": round(min(durs), 2) if durs else 0,
-            "max_duration": round(max(durs), 2) if durs else 0,
-        })
-
-    return trend
-
-
-@router.get("/release-management/trends/phases")
-@router.get("/release-management/trends/steps")
-@router.get("/release-management/trends/architecture")
-async def get_trend_placeholder(
-    current_user: CurrentUser,
-):
-    return {"message": "接口已注册，数据从 /release-management/overview 中获取"}
-
-
 # ==================== Third Party ====================
 
 @router.get("/release-management/third-party")
@@ -870,16 +790,6 @@ async def get_third_party_overview(
     tp = ThirdPartyService(db)
     ids = [int(x.strip()) for x in workflow_ids.split(",") if x.strip()] if workflow_ids else None
     return await tp.get_components_overview(ids, run_id=run_id)
-
-
-@router.get("/release-management/third-party/components")
-async def get_components_list(
-    db: DbSession,
-    current_user: CurrentUser,
-):
-    from sqlalchemy import distinct
-    result = await db.execute(select(distinct(ReleaseBuildRun.branch)))
-    return sorted([r[0] for r in result.all() if r[0]])
 
 
 @router.get("/release-management/third-party/version-history")
@@ -1208,23 +1118,6 @@ async def archive_third_party_dependency_governance(
         raise HTTPException(503, f"归档治理报告失败：{exc}") from exc
 
 
-@router.post("/release-management/third-party/dependency-governance/cleanup")
-async def cleanup_third_party_dependency_governance_reports(
-    db: DbSession,
-    current_user: CurrentUser,
-    retention_days: int = Query(30, ge=1, le=3650),
-    max_files: int = Query(100, ge=1, le=10000),
-):
-    from release_management.dependency_governance_service import (
-        cleanup_governance_reports,
-    )
-
-    return cleanup_governance_reports(
-        retention_days=retention_days,
-        max_files=max_files,
-    )
-
-
 @router.get("/release-management/third-party/baselines/auto")
 async def list_auto_baselines(
     db: DbSession,
@@ -1316,16 +1209,6 @@ async def delete_baseline(
 ):
     tp = ThirdPartyService(db)
     return await tp.delete_baseline(baseline_id)
-
-
-@router.get("/release-management/third-party/compliance")
-async def get_compliance(
-    db: DbSession,
-    current_user: CurrentUser,
-    run_id: int = Query(...),
-):
-    tp = ThirdPartyService(db)
-    return await tp.get_compliance_check(run_id)
 
 
 @router.get("/release-management/third-party/runs")
@@ -1479,47 +1362,6 @@ async def get_third_party_run_snapshot(
     snapshot = await tp.get_run_snapshot(run_id)
     if not snapshot:
         raise HTTPException(404, f"构建记录 {run_id} 不存在或无三方件数据")
-    return snapshot
-
-
-@router.get("/release-management/third-party/snapshots/by-commit/{commit_sha}")
-async def list_third_party_snapshots_by_commit(
-    db: DbSession,
-    current_user: CurrentUser,
-    commit_sha: str,
-    workflow_id: int | None = Query(None),
-):
-    """按 commit 查询各阶段快照摘要（为后续预检预留）"""
-    tp = ThirdPartyService(db)
-    return await tp.list_snapshots_by_commit(commit_sha, workflow_id)
-
-
-@router.get("/release-management/third-party/snapshots/{run_id}")
-async def get_third_party_phased_snapshot(
-    db: DbSession,
-    current_user: CurrentUser,
-    run_id: int,
-):
-    """获取三阶段聚合快照（与 run-snapshot 同结构，显式标注数据来源）"""
-    tp = ThirdPartyService(db)
-    snapshot = await tp.get_run_snapshot(run_id)
-    if not snapshot:
-        raise HTTPException(404, f"构建记录 {run_id} 不存在或无三方件数据")
-    return snapshot
-
-
-@router.get("/release-management/third-party/snapshots/{run_id}/{phase}")
-async def get_third_party_snapshot_phase(
-    db: DbSession,
-    current_user: CurrentUser,
-    run_id: int,
-    phase: str,
-):
-    """获取指定阶段的完整快照条目与来源"""
-    tp = ThirdPartyService(db)
-    snapshot = await tp.get_snapshot_by_phase(run_id, phase)
-    if not snapshot:
-        raise HTTPException(404, f"构建记录 {run_id} 的 {phase} 阶段快照不存在")
     return snapshot
 
 
@@ -2287,36 +2129,6 @@ async def list_preflight_results(
     )
 
 
-@router.get("/release-management/preflight/{preflight_id}")
-async def get_preflight_result(
-    db: DbSession,
-    current_user: CurrentUser,
-    preflight_id: int,
-):
-    result = await PreflightService(db).get_preflight(preflight_id)
-    if not result:
-        raise HTTPException(404, f"预检结果 {preflight_id} 不存在")
-    return result
-
-
-@router.get("/release-management/runs/{run_id}/compat-findings")
-async def get_run_compat_findings(
-    db: DbSession,
-    current_user: CurrentUser,
-    run_id: int,
-):
-    return await PreflightService(db).get_run_findings(run_id)
-
-
-@router.get("/release-management/snapshots/{snapshot_id}/compat-findings")
-async def get_snapshot_compat_findings(
-    db: DbSession,
-    current_user: CurrentUser,
-    snapshot_id: int,
-):
-    return await PreflightService(db).get_snapshot_findings(snapshot_id)
-
-
 @router.get("/release-management/gate/config")
 async def list_gate_configs(
     db: DbSession,
@@ -2463,18 +2275,6 @@ async def recompute_run_attribution(
     )
     if result is None:
         raise HTTPException(404, f"构建执行 {run_id} 不存在")
-    return result
-
-
-@router.get("/release-management/attribution/{attribution_id}")
-async def get_attribution_detail(
-    db: DbSession,
-    current_user: CurrentUser,
-    attribution_id: int,
-):
-    result = await AttributionService(db).get(attribution_id)
-    if not result:
-        raise HTTPException(404, f"溯源结果 {attribution_id} 不存在")
     return result
 
 

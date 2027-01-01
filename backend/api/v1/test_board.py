@@ -1,7 +1,4 @@
-import csv
-import io
 import logging
-from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
@@ -17,7 +14,6 @@ from api.deps import (
     get_current_user,
 )
 from contracts.schemas.test_board import (
-    FailureAnnotationRequest,
     TestBoardSyncRequest,
     TestCaseFeatureMatrixResponse,
     TestCaseResponse,
@@ -138,113 +134,6 @@ async def get_cases(
     return data
 
 
-@router.get("/cases/{case_id}")
-async def get_case_detail(
-    case_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
-):
-    svc = TestBoardService(db)
-    data = await svc.get_case_detail(case_id)
-    if not data:
-        return {"error": "Case not found"}
-    data["case"] = TestCaseResponse.model_validate(data["case"])
-    return data
-
-
-@router.get("/runs")
-async def get_runs(
-    test_case_id: int | None = None,
-    ci_run_id: int | None = None,
-    workflow_name: str | None = None,
-    result: str | None = None,
-    search: str | None = Query(None, min_length=1, max_length=200),
-    days: int = 30,
-    page: int = 1,
-    per_page: int = 20,
-    format: str | None = None,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    from datetime import timedelta
-
-    from sqlalchemy import desc, func, or_, select
-
-    from infrastructure.persistence.models.test_board import TestCase, TestRun
-
-    cutoff = datetime.now(UTC) - timedelta(days=days)
-    stmt = select(TestRun, TestCase).join(TestCase, TestRun.test_case_id == TestCase.id).where(
-        TestRun.started_at >= cutoff
-    )
-    if test_case_id:
-        stmt = stmt.where(TestRun.test_case_id == test_case_id)
-    if ci_run_id is not None:
-        stmt = stmt.where(TestRun.ci_run_id == ci_run_id)
-    if workflow_name:
-        stmt = stmt.where(TestRun.workflow_name == workflow_name)
-    if result:
-        stmt = stmt.where(TestRun.result == result)
-    if search:
-        pattern = f"%{search.strip()}%"
-        stmt = stmt.where(
-            or_(
-                TestRun.workflow_name.ilike(pattern),
-                TestRun.job_name.ilike(pattern),
-                TestRun.failure_message.ilike(pattern),
-                TestRun.failure_category.ilike(pattern),
-                TestCase.test_name.ilike(pattern),
-                TestCase.test_suite.ilike(pattern),
-            )
-        )
-    stmt = stmt.order_by(desc(TestRun.started_at))
-    total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
-    stmt = stmt.offset((page - 1) * per_page).limit(per_page)
-    rows = list((await db.execute(stmt)).all())
-    items = []
-    for test_run, test_case in rows:
-        item = {
-            column.name: getattr(test_run, column.name)
-            for column in TestRun.__table__.columns
-        }
-        item.update({
-            "test_name": test_case.test_name,
-            "test_suite": test_case.test_suite,
-            "test_hardware": test_case.hardware,
-            "test_owner": test_case.owner,
-        })
-        items.append(item)
-    if format == "csv":
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow(
-            [
-                "id",
-                "test_case_id",
-                "result",
-                "duration_seconds",
-                "failure_category",
-                "head_sha",
-                "started_at",
-            ]
-        )
-        for item in items:
-            writer.writerow(
-                [
-                    item["id"],
-                    item["test_case_id"],
-                    item["result"],
-                    item["duration_seconds"],
-                    item["failure_category"],
-                    item["head_sha"],
-                    item["started_at"],
-                ]
-            )
-        return Response(
-            content=output.getvalue(),
-            media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=test_runs.csv"},
-        )
-    return {"total": total, "items": items, "page": page, "page_size": per_page}
-
-
 @router.get("/flaky")
 async def get_flaky(
     min_flip_rate: float = 0.01,
@@ -332,17 +221,6 @@ async def get_failures(
     return await svc.get_failure_breakdown(days=days, category=category, suite_name=suite_name)
 
 
-@router.get("/duration")
-async def get_duration(
-    days: int = 30,
-    suite_name: str | None = None,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    svc = TestBoardService(db)
-    return await svc.get_duration_analysis(days=days, suite_name=suite_name)
-
-
 @router.get("/owners")
 async def get_owners(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     svc = TestBoardService(db)
@@ -424,20 +302,6 @@ async def get_pr_coverage_lines(
     return result
 
 
-@router.get("/coverage/pr-pipeline/source")
-async def get_pr_coverage_source(
-    db: DbSession, user: User = Depends(get_current_user), path: str = Query(...)
-):
-    from test_board.coverage_sync import get_pr_source
-
-    try:
-        return await get_pr_source(db, path)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
 @router.get("/coverage/status")
 async def get_coverage_status(db: DbSession, user: User = Depends(get_current_user)):
     from test_board.coverage_sync import get_sync_status
@@ -464,46 +328,6 @@ async def trigger_coverage_sync(request: CoverageSyncRequest, user: CurrentAdmin
         "task_id": task_id,
         "message": f"coverage sync ({request.source}, {request.strategy}) queued",
     }
-
-
-@router.get("/trends")
-async def get_trends(
-    days: int = 30, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
-):
-    from datetime import timedelta
-
-    from sqlalchemy import select
-
-    from infrastructure.persistence.models.test_board import TestSuiteSnapshot
-
-    stmt = (
-        select(TestSuiteSnapshot)
-        .where(
-            TestSuiteSnapshot.snapshot_date
-            >= (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d")
-        )
-        .order_by(TestSuiteSnapshot.snapshot_date)
-    )
-    snapshots = list((await db.execute(stmt)).scalars().all())
-    health_trend = [
-        {"date": s.snapshot_date, "score": s.health_score, "level": s.health_level}
-        for s in snapshots
-    ]
-    pass_rate_trend = [{"date": s.snapshot_date, "rate": s.pass_rate} for s in snapshots]
-    return {"health_trend": health_trend, "pass_rate_trend": pass_rate_trend}
-
-
-async def _run_derivation_background():
-    """后台执行发现问题数推导，使用独立 DB session 避免与请求 session 冲突。"""
-    try:
-        from infrastructure.db.base import SessionLocal
-        from test_board.issues_found_derivator import IssuesFoundDerivator
-
-        async with SessionLocal() as db:
-            result = await IssuesFoundDerivator(db).derive_all()
-            logger.info("background derivation done: %s", result)
-    except Exception as e:
-        logger.error("background derivation failed: %s", e, exc_info=True)
 
 
 @router.post("/sync")
@@ -533,25 +357,6 @@ async def trigger_sync(
         "count": count,
         "derivation": "scheduled in background",
     }
-
-
-@router.post("/annotate")
-async def annotate_failure(
-    request: FailureAnnotationRequest,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    from infrastructure.persistence.models.test_board import FailureAnnotation
-
-    annotation = FailureAnnotation(
-        test_run_id=request.test_run_id,
-        annotated_category=request.annotated_category,
-        annotated_by=request.annotated_by,
-        annotation_source="manual",
-    )
-    db.add(annotation)
-    await db.commit()
-    return {"success": True, "message": "Annotation saved"}
 
 
 @router.patch("/cases/{case_id}", response_model=TestCaseResponse)
@@ -622,37 +427,3 @@ async def update_case(
             {k: {"from": v[0], "to": v[1]} for k, v in changes.items()},
         )
     return TestCaseResponse.model_validate(case)
-
-
-@router.post("/derive-issues")
-async def trigger_derive_issues(
-    user: CurrentAdminUser,
-    case_id: int | None = None,
-    db: AsyncSession = Depends(get_db),
-):
-    """触发"发现问题数"自动推导。
-
-    - 不传 case_id：全量推导（后台执行，立即返回 202）
-    - 传 case_id：仅推导指定用例（同步返回结果）
-    需 test.derive 操作权限。
-    """
-    from test_board.issues_found_derivator import IssuesFoundDerivator
-
-    if case_id:
-        derivator = IssuesFoundDerivator(db)
-        result = await derivator.derive_single(case_id)
-        if not result:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用例不存在")
-        return {"success": True, "result": result}
-    else:
-        from infrastructure.tasks.task_manager import TaskManager
-
-        await TaskManager.create_task(
-            db,
-            "issues_derivation",
-            {},
-            f"issues_derivation:{uuid4()}",
-            required_capability="python",
-            priority=10,
-        )
-        await db.commit()

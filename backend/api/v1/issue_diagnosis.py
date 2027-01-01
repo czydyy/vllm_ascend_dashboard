@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
-from api.deps import CurrentAdminUser, CurrentUser, DbSession
+from api.deps import CurrentUser, DbSession
 from contracts.schemas.issue_diagnosis import IssueDiagnosisRequest
 from failure_analysis.issue_diagnosis_service import IssueDiagnosisService
 
@@ -72,21 +72,6 @@ async def get_failed_ci_jobs(
         return jobs
     except Exception as e:
         logger.error(f"Failed to get CI jobs: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/data-sources/commits", summary="获取最近的commit列表")
-async def get_recent_commits(
-    current_user: CurrentAdminUser,
-    db: DbSession,
-    days_back: int = 7,
-):
-    try:
-        service = IssueDiagnosisService()
-        commits = await service.get_recent_commits(days_back, db)
-        return commits
-    except Exception as e:
-        logger.error(f"Failed to get commits: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

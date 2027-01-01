@@ -39,22 +39,6 @@ async def list_sync_configs(
     return list(configs)
 
 
-@router.get("/{config_id}", response_model=ModelSyncConfigResponse)
-async def get_sync_config(db: DbSession, config_id: int):
-    """获取同步配置详情"""
-    stmt = select(ModelSyncConfig).where(ModelSyncConfig.id == config_id)
-    result = await db.execute(stmt)
-    config = result.scalar_one_or_none()
-
-    if not config:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="配置不存在",
-        )
-
-    return config
-
-
 @router.post("", response_model=ModelSyncConfigResponse, status_code=status.HTTP_201_CREATED)
 async def create_sync_config(
     db: DbSession,
@@ -172,27 +156,6 @@ async def trigger_sync(
         collected = await sync_service.sync_from_workflow(config)
         return {
             "message": f"同步完成，采集到 {collected} 条报告"
-        }
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"同步失败：{str(e)}",
-        )
-
-
-@router.post("/sync-all", response_model=Message)
-async def sync_all_configs(
-    db: DbSession,
-    current_user: CurrentAdminUser
-):
-    """同步所有启用的配置"""
-    github_client = GitHubClient()
-    sync_service = ModelSyncService(db, github_client)
-
-    try:
-        total, collected = await sync_service.sync_all_enabled_configs()
-        return {
-            "message": f"同步完成，{total} 个配置，采集到 {collected} 条报告"
         }
     except Exception as e:
         raise HTTPException(

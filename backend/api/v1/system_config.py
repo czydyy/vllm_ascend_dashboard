@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,11 +38,6 @@ from services.github_oauth import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-class GitHubConfigUpdateRequest(BaseModel):
-    github_token: str | None = None
-    clear_token: bool = False
 
 
 class GitHubTokenAddRequest(BaseModel):
@@ -206,94 +201,6 @@ async def update_app_config(
     }
 
 
-@router.put("/github")
-async def update_github_config(
-    payload: GitHubConfigUpdateRequest | None = Body(default=None),
-    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None
-):
-    """
-    更新 GitHub 配置
-
-    需对应的管理中心操作权限
-    更新运行时配置并通过 MySQL/control_outbox 通知 Scheduler
-
-    注意：GitHub 项目固定为 vllm-project/vllm-ascend，不可修改
-    """
-    from infrastructure.core.github_config import (
-        clear_github_runtime_token,
-        load_github_runtime_config,
-        persist_github_runtime_config,
-    )
-
-    updates = []
-
-    # ── 清除 token：回退到 .env 启动值 ──
-    do_clear = getattr(payload, "clear_token", False) if payload else False
-    if do_clear:
-        removed = await clear_github_runtime_token()
-        # 清除后重新加载：如果 .env 有 bootstrap token 且 DB 已无 token，
-        # settings.GITHUB_TOKEN 保持当前 .env 值（不会被覆盖）
-        await load_github_runtime_config()
-        updates.append(
-            "GitHub Token 已从系统配置清除（回退到 .env 配置）"
-            if removed
-            else "GitHub Token 已是清除状态"
-        )
-
-    requested_token = payload.github_token if payload else None
-    if not do_clear and requested_token is not None and len(requested_token.strip()) > 0:
-        # 验证 token 格式（GitHub token 通常以 ghp_ 或 github_pat_ 开头）
-        token = requested_token.strip()
-        if not (token.startswith("ghp_") or token.startswith("github_pat_")) and len(token) < 10:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="GitHub Token 格式不正确，应以 ghp_ 或 github_pat_ 开头",
-            )
-
-        # Verify the credential before changing the process or control-plane
-        # state.  A syntactically valid token can still be revoked or expired;
-        # persisting it first would make every worker create a failing task.
-        from infrastructure.clients.github_client import (
-            GitHubAPIError,
-            GitHubAuthenticationError,
-            GitHubClient,
-        )
-
-        # 在 Docker 网络代理环境下，验证可能因 SSL 证书问题失败，
-        # 此时回退到仅格式校验 + 直接保存（用户可自行确认 token 有效性）
-        github_client = GitHubClient(token)
-        try:
-            await github_client.get_rate_limit_status()
-            verified = True
-        except GitHubAuthenticationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="GitHub Token 已被拒绝或已失效，请更换有效 Token",
-            ) from exc
-        except GitHubAPIError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"GitHub Token 验证失败：{exc}",
-            ) from exc
-        except Exception as exc:
-            logger.warning("GitHub token pre-verification failed (non-API error): %s", exc)
-            verified = False
-        finally:
-            await github_client.close()
-
-        try:
-            await persist_github_runtime_config(token=token)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        updates.append("GitHub Token 已加入 Token 池" + ("（未验证）" if not verified else ""))
-
-    return {
-        "success": True,
-        "message": "配置已更新：" + ", ".join(updates) if updates else "无更新",
-        "updates": updates,
-    }
-
-
 @router.get("/github/bugfix-token")
 async def get_bugfix_token_status(db: DbSession, current_user: CurrentAdminUser):
     if bugfix_jobs.sync_mode() != "database":
@@ -329,20 +236,6 @@ async def update_bugfix_token(
         raise HTTPException(503, "Bugfix 凭据操作失败，请检查数据库和任务队列") from None
     # get_db rolls back the pending replacement along with the rejected queue insert.
     raise HTTPException(409, "已有同步任务，请在任务结束后更新，原凭据未变")
-
-
-@router.get("/github/tokens")
-async def get_github_token_pool(
-    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None,
-):
-    """获取 GitHub Token 池脱敏列表。"""
-    from infrastructure.core.github_config import list_github_tokens
-
-    tokens = await list_github_tokens()
-    return {
-        "tokens": tokens,
-        "token_configured": global_github_configured(),
-    }
 
 
 @router.post("/github/tokens")
@@ -621,44 +514,6 @@ async def update_sync_config(
         "message": "配置已更新：" + ", ".join(updates) if updates else "无更新",
         "updates": updates,
     }
-
-
-@router.post("/sync/trigger")
-async def trigger_sync_config(
-    current_user: Annotated[User, Depends(get_current_active_admin_user)] = None
-):
-    """
-    手动触发配置重载
-
-    需对应的管理中心操作权限
-    从 MySQL 控制面重新加载配置
-    """
-
-    try:
-        from infrastructure.tasks.scheduler_config import (
-            load_scheduler_runtime_config,
-            persist_scheduler_runtime_config,
-        )
-
-        # Reload the durable control-plane values into this API process.  The
-        # Scheduler receives its own reload through control_outbox.
-        await load_scheduler_runtime_config()
-        await persist_scheduler_runtime_config(
-            {"ci_sync_interval_minutes": settings.CI_SYNC_INTERVAL_MINUTES}
-        )
-        return {
-            "success": True,
-            "message": "已从 MySQL 控制面重新加载配置；Scheduler 通过 control_outbox 自动刷新",
-            "current_config": {
-                "ci_sync_interval_minutes": settings.CI_SYNC_INTERVAL_MINUTES,
-                "data_retention_days": settings.DATA_RETENTION_DAYS,
-            },
-        }
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"配置重载失败：{str(e)}",
-        )
 
 
 def heartbeat_is_live(running: bool, updated: datetime | None, now: datetime) -> bool:
@@ -1635,15 +1490,6 @@ async def test_smtp_connection(
         except Exception:
             pass
         return {"success": False, "message": f"测试失败: {e}", "steps": steps}
-
-
-@router.get("/github-oauth", response_model=GitHubOAuthConfigResponse)
-async def get_github_oauth_config_endpoint(
-    current_user: Annotated[User, Depends(get_current_active_admin_user)],
-    db: AsyncSession = Depends(get_db),
-):
-    """获取 GitHub OAuth 登录配置（需系统查看权限，Client Secret 脱敏）。"""
-    return await get_github_oauth_admin_view(db)
 
 
 @router.put("/github-oauth", response_model=GitHubOAuthConfigResponse)
