@@ -2,21 +2,27 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PRWorkQueue, PRWorkQueueParams } from '../services/prPipeline'
-import { refreshPRView, usePRWorkQueue } from './usePRPipeline'
+import type { PRScope, PRWorkQueue, PRWorkQueueParams } from '../services/prPipeline'
+import { refreshPRView, usePRActivity, usePRPipelineBranches, usePRWorkQueue } from './usePRPipeline'
 
-const { getWorkQueue } = vi.hoisted(() => ({ getWorkQueue: vi.fn() }))
-vi.mock('../services/prPipeline', () => ({ getWorkQueue }))
+const { getActivity, getBranches, getWorkQueue } = vi.hoisted(() => ({
+  getActivity: vi.fn(),
+  getBranches: vi.fn(),
+  getWorkQueue: vi.fn(),
+}))
+vi.mock('../services/prPipeline', () => ({ getActivity, getBranches, getWorkQueue }))
 
 beforeEach(() => {
+  getActivity.mockReset()
+  getBranches.mockReset()
   getWorkQueue.mockReset()
 })
 
 describe('PR 页面刷新', () => {
   it.each([
-    ['overview', ['branches', 'overview', 'trends', 'activity', 'queue']],
+    ['overview', ['branches', 'activity', 'queue']],
     ['metrics', ['branches', 'metrics']],
-    ['kanban', ['branches', 'queue', 'kanban']],
+    ['kanban', ['branches', 'queue']],
     ['list', ['branches', 'list']],
     ['contributors', ['branches', 'author', 'reviewer']],
   ] as const)('只重新请求 %s 正在展示的数据', async (view, expected) => {
@@ -24,12 +30,9 @@ describe('PR 页面刷新', () => {
     const scope = { start_date: '2024-12-24', end_date: '2024-12-30', base_branch: ['main'] }
     const keys = {
       branches: ['pr-pipeline-branches'],
-      overview: ['pr-pipeline-overview', scope],
-      trends: ['pr-pipeline-trends', scope],
       activity: ['pr-pipeline-activity', scope],
       queue: ['pr-pipeline-work-queue', { base_branch: ['main'] }],
       metrics: ['pr-pipeline-metrics', scope],
-      kanban: ['pr-pipeline-kanban', 'open', false, 20],
       list: ['pr-pipeline-list', { scope, state: 'open', page: 2 }],
       author: ['pr-pipeline-contributors', scope, 'author'],
       reviewer: ['pr-pipeline-contributors', scope, 'reviewer'],
@@ -141,6 +144,46 @@ describe('usePRWorkQueue', () => {
       expect(summaryQuery).toBeDefined()
       await summaryQuery?.fetch()
       expect(getWorkQueue).toHaveBeenLastCalledWith(params, expect.any(AbortSignal), true)
+    } finally {
+      communityClient.clear()
+    }
+  })
+
+  it('uses full vs community summary mode for usePRPipelineBranches and usePRActivity', async () => {
+    const scope: PRScope = { all_time: true, base_branch: ['main'] }
+    getBranches.mockResolvedValue({ branches: ['main'] })
+    getActivity.mockResolvedValue({ created: 5, merged: 3, closed: 1 })
+
+    function SummaryProbe() {
+      const branches = usePRPipelineBranches(true)
+      const activity = usePRActivity(scope)
+      return createElement('span', null, `${branches.data?.branches.length ?? 0}:${activity.data?.created ?? 0}`)
+    }
+
+    const fullClient = new QueryClient()
+    fullClient.setQueryData(['current-user'], { is_active: true, permissions: ['pr.read'] })
+    try {
+      renderToStaticMarkup(
+        createElement(QueryClientProvider, { client: fullClient }, createElement(SummaryProbe)),
+      )
+      await fullClient.getQueryCache().find({ queryKey: ['pr-pipeline-branches'], exact: true })?.fetch()
+      await fullClient.getQueryCache().find({ queryKey: ['pr-pipeline-activity', scope], exact: true })?.fetch()
+      expect(getBranches).toHaveBeenLastCalledWith(expect.any(AbortSignal), false)
+      expect(getActivity).toHaveBeenLastCalledWith(scope, expect.any(AbortSignal), false)
+    } finally {
+      fullClient.clear()
+    }
+
+    const communityClient = new QueryClient()
+    communityClient.setQueryData(['current-user'], { is_active: true, permissions: ['community.pr.read'] })
+    try {
+      renderToStaticMarkup(
+        createElement(QueryClientProvider, { client: communityClient }, createElement(SummaryProbe)),
+      )
+      await communityClient.getQueryCache().find({ queryKey: ['pr-pipeline-branches', 'summary'], exact: true })?.fetch()
+      await communityClient.getQueryCache().find({ queryKey: ['pr-pipeline-activity', scope, 'summary'], exact: true })?.fetch()
+      expect(getBranches).toHaveBeenLastCalledWith(expect.any(AbortSignal), true)
+      expect(getActivity).toHaveBeenLastCalledWith(scope, expect.any(AbortSignal), true)
     } finally {
       communityClient.clear()
     }

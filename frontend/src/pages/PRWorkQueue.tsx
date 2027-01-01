@@ -22,7 +22,7 @@ import {
   Tooltip,
   type TableColumnsType,
 } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { LoadingState } from '../components/LoadingFeedback'
 import { PRBranchSelect, PRRefreshButton } from '../components/PRPipelineActions'
@@ -272,9 +272,9 @@ function ReasonChart({ queue, onFilter }: { queue: PRWorkQueue; onFilter?: (key:
   )
 }
 
-type CommonProps = { scope: PRScope; fallback: ReactNode }
+type CommonProps = { scope: PRScope }
 
-export function DeliveryOverview({ scope, fallback, onDrillDown }: CommonProps & {
+export function DeliveryOverview({ scope, onDrillDown }: CommonProps & {
   onDrillDown: (criteria: Pick<PRListParams, 'state' | 'scope' | 'date_basis'>) => void
 }) {
   const full = usePermissions()('pr.read')
@@ -298,7 +298,6 @@ export function DeliveryOverview({ scope, fallback, onDrillDown }: CommonProps &
   }, [scope.base_branch, page, reason])
 
   const { data, isLoading, isPlaceholderData } = usePRWorkQueue(queryParams)
-  if (data === null) return fallback
   if (isLoading) return <LoadingState />
   if (!data) return <Alert type="error" showIcon message="当前待办读取失败，请刷新重试" />
   return (
@@ -339,7 +338,7 @@ export function DeliveryOverview({ scope, fallback, onDrillDown }: CommonProps &
   )
 }
 
-export function WorkBoard({ scope, branches, onBranchesChange, fallback }: CommonProps & {
+export function WorkBoard({ scope, branches, onBranchesChange }: CommonProps & {
   branches: string[]
   onBranchesChange: (branches: string[]) => void
 }) {
@@ -494,7 +493,6 @@ export function WorkBoard({ scope, branches, onBranchesChange, fallback }: Commo
     },
   ], [full])
 
-  if (data === null) return fallback
   const hasFilters = Boolean(
     reason
     || selectedBranches.length > 0
