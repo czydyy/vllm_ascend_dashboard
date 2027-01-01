@@ -133,15 +133,6 @@ export interface Paged<T> {
   page_size: number
 }
 
-export interface CaseQuery {
-  scope?: 'weekly' | 'version'
-  status?: string
-  category?: string
-  keyword?: string
-  page?: number
-  page_size?: number
-}
-
 export interface IssueQuery {
   state?: 'open' | 'resolved' | 'other'
   keyword?: string
@@ -216,11 +207,6 @@ export interface UpstreamLandscape {
 
 export async function getUpstreamOverview(limited = false): Promise<UpstreamOverview> {
   const { data } = await api.get<UpstreamOverview>(limited ? '/community/upstream-tests/overview' : '/upstream-test/overview')
-  return data
-}
-
-export async function listUpstreamCases(params: CaseQuery): Promise<Paged<CaseRow>> {
-  const { data } = await api.get<Paged<CaseRow>>('/upstream-test/cases', { params })
   return data
 }
 

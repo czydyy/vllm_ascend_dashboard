@@ -2,7 +2,6 @@
 每日总结 API 路由
 """
 import logging
-from datetime import UTC, datetime, timedelta
 from datetime import date as DateType
 from typing import Annotated
 
@@ -11,12 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_current_active_super_admin_user, get_current_user, get_db
 from contracts.schemas.daily_summary import (
-    DailySummaryListItem,
-    DailySummaryListResponse,
     DailySummaryResponse,
     FetchDataRequest,
     FetchDataResponse,
-    GenerateSummaryRequest,
     GenerateSummaryResponse,
     TrendDataItem,
     TrendDataResponse,
@@ -28,84 +24,7 @@ from reporting.daily_summary import DailySummaryService
 
 logger = logging.getLogger(__name__)
 
-
-def format_datetime_utc(dt: datetime | None) -> str | None:
-    """
-    格式化 datetime 为 ISO 格式，确保带 UTC 时区标识
-
-    如果 datetime 不带时区信息，假设为 UTC 时间并添加 +00:00 标识
-    """
-    if dt is None:
-        return None
-
-    # 如果 datetime 不带时区信息，假设为 UTC
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-
-    return dt.isoformat()
-
 router = APIRouter(prefix="/daily-summary", tags=["每日总结"])
-
-
-@router.post("/generate", response_model=GenerateSummaryResponse)
-async def generate_daily_summary(
-    request_data: GenerateSummaryRequest,
-    current_user: Annotated[User, Depends(get_current_active_super_admin_user)],
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    手动触发生成每日总结
-
-    需要超级管理员权限（super_admin）
-    """
-    try:
-        # 解析日期
-        if request_data.date:
-            summary_date = DateType.fromisoformat(request_data.date)
-        else:
-            # 默认为昨天
-            summary_date = _today_shanghai() - timedelta(days=1)
-
-        # 验证日期不能是未来
-        if summary_date > _today_shanghai():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="日期不能是未来时间"
-            )
-
-        service = DailySummaryService(db)
-        result = await service.generate_summary(
-            project=request_data.project,
-            summary_date=summary_date,
-            llm_provider=request_data.llm_provider,
-            force_regenerate=request_data.force_regenerate,
-        )
-
-        return {
-            "success": True,
-            "message": "总结生成成功",
-            "data": {
-                "project": result.project,
-                "date": result.date.isoformat(),
-                "pr_count": result.pr_count,
-                "issue_count": result.issue_count,
-                "commit_count": result.commit_count,
-                "generation_time_seconds": result.generation_time_seconds,
-            }
-        }
-    except HTTPException:
-        raise
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e)
-        )
-    except Exception as e:
-        logger.error(f"Failed to generate daily summary: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"生成总结失败：{str(e)}"
-        )
 
 
 @router.post("/fetch-data", response_model=FetchDataResponse)
@@ -210,58 +129,6 @@ async def refresh_daily_status(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"刷新状态失败：{str(e)}"
-        )
-
-
-@router.get("/{project}/list", response_model=DailySummaryListResponse)
-async def list_daily_summaries(
-    project: str,
-    current_user: Annotated[User, Depends(get_current_user)],
-    limit: int = Query(30, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    获取每日总结列表
-
-    所有登录用户可访问
-    """
-    try:
-        file_store = DailyDataFileStore()
-        # 从文件存储获取可用日期列表
-        dates = await file_store.list_available_dates(project, limit=limit + offset)
-
-        # 分页
-        paginated_dates = dates[offset:offset + limit]
-
-        # 获取每个日期的元数据
-        data_list = []
-        for date_str in paginated_dates:
-            data_date = DateType.fromisoformat(date_str)
-            summary_data = await file_store.load_summary(project, data_date)
-
-            if summary_data:
-                data_list.append(
-                    DailySummaryListItem(
-                        date=summary_data['data_date'],
-                        project=summary_data['project'],
-                        pr_count=summary_data.get('pr_count', 0),
-                        issue_count=summary_data.get('issue_count', 0),
-                        commit_count=summary_data.get('commit_count', 0),
-                        has_data=summary_data.get('has_data', False),
-                        generated_at=summary_data.get('generated_at'),
-                    )
-                )
-
-        return {
-            "total": len(dates),
-            "data": data_list,
-        }
-    except Exception as e:
-        logger.error(f"Failed to list daily summaries: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"获取列表失败：{str(e)}"
         )
 
 
@@ -384,35 +251,6 @@ async def get_daily_data(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"获取每日数据失败：{str(e)}"
-        )
-
-
-@router.get("/{project}/available-dates")
-async def get_available_dates(
-    project: str,
-    current_user: Annotated[User, Depends(get_current_user)],
-    limit: int = Query(30, ge=1, le=100),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    获取项目可用日期列表
-
-    返回文件存储中有数据的日期列表
-    """
-    try:
-        file_store = DailyDataFileStore()
-        dates = await file_store.list_available_dates(project, limit=limit)
-
-        return {
-            "project": project,
-            "dates": dates,
-            "total": len(dates),
-        }
-    except Exception as e:
-        logger.error(f"Failed to get available dates: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"获取可用日期失败：{str(e)}"
         )
 
 

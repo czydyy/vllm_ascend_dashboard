@@ -251,58 +251,6 @@ async def preview_report_draft(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.post("/trigger", response_model=DailyReportTriggerResponse)
-async def trigger_report(
-    current_user: Annotated[User, Depends(get_current_active_admin_user)],
-    db: AsyncSession = Depends(get_db),
-    report_date: str | None = Query(None, description="报告日期，默认为昨天，格式 YYYY-MM-DD"),
-):
-    """手动触发一次报告生成和发送（需单独授权）"""
-    try:
-        service = DailyReportService(db)
-        report_config = await _read_config(db, REPORT_CONFIG_KEY)
-        smtp_config = await get_smtp_config(db)
-
-        if not report_config.get("report_recipients"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="请先配置收件人（在系统配置页面设置 report_recipients）",
-            )
-        if not smtp_config.get("smtp_host"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="请先配置 SMTP 服务器（在系统配置页面设置 smtp_host）",
-            )
-
-        if report_date:
-            target_date = DateType.fromisoformat(report_date)
-        else:
-            target_date = _today_shanghai() - timedelta(days=1)
-
-        if target_date > _today_shanghai():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="报告日期不能是未来时间",
-            )
-
-        history = await service.send_report(target_date)
-
-        return DailyReportTriggerResponse(
-            success=history.status == "sent",
-            message="报告发送成功" if history.status == "sent" else f"报告发送失败：{history.error_message}",
-            report_date=history.report_date,
-            report_id=history.id,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to trigger report: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"触发报告失败：{str(e)}"
-        )
-
-
 @router.get("/history", response_model=DailyReportHistoryListResponse)
 async def get_report_history(
     request: Request,

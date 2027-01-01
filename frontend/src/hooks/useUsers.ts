@@ -18,17 +18,6 @@ export const useUsers = (options?: UseUsersOptions) => {
 }
 
 /**
- * 获取用户详情
- */
-export const useUser = (userId: number | null | undefined) => {
-  return useQuery({
-    queryKey: ['users', userId],
-    queryFn: () => usersApi.getUser(userId as number),
-    enabled: !!userId,
-  })
-}
-
-/**
  * 创建用户
  */
 export const useCreateUser = () => {

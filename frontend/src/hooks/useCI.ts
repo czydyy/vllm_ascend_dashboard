@@ -3,16 +3,6 @@ import * as ciApi from '../services/ci'
 import { usePermissions } from './usePermissions'
 
 /**
- * 获取 workflow 列表
- */
-export const useWorkflows = () => {
-  return useQuery({
-    queryKey: ['ci-workflows'],
-    queryFn: ciApi.getWorkflows,
-  })
-}
-
-/**
  * 获取 CI 运行列表
  */
 export const useRuns = (params?: {
@@ -223,83 +213,6 @@ export const useRestoreWorkflowStatusRuns = () => {
 }
 
 /**
- * 获取 CI 统计数据
- */
-export const useCIStats = (params?: {
-  workflow_name?: string
-  hardware?: string
-  start_time?: string
-  end_time?: string
-}) => {
-  return useQuery({
-    queryKey: ['ci-stats', params],
-    queryFn: () => ciApi.getStats(params),
-    placeholderData: keepPreviousData,
-  })
-}
-
-/**
- * 获取 CI 趋势数据
- */
-export const useCITrends = (params: {
-  days?: number
-  workflow_name?: string
-  hardware?: string
-}) => {
-  return useQuery({
-    queryKey: ['ci-trends', params],
-    queryFn: () => ciApi.getTrends(params),
-    placeholderData: keepPreviousData,
-  })
-}
-
-export const useJobs = (params?: {
-  days?: number
-  workflow_name?: string
-  search?: string
-  status?: string
-  conclusion?: string
-  hardware?: string
-  limit?: number
-}, enabled = true) => {
-  return useQuery({
-    queryKey: ['ci-jobs-list', params],
-    queryFn: () => ciApi.getJobs(params),
-    placeholderData: keepPreviousData,
-    enabled,
-  })
-}
-
-/**
- * 手动触发数据同步
- */
-export const useSyncCI = () => {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: ciApi.triggerSync,
-    onSuccess: () => {
-      // 同步成功后刷新相关数据
-      queryClient.invalidateQueries({ queryKey: ['ci-runs'] })
-      queryClient.invalidateQueries({ queryKey: ['ci-stats'] })
-      queryClient.invalidateQueries({ queryKey: ['ci-trends'] })
-    },
-  })
-}
-
-/**
- * 获取同步任务状态
- */
-export const useSyncStatus = () => {
-  return useQuery({
-    queryKey: ['ci-sync-status'],
-    queryFn: ciApi.getSyncStatus,
-    // 每 30 秒轮询一次
-    refetchInterval: 30000,
-  })
-}
-
-/**
  * 获取同步进度详情（高频轮询）
  */
 export const useSyncProgress = (enabled: boolean = false, taskId?: number | null) => {
@@ -471,77 +384,6 @@ export const useRestoreDailyFailures = () => {
   })
 }
 
-export const useBatchAnalyzeDailyFailures = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (ids: number[]) => ciApi.batchAnalyzeDailyFailures(ids),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['daily-failures'] })
-      queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
-      queryClient.invalidateQueries({ queryKey: ['failure-analysis-list'] })
-      queryClient.invalidateQueries({ queryKey: ['job-failure-analysis'] })
-    },
-  })
-}
-
-/**
- * 获取 Nightly 用例列表
- */
-export const useNightlyTestCases = (params?: {
-  report_date?: string
-  start_date?: string
-  end_date?: string
-  source_branch?: string
-  workflow_name?: string
-  enabled?: boolean
-}) => {
-  return useQuery({
-    queryKey: ['nightly-test-cases', params],
-    queryFn: () => ciApi.getNightlyTestCases(params),
-    placeholderData: keepPreviousData,
-  })
-}
-
-/**
- * 创建 Nightly 用例
- */
-export const useCreateNightlyTestCase = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (data: ciApi.NightlyTestCaseCreate) => ciApi.createNightlyTestCase(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['nightly-test-cases'] })
-    },
-  })
-}
-
-/**
- * 更新 Nightly 用例
- */
-export const useUpdateNightlyTestCase = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, data }: { id: number; data: ciApi.NightlyTestCaseUpdate }) =>
-      ciApi.updateNightlyTestCase(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['nightly-test-cases'] })
-    },
-  })
-}
-
-/**
- * 删除 Nightly 用例
- */
-export const useDeleteNightlyTestCase = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (id: number) => ciApi.deleteNightlyTestCase(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['nightly-test-cases'] })
-    },
-  })
-}
-
 /**
  * 获取 Nightly 用例执行甘特图数据
  *
@@ -580,77 +422,6 @@ export const useComprehensiveReport = (params?: {
     refetchInterval: (query) => {
       const data = query.state.data as { failures?: Array<{ analysis_status?: string }> } | undefined
       return data?.failures?.some(f => f.analysis_status === 'analyzing') ? 5000 : false
-    },
-  })
-}
-
-// ============ 模型-FO 映射主库（ModelFoMaster）============
-
-export const useModelFoMasters = (params?: {
-  suite?: string
-  node_type?: string
-  model_name?: string
-  test_yaml?: string
-  only_enabled?: boolean
-  limit?: number
-}) => {
-  return useQuery({
-    queryKey: ['model-fo-masters', params],
-    queryFn: () => ciApi.getModelFoMasters(params),
-    placeholderData: keepPreviousData,
-    staleTime: 60 * 1000,
-  })
-}
-
-export const useModelFoMasterSuites = () => {
-  return useQuery({
-    queryKey: ['model-fo-masters-suites'],
-    queryFn: () => ciApi.getModelFoMasterSuites(),
-    staleTime: 5 * 60 * 1000,
-  })
-}
-
-export const useCreateModelFoMaster = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (data: ciApi.ModelFoMasterCreate) => ciApi.createModelFoMaster(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters'] })
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters-suites'] })
-    },
-  })
-}
-
-export const useUpdateModelFoMaster = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, data }: { id: number; data: ciApi.ModelFoMasterUpdate }) =>
-      ciApi.updateModelFoMaster(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters'] })
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters-suites'] })
-    },
-  })
-}
-
-export const useDeleteModelFoMaster = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (id: number) => ciApi.deleteModelFoMaster(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters'] })
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters-suites'] })
-    },
-  })
-}
-
-export const useImportModelFoMasters = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (file: File) => ciApi.importModelFoMasters(file),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters'] })
-      queryClient.invalidateQueries({ queryKey: ['model-fo-masters-suites'] })
     },
   })
 }

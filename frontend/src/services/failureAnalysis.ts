@@ -45,34 +45,6 @@ export interface FailureAnalysisListResponse {
   items: FailureAnalysis[]
 }
 
-export interface FailureAnalysisKnowledgeGraphNode {
-  id: string
-  type: string
-  label: string
-  title?: string | null
-  subtitle?: string | null
-  status?: string | null
-  confidence?: string | null
-  data?: Record<string, unknown> | null
-}
-
-export interface FailureAnalysisKnowledgeGraphEdge {
-  id: string
-  source: string
-  target: string
-  label: string
-  type: string
-  data?: Record<string, unknown> | null
-}
-
-export interface FailureAnalysisKnowledgeGraph {
-  analysis_id: number
-  generated_at: string
-  nodes: FailureAnalysisKnowledgeGraphNode[]
-  edges: FailureAnalysisKnowledgeGraphEdge[]
-  stats: Record<string, number>
-}
-
 export const listFailureAnalyses = async (params?: {
   problem_category?: string
   analysis_status?: string
@@ -104,51 +76,6 @@ export const getFailureAnalysis = async (analysisId: number): Promise<FailureAna
   return response.data
 }
 
-export interface FailureAnalysisDiagnostics {
-  analysis_id: number
-  job_id: number
-  analysis_status: string
-  analysis_phase: string | null
-  error: {
-    category: string
-    phase: string
-    recoverable: boolean
-    user_message: string
-    detail: string
-    suggested_action: string
-  } | null
-  attempts: number | null
-  next_retry_at: string | null
-  quality_status: string | null
-  quality_issues: string[]
-  report_source: string | null
-  phase_durations: Record<string, number>
-  agent_steps: number | null
-  verdict: string | null
-  trace_summary: Array<{
-    phase?: string | null
-    step?: number | null
-    tool?: string | null
-    status?: string | null
-    error?: string | null
-  }>
-}
-
-export const getFailureAnalysisDiagnostics = async (analysisId: number): Promise<FailureAnalysisDiagnostics> => {
-  const response = await api.get<FailureAnalysisDiagnostics>(`/ci/failure-analysis/${analysisId}/diagnostics`)
-  return response.data
-}
-
-export const getFailureAnalysisReport = async (analysisId: number): Promise<{ content: string; analysis_id: number }> => {
-  const response = await api.get<{ content: string; analysis_id: number }>(`/ci/failure-analysis/${analysisId}/report`)
-  return response.data
-}
-
-export const getFailureAnalysisKnowledgeGraph = async (analysisId: number): Promise<FailureAnalysisKnowledgeGraph> => {
-  const response = await api.get<FailureAnalysisKnowledgeGraph>(`/ci/failure-analysis/${analysisId}/knowledge-graph`)
-  return response.data
-}
-
 export const getJobFailureAnalysis = async (jobId: number): Promise<FailureAnalysis | null> => {
   const response = await api.get<FailureAnalysis | null>(`/ci/jobs/${jobId}/failure-analysis`)
   return response.data
@@ -157,13 +84,6 @@ export const getJobFailureAnalysis = async (jobId: number): Promise<FailureAnaly
 export const analyzeFailedJob = async (jobId: number, force: boolean = false): Promise<FailureAnalysis> => {
   const response = await longTimeoutApiClient.post<FailureAnalysis>(`/ci/failure-analysis/analyze/${jobId}`, null, {
     params: { force },
-  })
-  return response.data
-}
-
-export const analyzeBatch = async (daysBack: number = 7): Promise<{ success: boolean; message: string; count: number; skipped?: number; failed?: Array<{ job_id: number; error: string }> }> => {
-  const response = await longTimeoutApiClient.post<{ success: boolean; message: string; count: number; skipped?: number; failed?: Array<{ job_id: number; error: string }> }>('/ci/failure-analysis/analyze-batch', null, {
-    params: { days_back: daysBack },
   })
   return response.data
 }

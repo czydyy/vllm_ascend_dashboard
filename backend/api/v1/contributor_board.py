@@ -7,27 +7,13 @@ import logging
 from datetime import date
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel
-
-
-class BuildPlanFilterOptions(BaseModel):
-    commit_types: list[str]
-    build_types: list[str]
 
 from api.deps import CurrentSuperAdminUser, DbSession
 from contracts.schemas.contributor_board import (
-    BuildOptimizationStats,
-    BuildPlanEvaluateRequest,
-    BuildPlanListResponse,
-    BuildPlanResponse,
-    ContributorBoardSetting,
     ContributorBoardSettingsResponse,
     ContributorDetailResponse,
     ContributorDistributionResponse,
     ContributorHeatmapResponse,
-    ContributorListFilter,
-    ContributorListResponse,
-    ContributorOverviewStats,
     ContributorRankingResponse,
     ContributorSyncHistoryResponse,
     ContributorSyncRecordResponse,
@@ -37,18 +23,11 @@ from contracts.schemas.contributor_board import (
     ContributorSyncScheduleUpdateRequest,
     ContributorSyncSummary,
     ContributorTimelineResponse,
-    ContributorTrendResponse,
     ExtendedTrendResponse,
-    ModuleHotspotResponse,
     PolicyResultResponse,
     QuadrantDataResponse,
     RoleStats,
-    UpdateQuadrantConfigRequest,
-    UpdateRoleThresholdsRequest,
-    UpdateScoringWeightsRequest,
 )
-from contributor_board.build_optimizer import evaluate_build_plan
-from contributor_board.classifier import classify_commit
 from contributor_board.service import get_contributor_board_service
 from iam.shares import ShareOptions, issue_share, resolve_share, revoke_shares
 from infrastructure.persistence.models import ContributorSyncRecord
@@ -56,143 +35,6 @@ from infrastructure.persistence.models import ContributorSyncRecord
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-@router.get("/commits/classifications")
-async def get_classification_stats(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None),
-):
-    """获取提交分类统计"""
-    service = get_contributor_board_service()
-    summary = await service.get_classification_summary_from_db(db, repo_name=repo_name)
-    return summary
-
-
-@router.get("/builds/plans", response_model=BuildPlanListResponse)
-async def get_build_plans(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None),
-    build_type: str | None = Query(None),
-    commit_type: str | None = Query(None),
-    created_after: date | None = Query(None),
-    created_before: date | None = Query(None),
-    limit: int = Query(20, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-):
-    """获取构建计划列表"""
-    service = get_contributor_board_service()
-    return await service.get_build_plans_from_db(
-        db,
-        repo_name=repo_name,
-        build_type=build_type,
-        commit_type=commit_type,
-        created_after=created_after,
-        created_before=created_before,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.get("/builds/filter_options")
-async def get_build_filter_options(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None),
-):
-    """获取构建计划筛选选项（去重后的 commit_type 和 build_type 列表）"""
-    service = get_contributor_board_service()
-    return await service.get_build_plan_filter_options(db, repo_name=repo_name)
-
-
-@router.get("/builds/stats", response_model=BuildOptimizationStats)
-async def get_build_optimization_stats(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None),
-):
-    """获取构建优化统计"""
-    service = get_contributor_board_service()
-    return await service.get_build_optimization_stats_from_db(db, repo_name=repo_name)
-
-
-@router.post("/builds/evaluate", response_model=BuildPlanResponse)
-async def evaluate_build(
-    request: BuildPlanEvaluateRequest,
-    _access: CurrentSuperAdminUser,
-):
-    """对新 PR 评估构建策略"""
-    result = classify_commit(
-        message=request.commit_message or "",
-        files_changed=request.files_changed,
-    )
-
-    plan = evaluate_build_plan(
-        pr_number=request.pr_number,
-        commit_sha="",
-        commit_type=result.commit_type.value,
-        is_chip_specific=result.is_chip_specific,
-        chip_target=result.chip_target,
-        files_changed=request.files_changed,
-    )
-
-    return BuildPlanResponse(
-        id=None,
-        pr_number=plan.pr_number,
-        commit_sha=plan.commit_sha,
-        commit_type=plan.commit_type,
-        build_type=plan.build_type,
-        chips=plan.chips,
-        os_list=plan.os_list,
-        cache_strategy=plan.cache_strategy,
-        estimated_saving_percent=plan.estimated_saving_percent,
-        actual_execution=False,
-        reasoning=plan.reasoning,
-        files_changed=request.files_changed,
-        created_at=None,
-    )
-
-
-@router.get("/stats/overview", response_model=ContributorOverviewStats)
-async def get_overview_stats(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None, description="仓库名过滤"),
-    days: int = Query(30, ge=1, le=3650, description="活跃窗口（天），默认 30；3650 表示全部时间"),
-):
-    """获取总体统计数据（与 PR 流水线贡献者 Tab 对齐）"""
-    service = get_contributor_board_service()
-    return await service.get_overview_stats(db, repo_name=repo_name, days=days)
-
-
-# ---- 贡献者列表 ----
-
-@router.get("/contributors", response_model=ContributorListResponse)
-async def list_contributors(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    role_type: str | None = Query(None, description="角色过滤"),
-    period_start: date | None = Query(None),
-    period_end: date | None = Query(None),
-    search: str | None = Query(None, description="搜索用户名"),
-    quadrant: str | None = Query(None, description="象限过滤"),
-    limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-):
-    """获取贡献者列表（登录即可访问）"""
-    service = get_contributor_board_service()
-    filter_obj = ContributorListFilter(
-        role_type=role_type,
-        period_start=period_start,
-        period_end=period_end,
-        search=search,
-        quadrant=quadrant,
-        limit=limit,
-        offset=offset,
-    )
-    return await service.get_contributors(db, filter=filter_obj)
 
 
 @router.get("/contributors/{login}", response_model=ContributorDetailResponse)
@@ -266,23 +108,6 @@ async def get_ranking(
         sort_by=sort_by, sort_order=sort_order, offset=offset, limit=limit,
         quadrant=quadrant, y_axis_type=y_axis_type, days=days, search=search,
         sort_rules=parsed_rules,
-    )
-
-
-# ---- 趋势数据 ----
-
-@router.get("/contributors/{login}/trend", response_model=ContributorTrendResponse)
-async def get_contributor_trend(
-    login: str,
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    period_start: date | None = Query(None),
-    period_end: date | None = Query(None),
-):
-    """获取贡献者趋势数据"""
-    service = get_contributor_board_service()
-    return await service.get_contributor_trend(
-        db, login=login, period_start=period_start, period_end=period_end
     )
 
 
@@ -540,36 +365,6 @@ async def get_role_stats(
     return await service.get_role_stats(db, repo_name=repo_name, days=days)
 
 
-# ---- 模块热点（管理员可见）----
-
-@router.get("/stats/module_hotspot", response_model=ModuleHotspotResponse)
-async def get_module_hotspot(
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None),
-    period_start: date | None = Query(None),
-    period_end: date | None = Query(None),
-):
-    """获取模块热点统计（管理员可见）"""
-    service = get_contributor_board_service()
-    return await service.get_module_hotspot(db, repo_name=repo_name, period_start=period_start, period_end=period_end)
-
-
-# ---- 角色排行榜（管理员可见）----
-
-@router.get("/ranking/roles/{role_type}", response_model=ContributorRankingResponse)
-async def get_role_ranking(
-    role_type: str,
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-    repo_name: str | None = Query(None),
-    limit: int = Query(10, ge=1, le=100),
-):
-    """获取指定角色的排行榜（管理员可见）"""
-    service = get_contributor_board_service()
-    return await service.get_role_ranking(db, role_type=role_type, repo_name=repo_name, limit=limit)
-
-
 # ---- 策略建议（登录即可访问）----
 
 @router.get("/contributors/{login}/policy", response_model=PolicyResultResponse)
@@ -624,39 +419,6 @@ async def get_settings(db: DbSession, _access: CurrentSuperAdminUser):
     """获取贡献者分析设置"""
     service = get_contributor_board_service()
     return await service.get_settings(db)
-
-
-@router.put("/settings/quadrant", response_model=ContributorBoardSetting)
-async def update_quadrant_config(
-    db: DbSession,
-    request: UpdateQuadrantConfigRequest,
-    _access: CurrentSuperAdminUser,
-):
-    """更新四象限Y轴配置"""
-    service = get_contributor_board_service()
-    return await service.update_quadrant_config(db, request)
-
-
-@router.put("/settings/scoring_weights", response_model=ContributorBoardSetting)
-async def update_scoring_weights(
-    db: DbSession,
-    request: UpdateScoringWeightsRequest,
-    _access: CurrentSuperAdminUser,
-):
-    """更新分数计算权重"""
-    service = get_contributor_board_service()
-    return await service.update_scoring_weights(db, request)
-
-
-@router.put("/settings/role_thresholds", response_model=ContributorBoardSetting)
-async def update_role_thresholds(
-    db: DbSession,
-    request: UpdateRoleThresholdsRequest,
-    _access: CurrentSuperAdminUser,
-):
-    """更新角色阈值"""
-    service = get_contributor_board_service()
-    return await service.update_role_thresholds(db, request)
 
 
 @router.post("/settings/recalculate_scores")
@@ -826,17 +588,6 @@ async def get_active_scoring_version(
     return await svc.get_active_version(db, repo_name=repo_name)
 
 
-@router.get("/settings/scoring/versions/{version_id}", response_model=ScoringVersionResponse | None)
-async def get_scoring_version(
-    version_id: int,
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-):
-    """获取权重版本详情"""
-    svc = ScoringVersionService()
-    return await svc.get_version(db, version_id)
-
-
 @router.post("/settings/scoring/versions", response_model=ScoringVersionResponse)
 async def create_scoring_version(
     request: ScoringVersionCreateRequest,
@@ -942,17 +693,6 @@ async def get_score_snapshots(
     """获取分数快照列表"""
     svc = ScoringVersionService()
     return await svc.list_snapshots(db, repo_name=repo_name, skip=skip, limit=limit)
-
-
-@router.get("/settings/scoring/snapshots/{snapshot_id}", response_model=ScoreSnapshotResponse | None)
-async def get_score_snapshot(
-    snapshot_id: int,
-    db: DbSession,
-    _access: CurrentSuperAdminUser,
-):
-    """获取分数快照详情"""
-    svc = ScoringVersionService()
-    return await svc.get_snapshot(db, snapshot_id)
 
 
 @router.post("/settings/scoring/snapshots/generate", response_model=ScoreSnapshotResponse | None)

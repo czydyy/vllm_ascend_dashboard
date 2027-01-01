@@ -1,6 +1,6 @@
 import api from './api'
 import type { DailyCaseRecommendationPreview, DailyCaseSelectionConfig, DailySelectionInput } from '../types/dailyPipeline'
-import type { DailyNotificationConsumptionPage, DailyNotificationConsumptionResult, DailyNotificationConsumptionStatus, DailyNotificationRecipient, DailyNotificationRecipientInput, DailyManualNodeInput, DailyOverviewData, DailyCase, DailyCaseUpdate, DailyCollectionRun, DailyCollectionDetail, DailyFailedCase, DailyFailedCaseDetail, DailyIssueDetail, DailyIssueItem, DailyPipelineSchedule, DailySourceRecommendation, DailyTriggerHistoryDetail, DailyTriggerHistoryPage, DailySelectionResult, DailyTriggerConfig, DailyTriggerConfigInput } from '../types/dailyPipeline'
+import type { DailyNotificationConsumptionPage, DailyNotificationConsumptionResult, DailyNotificationConsumptionStatus, DailyManualNodeInput, DailyOverviewData, DailyCase, DailyCaseUpdate, DailyCollectionRun, DailyCollectionDetail, DailyFailedCase, DailyFailedCaseDetail, DailyIssueDetail, DailyIssueItem, DailyPipelineSchedule, DailySourceRecommendation, DailyTriggerHistoryDetail, DailyTriggerHistoryPage, DailySelectionResult, DailyTriggerConfig, DailyTriggerConfigInput } from '../types/dailyPipeline'
 
 export type { DailyCase, DailyCaseInput, DailyCaseUpdate, DailySelectionResult, NightlyCase } from '../types/dailyPipeline'
 
@@ -98,11 +98,6 @@ export const getDailySchedule = async (): Promise<DailyPipelineSchedule> => {
   return response.data
 }
 
-export const saveDailySchedule = async (cron: string): Promise<DailyPipelineSchedule> => {
-  const response = await api.put<DailyPipelineSchedule>('/daily-pipeline/schedule', { cron })
-  return response.data
-}
-
 export const getDailyTriggerConfig = async (): Promise<DailyTriggerConfig> => {
   const response = await api.get<DailyTriggerConfig | null>('/daily-pipeline/trigger-config', {
     validateStatus: (status) => (status >= 200 && status < 300) || status === 404,
@@ -197,16 +192,8 @@ export const getDailyCollectionRunsPage = async (
   )).data
 }
 
-export const getDailyCollectionRuns = async (): Promise<DailyCollectionRun[]> => {
-  return (await api.get('/daily-pipeline/collection/runs')).data
-}
-
 export const getDailyCollectionDetail = async (id: string): Promise<DailyCollectionDetail> => {
   return (await api.get(`/daily-pipeline/collection/runs/${encodeURIComponent(id)}`)).data
-}
-
-export const recollectDailyRun = async (id: string): Promise<{ status: '等待采集' }> => {
-  return (await api.post(`/daily-pipeline/collection/runs/${encodeURIComponent(id)}/recollect`)).data
 }
 
 export const deleteDailyCollectionRuns = async (runIds: number[]): Promise<{ deleted: number }> => {
@@ -375,56 +362,6 @@ export async function rerunDailyWorkflow({ runId, sourceRunId }: { runId: string
 
 export async function retryDailyProcessing({ nodeId }: { nodeId: string }) {
   return (await api.post<{ queued: boolean }>(`/daily-pipeline/processing/nodes/${encodeURIComponent(nodeId)}/retry`, {})).data
-}
-
-
-export interface DailyNotificationRecipientsPageFilterOptions {
-  githubName: string[]
-  name: string[]
-}
-
-export interface DailyNotificationRecipientsPageParams {
-  githubName?: string[]
-  name?: string[]
-  page?: number
-  pageSize?: number
-}
-
-export interface DailyNotificationRecipientsPageResponse {
-  items: DailyNotificationRecipient[]
-  total: number
-  page: number
-  pageSize: number
-  filterOptions: DailyNotificationRecipientsPageFilterOptions
-}
-
-export async function getDailyNotificationRecipientsPage(
-  params: DailyNotificationRecipientsPageParams,
-): Promise<DailyNotificationRecipientsPageResponse> {
-  const query = new URLSearchParams()
-  params.githubName?.forEach((v) => { if (v) query.append('github_name', v) })
-  params.name?.forEach((v) => { if (v) query.append('name', v) })
-  if (params.page) query.set('page', String(params.page))
-  if (params.pageSize) query.set('page_size', String(params.pageSize))
-  const qs = query.toString()
-  return (await api.get<DailyNotificationRecipientsPageResponse>(
-    qs ? `/daily-pipeline/notification-recipients/paginated?${qs}` : '/daily-pipeline/notification-recipients/paginated',
-    { headers: { 'Cache-Control': 'no-cache' } },
-  )).data
-}
-
-export async function getDailyNotificationRecipients(): Promise<DailyNotificationRecipient[]> {
-  return (await api.get('/daily-pipeline/notification-recipients')).data
-}
-
-export async function saveDailyNotificationRecipient({ id, values }: { id?: number; values: DailyNotificationRecipientInput }): Promise<DailyNotificationRecipient> {
-  return id
-    ? (await api.put(`/daily-pipeline/notification-recipients/${id}`, values)).data
-    : (await api.post('/daily-pipeline/notification-recipients', values)).data
-}
-
-export async function deleteDailyNotificationRecipient(ids: number[]) {
-  return (await api.delete('/daily-pipeline/notification-recipients', { data: { ids } })).data
 }
 
 

@@ -4,7 +4,6 @@ import type {
   SystemStatus,
   SyncConfigUpdate,
   AppConfigUpdate,
-  GitHubConfigUpdate,
   GitHubTokenItem,
   GitHubOAuthConfig,
   GitHubOAuthConfigUpdate,
@@ -60,24 +59,11 @@ export const updateAppConfig = async (data: AppConfigUpdate): Promise<{ success:
   return response.data
 }
 
-/**
- * 更新 GitHub 配置
- */
-export const updateGitHubConfig = async (data: GitHubConfigUpdate): Promise<{ success: boolean; message: string; updates: string[] }> => {
-  const response = await api.put('/system/config/github', data)
-  return response.data
-}
-
 export interface GitHubTokenPoolResponse {
   tokens: GitHubTokenItem[]
   token_configured: boolean
   success?: boolean
   message?: string
-}
-
-export const getGitHubTokenPool = async (): Promise<GitHubTokenPoolResponse> => {
-  const response = await api.get<GitHubTokenPoolResponse>('/system/config/github/tokens')
-  return response.data
 }
 
 export const addGitHubToken = async (token: string): Promise<GitHubTokenPoolResponse> => {
@@ -87,14 +73,6 @@ export const addGitHubToken = async (token: string): Promise<GitHubTokenPoolResp
 
 export const deleteGitHubToken = async (tokenId: string): Promise<GitHubTokenPoolResponse> => {
   const response = await api.delete<GitHubTokenPoolResponse>(`/system/config/github/tokens/${tokenId}`)
-  return response.data
-}
-
-/**
- * 获取 GitHub OAuth 登录配置
- */
-export const getGitHubOAuthConfig = async (): Promise<GitHubOAuthConfig> => {
-  const response = await api.get<GitHubOAuthConfig>('/system/config/github-oauth')
   return response.data
 }
 
@@ -139,13 +117,5 @@ export const syncGitCache = async (repoType: string = 'all'): Promise<{ success:
   const response = await api.post('/system/config/git-cache/sync', null, {
     params: { repo_type: repoType },
   })
-  return response.data
-}
-
-/**
- * 触发配置重载
- */
-export const triggerConfigReload = async (): Promise<{ success: boolean; message: string }> => {
-  const response = await api.post('/system/config/sync/trigger')
   return response.data
 }

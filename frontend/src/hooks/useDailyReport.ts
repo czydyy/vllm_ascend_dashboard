@@ -18,17 +18,6 @@ export const useUpdateReportConfig = () => {
   })
 }
 
-export const useTriggerReport = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: api.triggerReport,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['daily-report-history'] })
-      queryClient.invalidateQueries({ queryKey: ['daily-report-latest'] })
-    },
-  })
-}
-
 export const useReportHistory = (limit = 20, offset = 0) => {
   return useQuery({
     queryKey: ['daily-report-history', limit, offset],

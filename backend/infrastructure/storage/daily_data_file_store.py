@@ -98,7 +98,7 @@ class DailyDataFileStore:
         try:
             with open(temp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
-            temp_path.rename(file_path)
+            temp_path.replace(file_path)
             logger.info(f"Saved daily data for {project} on {data_date} to {file_path}")
             return file_path
         except Exception as e:
@@ -213,7 +213,7 @@ class DailyDataFileStore:
         try:
             with open(temp_md, "w", encoding="utf-8") as f:
                 f.write(summary_markdown)
-            temp_md.rename(md_path)
+            temp_md.replace(md_path)
         except Exception as e:
             if temp_md.exists():
                 temp_md.unlink()
@@ -230,7 +230,7 @@ class DailyDataFileStore:
             }
             with open(temp_meta, "w", encoding="utf-8") as f:
                 json.dump(meta_data, f, ensure_ascii=False, indent=2)
-            temp_meta.rename(meta_path)
+            temp_meta.replace(meta_path)
             logger.info(f"Saved summary for {project} on {data_date}")
             return md_path
         except Exception as e:

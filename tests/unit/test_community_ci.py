@@ -96,38 +96,18 @@ def test_public_workflows_and_report_share_classification_and_exclude_unsafe_sou
         run(15, repository={"full_name": REPO, "private": "false"}),
     ])
     session.commit()
-    workflows = http.get("/ci-workflows").json()
-    assert [row["run_id"] for row in workflows] == [13, 12, 7, 6, 5, 4, 3, 2, 1]
-    assert workflows[3] == {
-        "run_id": 6, "workflow_name": "Nightly-A3", "branch": "releases/v0.3",
-        "category": "PR", "pr_number": 12, "hardware": "A3", "status": "completed",
-        "conclusion": "success", "started_at": today_utc.isoformat().replace("+00:00", "Z"),
-        "duration_seconds": 40,
-    }
-    assert workflows[4]["pr_number"] == 9
-    assert workflows[5]["conclusion"] is None
     page = http.get("/ci-workflows/list?page_size=2").json()
-    assert page["total"] == page["stats"]["total"] == len(workflows)
+    assert page["total"] == page["stats"]["total"] == 9
     assert len(page["items"]) == 2
-    assert {item["run_id"] for item in page["items"]} <= {item["run_id"] for item in workflows}
+    assert {item["run_id"] for item in page["items"]} <= {13, 12, 7, 6, 5, 4, 3, 2, 1}
     assert not {"deleted_by", "data", "tracked", "deleted_at"} & page["items"][0].keys()
     filtered = http.get("/ci-workflows/list?branch=main").json()
     assert [item["run_id"] for item in filtered["items"]] == [13]
     assert http.get("/ci-workflows/branch-cards").json()["cards"] == []
-    report = http.get("/ci-report").json()
-    assert len(report) == 3
-    assert report[0]["date"] == today.isoformat() and report[0]["branch"] == "main"
-    assert report[1]["category"] == "PR" and report[1]["total"] == 3
-    assert report[2] == {
-        "date": yesterday.astimezone(BEIJING).date().isoformat(), "branch": "releases/v0.3",
-        "workflow_name": "Nightly-A3", "category": "scheduled", "total": 4,
-        "completed": 3, "success": 1, "failure": 1, "cancelled": 1,
-    }
 
 
-def test_shared_workflow_history_ignores_legacy_limit_but_still_excludes_private_runs(client, monkeypatch):
+def test_shared_workflow_history_excludes_private_runs(client):
     http, session = client
-    monkeypatch.setattr("api.v1.community_ci._RESULT_LIMIT", 2)
     session.add(CIWorkflowWatchConfig(
         id=1, default_repository=REPO, filter_enabled=False,
         rules_json=[{
@@ -200,24 +180,17 @@ def test_case_catalogs_require_explicit_public_source_and_project_only_safe_fiel
         ),
     ])
     session.commit()
-    assert http.get("/ci-nightly").json() == http.get("/daily-cases").json() == []
+    assert http.get("/ci-nightly/list").json()["items"] == []
+    assert http.get("/daily-cases/list").json()["items"] == []
     watch = CIWorkflowWatchConfig(default_repository="other/repo")
     daily = DailyPipelineConfig(config_key="repository", config_value="other/repo")
     session.add_all([watch, daily])
     session.commit()
-    assert http.get("/ci-nightly").json() == http.get("/daily-cases").json() == []
     assert http.get("/ci-nightly/list").json()["items"] == []
     assert http.get("/daily-cases/list").json()["items"] == []
     watch.nightly_sync_branch_patterns = "^main$"
     watch.default_repository = daily.config_value = REPO
     session.commit()
-    assert http.get("/ci-nightly").json() == [
-        {"name": "test", "branch": "main", "hardware": "A3", "section": "double_node", "node_size": 2}
-    ]
-    assert http.get("/daily-cases").json() == [{
-        "name": "test", "branch": "main", "hardware": "A3", "test_type": "double_node",
-        "enabled": False, "success_count": 0, "failure_count": 3,
-    }]
     nightly = http.get("/ci-nightly/list?branch=main")
     assert nightly.status_code == 200 and "private" not in nightly.text
     assert [item["name"] for item in nightly.json()["items"]] == ["test"]

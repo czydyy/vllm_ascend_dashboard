@@ -60,18 +60,17 @@ export function PRRefreshButton({ view, disabled, onDayChange }: RefreshProps) {
 interface BranchProps {
   branches: string[]
   value: string[]
-  legacy?: boolean
   loading?: boolean
   onChange: (branches: string[]) => void
 }
 
-export function PRBranchSelect({ branches, value, legacy, loading, onChange }: BranchProps) {
+export function PRBranchSelect({ branches, value, loading, onChange }: BranchProps) {
   return (
     <ConfigProvider theme={controlTheme}>
       <Select<string[]>
         className="pr-target-branch"
         aria-label="按 PR 目标分支筛选"
-        mode={legacy ? 'tags' : 'multiple'}
+        mode="multiple"
         allowClear
         showSearch
         loading={loading}
@@ -81,7 +80,7 @@ export function PRBranchSelect({ branches, value, legacy, loading, onChange }: B
         placeholder="全部分支"
         options={buildReportBranchOptions(branches, [], value)}
         value={value}
-        onChange={values => onChange(legacy ? values.slice(-1) : values)}
+        onChange={onChange}
         notFoundContent={loading ? '正在读取分支' : '没有匹配的目标分支'}
       />
     </ConfigProvider>
@@ -93,7 +92,6 @@ interface Props {
   filters: PRFilters
   range: [Dayjs, Dayjs] | null
   branches: string[]
-  legacy: boolean
   loading: boolean
   collaboration: boolean
   onCollaborationChange: (value: boolean) => void
@@ -102,12 +100,12 @@ interface Props {
 }
 
 export default function PRPipelineActions({
-  view, filters, range, branches, legacy, loading, onChange, syncDay, collaboration, onCollaborationChange,
+  view, filters, range, branches, loading, onChange, syncDay, collaboration, onCollaborationChange,
 }: Props) {
   return (
     <ConfigProvider theme={controlTheme}>
       <header className="pr-heading" aria-label={view.name}>
-        {view.id === 'metrics' && !legacy && (
+        {view.id === 'metrics' && (
           <Segmented
             aria-label="效能分析视图"
             value={collaboration ? 'collaboration' : 'delivery'}
@@ -142,7 +140,6 @@ export default function PRPipelineActions({
         </div>
         <PRBranchSelect
           branches={branches}
-          legacy={legacy}
           loading={loading}
           value={filters.branches}
           onChange={branches => onChange({ ...filters, branches })}

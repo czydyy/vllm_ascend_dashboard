@@ -103,23 +103,8 @@ export interface CIJobOption {
   completed_at: string | null
 }
 
-export interface CommitOption {
-  sha: string
-  message: string
-  committed_at: string | null
-  run_id: number | null
-  run_number: number | null
-}
-
 export const getFailedCIJobs = async (daysBack: number = 7): Promise<CIJobOption[]> => {
   const { data } = await api.get<CIJobOption[]>('/issue-diagnosis/data-sources/ci-jobs', {
-    params: { days_back: daysBack },
-  })
-  return data
-}
-
-export const getRecentCommits = async (daysBack: number = 7): Promise<CommitOption[]> => {
-  const { data } = await api.get<CommitOption[]>('/issue-diagnosis/data-sources/commits', {
     params: { days_back: daysBack },
   })
   return data

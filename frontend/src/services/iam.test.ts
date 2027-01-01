@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { previewChange, type MemberDraft } from './iam'
-import { createUser, setUserStatus, updateUser } from './users'
+import { batchUserStatus, createUser, updateUser } from './users'
 
-const api = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn(), patch: vi.fn() }))
+const api = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn() }))
 vi.mock('./api', () => ({ default: api }))
 
 beforeEach(() => {
@@ -38,7 +38,7 @@ describe('IAM authorization writes', () => {
     expect(api.post).toHaveBeenCalledWith('/users', { username: input.username, password: input.password, email: input.email })
     await updateUser(5, input)
     expect(api.put).toHaveBeenCalledWith('/users/5', { email: input.email })
-    await setUserStatus(5, false, ' 离职 ')
-    expect(api.patch).toHaveBeenCalledWith('/users/5/status', { is_active: false, reason: '离职' })
+    await batchUserStatus([5], false, ' 离职 ')
+    expect(api.post).toHaveBeenCalledWith('/users/batch-status', { ids: [5], is_active: false, reason: '离职' })
   })
 })

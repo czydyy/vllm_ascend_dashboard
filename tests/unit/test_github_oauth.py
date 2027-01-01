@@ -155,7 +155,11 @@ async def test_github_oauth_db_config_and_encryption(oauth_env):
     assert resp.json() == {"enabled": False}
 
     # Non-super-admin rejected
-    resp = await client.get("/api/v1/system/config/github-oauth", headers=alice_headers)
+    resp = await client.put(
+        "/api/v1/system/config/github-oauth",
+        headers=alice_headers,
+        json={"enabled": True, "client_id": "cid-123"},
+    )
     assert resp.status_code == 403
 
     # Enabling without client_id/secret fails

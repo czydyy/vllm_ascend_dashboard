@@ -37,7 +37,6 @@ from api.v1 import (
     community_project,
     community_quality,
     contributor_board,
-    contributor_scoring,
     daily_pipeline,
     daily_report,
     daily_summary,
@@ -56,7 +55,6 @@ from api.v1 import (
     notifications,
     npu_occupancy,
     npu_queue,
-    performance,
     pr_pipeline,
     project_dashboard,
     release_management,
@@ -125,48 +123,8 @@ async def init_db():
     # 同步 provider 配置到 LiteLLM 网关（生产环境）
     await _sync_litellm_providers()
 
-    # Claude Code CLI 预热检查 —— 后台执行，不阻塞启动
-
     # 清理启动前遗留的僵尸分析记录（>1h 还在 analyzing 的标记为 failed）
     await _cleanup_stale_analyses()
-
-
-async def _warmup_claude_code_cli():
-    """Claude Code CLI 预热：验证 CLI 可用 + API key 有效"""
-    try:
-        from sqlalchemy import select
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-        from infrastructure.clients.claude_code_cli import ClaudeCodeCLI
-        from infrastructure.persistence.models.daily_summary import LLMProviderConfig
-
-        async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-        async with async_session() as db:
-            stmt = select(LLMProviderConfig).where(
-                LLMProviderConfig.is_active,
-                LLMProviderConfig.enabled,
-            ).limit(1)
-            result = await db.execute(stmt)
-            config = result.scalar_one_or_none()
-
-        if not config or not config.api_key:
-            logger.warning("No active LLM provider configured, skipping CLI warmup")
-            return
-
-        cli = ClaudeCodeCLI()
-        ok = await cli.ensure_initialized({
-            "provider": config.provider,
-            "api_key": config.decrypted_api_key,
-            "api_base_url": config.api_base_url or "",
-            "default_model": config.default_model,
-        })
-
-        if ok:
-            logger.info("Claude Code CLI warmup successful")
-        else:
-            logger.warning("Claude Code CLI warmup failed — analysis will fallback to direct API")
-    except Exception as e:
-        logger.warning("Claude Code CLI warmup error (non-fatal): %s", e)
 
 
 async def _cleanup_stale_analyses():
@@ -219,61 +177,6 @@ async def _cleanup_stale_analyses():
             await db.commit()
     except Exception as e:
         logger.warning("Failed to cleanup stale analyses (non-fatal): %s", e)
-
-
-async def _migrate_nightly_test_cases_columns():
-    """Ensure nightly_test_cases uses the latest-only simplified schema."""
-    try:
-        from database.migrations.simplify_nightly_test_cases import (
-            run as migrate_simplify_nightly_test_cases,
-        )
-
-        await migrate_simplify_nightly_test_cases()
-    except Exception as e:
-        logger.warning("Nightly test case columns migration skipped (non-fatal): %s", e)
-
-
-async def _migrate_daily_failure_records_columns():
-    """Add source_branch + problem_category to daily_failure_records, update unique constraint"""
-    try:
-        from sqlalchemy import inspect, text
-        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-        async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-        async with async_session() as db:
-            def _get_columns(sync_session):
-                return {c["name"] for c in inspect(sync_session.connection()).get_columns("daily_failure_records")}
-            existing = await db.run_sync(_get_columns)
-            if "source_branch" not in existing:
-                await db.execute(text("ALTER" " TABLE daily_failure_records ADD COLUMN source_branch VARCHAR(100) DEFAULT 'main'"))
-                await db.commit()
-            if "problem_category" not in existing:
-                await db.execute(text("ALTER" " TABLE daily_failure_records ADD COLUMN problem_category VARCHAR(50)"))
-                await db.commit()
-            if "related_pr" not in existing:
-                await db.execute(text("ALTER" " TABLE daily_failure_records ADD COLUMN related_pr VARCHAR(20)"))
-                await db.commit()
-            if "processing_time" not in existing:
-                await db.execute(text("ALTER" " TABLE daily_failure_records ADD COLUMN processing_time TIMESTAMP NULL"))
-                await db.commit()
-            if "closure_time" not in existing:
-                await db.execute(text("ALTER" " TABLE daily_failure_records ADD COLUMN closure_time TIMESTAMP NULL"))
-                await db.commit()
-            try:
-                await db.execute(text("ALTER" " TABLE daily_failure_records DROP INDEX uq_daily_failure_date_wf_job"))
-                await db.commit()
-            except Exception:
-                pass
-            try:
-                await db.execute(text(
-                    "ALTER" " TABLE daily_failure_records ADD UNIQUE INDEX uq_daily_failure_date_branch_wf_job"
-                    " (report_date, source_branch, workflow_name, job_name)"
-                ))
-                await db.commit()
-            except Exception:
-                pass
-    except Exception as e:
-        logger.warning("Daily failure records columns migration skipped (non-fatal): %s", e)
 
 
 async def _sync_litellm_providers():
@@ -578,7 +481,6 @@ def create_app() -> FastAPI:
     app.include_router(daily_summary.router, prefix="/api/v1", tags=["每日总结"])
     app.include_router(models.router, prefix="/api/v1/models", tags=["模型管理"])
     app.include_router(model_sync_configs.router, prefix="/api/v1/model-sync-configs", tags=["模型同步配置"])
-    app.include_router(performance.router, prefix="/api/v1/performance", tags=["性能数据"])
     app.include_router(users.router, prefix="/api/v1/users", tags=["用户管理"])
     app.include_router(action_functions.router, prefix="/api/v1/action-functions", tags=["Actions 函数"])
     app.include_router(workflow_actions.router, prefix="/api/v1/workflow-actions", tags=["Actions 操作"])
@@ -602,7 +504,6 @@ def create_app() -> FastAPI:
     app.include_router(logs.router, prefix="/api/v1/logs", tags=["日志中心"])
     app.include_router(code_metrics.router, prefix="/api/v1/code-metrics", tags=["代码度量"])
     app.include_router(contributor_board.router, prefix="/api/v1/contributor-board", tags=["贡献者看板"])
-    app.include_router(contributor_scoring.router, prefix="/api/v1/contributor-board/scoring", tags=["贡献者评分/权重版本"])
     app.include_router(release_management.router, prefix="/api/v1", tags=["发布件管理"])
     app.include_router(upstream_test.router, prefix="/api/v1/upstream-test", tags=["上游测试"])
     app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["通知中心"])

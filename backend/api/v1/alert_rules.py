@@ -96,12 +96,6 @@ async def list_alert_rules(db: DbSession, current_user: CurrentUser):
     return [await _build_rule_response(db, r) for r in rules]
 
 
-@router.get("/alert-rules/{rule_id}", response_model=AlertRuleResponse)
-async def get_alert_rule(db: DbSession, rule_id: int, current_user: CurrentUser):
-    rule = await _get_rule(db, rule_id, current_user)
-    return await _build_rule_response(db, rule)
-
-
 @router.post("/alert-rules", response_model=AlertRuleResponse, status_code=201)
 async def create_alert_rule(db: DbSession, data: AlertRuleCreate, current_user: CurrentUser):
     if not data.groups or sum(len(g.conditions) for g in data.groups) == 0:
@@ -153,15 +147,6 @@ async def delete_alert_rule(db: DbSession, rule_id: int, current_user: CurrentUs
 async def get_alert_rule_history(db: DbSession, rule_id: int, current_user: CurrentUser, limit: int = Query(50, ge=1, le=500)):
     await _get_rule(db, rule_id, current_user)
     stmt = select(AlertHistoryModel).where(AlertHistoryModel.rule_id == rule_id).order_by(AlertHistoryModel.triggered_at.desc()).limit(limit)
-    result = await db.execute(stmt)
-    return [AlertHistoryResponse.model_validate(h) for h in result.scalars().all()]
-
-
-@router.get("/alert-rules-history", response_model=list[AlertHistoryResponse])
-async def get_all_alert_history(db: DbSession, current_user: CurrentUser, limit: int = Query(50, ge=1, le=500)):
-    stmt = select(AlertHistoryModel).join(AlertRule, AlertHistoryModel.rule_id == AlertRule.id).order_by(AlertHistoryModel.triggered_at.desc()).limit(limit)
-    if current_user.role not in ("admin", "super_admin"):
-        stmt = stmt.where(AlertRule.user_id == current_user.id)
     result = await db.execute(stmt)
     return [AlertHistoryResponse.model_validate(h) for h in result.scalars().all()]
 

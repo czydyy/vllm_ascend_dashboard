@@ -550,9 +550,13 @@ async def test_users_list_and_detail_batch_load_metadata_without_blobs(avatar_en
     assert "custom_image_data" not in avatar_queries[0]
     assert "github_image_data" not in avatar_queries[0]
 
-    # Detail endpoint also returns avatar fields without selecting BLOBs
+    # Update endpoint also returns avatar fields without selecting BLOBs
     executed_sql.clear()
-    detail_resp = await client.get(f"/api/v1/users/{alice_id}", headers=admin_headers)
+    detail_resp = await client.put(
+        f"/api/v1/users/{alice_id}",
+        headers=admin_headers,
+        json={"email": "alice-updated@example.invalid"},
+    )
     assert detail_resp.status_code == 200
     assert detail_resp.json()["avatar_source"] == "custom"
     assert detail_resp.json()["avatar_url"].startswith(f"/api/v1/auth/avatars/{alice_id}?v=")

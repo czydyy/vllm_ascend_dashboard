@@ -57,22 +57,6 @@ export const useFailureAnalysis = (analysisId: number | null) => {
   })
 }
 
-export const useFailureAnalysisReport = (analysisId: number | null) => {
-  return useQuery({
-    queryKey: ['failure-analysis-report', analysisId],
-    queryFn: () => analysisId ? faApi.getFailureAnalysisReport(analysisId) : Promise.resolve(null),
-    enabled: !!analysisId,
-  })
-}
-
-export const useFailureAnalysisKnowledgeGraph = (analysisId: number | null) => {
-  return useQuery({
-    queryKey: ['failure-analysis-knowledge-graph', analysisId],
-    queryFn: () => analysisId ? faApi.getFailureAnalysisKnowledgeGraph(analysisId) : Promise.resolve(null),
-    enabled: !!analysisId,
-  })
-}
-
 export const useJobFailureAnalysis = (jobId: number | null) => {
   return useQuery({
     queryKey: ['job-failure-analysis', jobId],
@@ -96,7 +80,6 @@ export const useAnalyzeFailedJob = () => {
       queryClient.invalidateQueries({ queryKey: ['failure-analysis-list'] })
       queryClient.invalidateQueries({ queryKey: ['job-failure-analysis'] })
       queryClient.invalidateQueries({ queryKey: ['failure-analysis'] })
-      queryClient.invalidateQueries({ queryKey: ['failure-analysis-report'] })
       queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
     },
   })
@@ -126,20 +109,6 @@ export const useBatchAnalyzeDailyFailures = () => {
       queryClient.invalidateQueries({ queryKey: ['failure-analysis'] })
       queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
       queryClient.invalidateQueries({ queryKey: ['daily-failures-page'] })
-    },
-  })
-}
-
-export const useAnalyzeBatch = () => {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: ({ daysBack = 7 }: { daysBack?: number }) =>
-      faApi.analyzeBatch(daysBack),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['failure-analysis-list'] })
-      queryClient.invalidateQueries({ queryKey: ['job-failure-analysis'] })
-      queryClient.invalidateQueries({ queryKey: ['ci-comprehensive-report'] })
     },
   })
 }

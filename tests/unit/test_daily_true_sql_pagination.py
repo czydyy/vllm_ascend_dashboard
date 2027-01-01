@@ -1,4 +1,4 @@
-"""Regression tests for true SQL pagination on Daily Pipeline cases, runs, and recipients."""
+"""Regression tests for true SQL pagination on Daily Pipeline cases, runs, issues, and failures."""
 
 from __future__ import annotations
 
@@ -14,24 +14,18 @@ from api.v1.daily_pipeline import (
     failed_cases_paginated,
     list_cases_paginated,
     list_collection_runs_paginated,
-    list_notification_recipients_paginated,
     tracking_issues_paginated,
 )
 from daily_pipeline.cases import DailyCaseService
 from daily_pipeline.collection import DailyCollectionService
-from daily_pipeline.notification_recipients import DailyNotificationRecipientService
 from infrastructure.persistence.daily_pipeline_cases import DailyCaseRepository
 from infrastructure.persistence.daily_pipeline_collection import DailyCollectionRepository
-from infrastructure.persistence.daily_pipeline_notifications import (
-    DailyNotificationRecipientRepository,
-)
 from infrastructure.persistence.models import (
     DailyPipelineCollectionNode,
     DailyPipelineCollectionRun,
     DailyPipelineConfig,
     DailyPipelineFailure,
     DailyPipelineIssue,
-    DailyPipelineNotificationRecipient,
     DailyPipelineTestCase,
     DailyPipelineTriggerHistory,
     DailyPipelineVersionFlow,
@@ -56,7 +50,6 @@ async def daily_mysql_session():
         DailyPipelineIssue.__table__,
         DailyPipelineVersionFlow.__table__,
         DailyPipelineFailure.__table__,
-        DailyPipelineNotificationRecipient.__table__,
     ]
     await reset_tables(engine, tables)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -292,45 +285,6 @@ async def test_daily_collection_runs_true_sql_pagination(daily_mysql_session: As
     )
     assert unknown_only["total"] == 1
     assert [item["runId"] for item in unknown_only["items"]] == [2004]
-
-
-@pytest.mark.asyncio
-async def test_daily_notification_recipients_true_sql_pagination(
-    daily_mysql_session: AsyncSession,
-) -> None:
-    daily_mysql_session.add_all(
-        [
-            DailyPipelineNotificationRecipient(github_name="alice", name="张三", account="enc1"),
-            DailyPipelineNotificationRecipient(github_name="bob", name="李四", account="enc2"),
-            DailyPipelineNotificationRecipient(github_name="charlie", name="张三", account="enc3"),
-        ]
-    )
-    await daily_mysql_session.commit()
-
-    service = DailyNotificationRecipientService(
-        DailyNotificationRecipientRepository(daily_mysql_session)
-    )
-    statements, listener = _capture_sql(daily_mysql_session)
-    try:
-        page1 = await list_notification_recipients_paginated(
-            user=None, service=service, page=1, page_size=2
-        )
-    finally:
-        event.remove(daily_mysql_session.bind.sync_engine, "before_cursor_execute", listener)
-
-    assert page1["total"] == 3
-    assert [item["githubName"] for item in page1["items"]] == ["alice", "bob"]
-    assert page1["filterOptions"] == {
-        "githubName": ["alice", "bob", "charlie"],
-        "name": ["张三", "李四"],
-    }
-    assert any("LIMIT" in sql.upper() for sql in statements)
-
-    filtered = await list_notification_recipients_paginated(
-        user=None, service=service, name=["张三"], page=1, page_size=1
-    )
-    assert filtered["total"] == 2
-    assert [item["githubName"] for item in filtered["items"]] == ["alice"]
 
 
 @pytest.mark.asyncio

@@ -874,23 +874,3 @@ class TestLogQueryAPI:
             json={"page": 1, "page_size": 999},
         )
         assert response.status_code == 422
-
-
-class TestLogEntryAPI:
-    @pytest.mark.asyncio
-    async def test_returns_404_for_nonexistent_entry(self, test_client):
-        response = await test_client.get(
-            "/api/v1/logs/app:99999",
-        )
-        assert response.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_entry_endpoint_accepts_encoded_id(self, test_client):
-        """GET /logs/{id} with URL-encoded ID should return 404 for
-        nonexistent (not 500). The endpoint itself is covered by
-        TestGetEntry tests."""
-        # URL-encoded ID with special chars
-        response = await test_client.get(
-            "/api/v1/logs/claude_cli%3A2026-06-26%3Atest"
-        )
-        assert response.status_code == 404

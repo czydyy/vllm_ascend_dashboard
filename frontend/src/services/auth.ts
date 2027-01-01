@@ -112,15 +112,6 @@ export const logout = async (): Promise<{ message: string }> => {
   return response.data
 }
 
-export const refreshToken = async (refreshToken: string): Promise<TokenResponse> => {
-  const response = await api.post<TokenResponse>('/auth/refresh', null, {
-    headers: {
-      Authorization: `Bearer ${refreshToken}`,
-    },
-  })
-  return response.data
-}
-
 export const changePassword = async (data: { old_password?: string; new_password: string }): Promise<{ message: string }> => {
   const response = await api.post<{ message: string }>('/auth/change-password', data)
   return response.data

@@ -1,12 +1,9 @@
-"""Persist the notification credential independently of the GitHub credential."""
+"""Persist failure notification recipient configuration."""
 import json
-import logging
 
 from sqlalchemy import select
 
-from daily_pipeline.notifications import wake_notifications
-from infrastructure.core.security import encrypt_api_key
-from infrastructure.persistence.daily_pipeline_settings import has_setting, set_setting
+from infrastructure.persistence.daily_pipeline_settings import set_setting
 from infrastructure.persistence.daily_pipeline_tracking import (
     ACTIVE,
     FAILURE_NOTIFICATION_RECIPIENTS,
@@ -20,26 +17,6 @@ from infrastructure.persistence.models import DailyPipelineConfig as Config
 from infrastructure.persistence.models import DailyPipelineFailure as Failure
 from infrastructure.persistence.models import DailyPipelineIssue as Issue
 from infrastructure.persistence.models import DailyPipelineProcessNode as Node
-
-logger = logging.getLogger(__name__)
-NOTIFICATION_TOKEN_KEY = "notification_token"
-
-
-async def notification_config(db):
-    return {"tokenConfigured": await has_setting(db, NOTIFICATION_TOKEN_KEY)}
-
-
-async def save_notification_config(db, token):
-    if token and token.strip():
-        try:
-            await set_setting(db, NOTIFICATION_TOKEN_KEY, encrypt_api_key(token.strip()))
-            await db.commit()
-        except Exception as exc:
-            logger.error("Daily notification configuration save failed error_type=%s", type(exc).__name__)
-            raise
-        logger.info("Daily notification token configuration saved")
-        await wake_notifications(db)
-    return await notification_config(db)
 
 
 async def failure_notification_config(db):

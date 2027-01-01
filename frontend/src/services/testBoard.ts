@@ -49,30 +49,6 @@ export interface TestCaseItem {
   github_url: string | null
 }
 
-export interface TestRunItem {
-  id: number
-  test_case_id: number
-  test_name?: string | null
-  test_suite?: string | null
-  test_hardware?: string | null
-  test_owner?: string | null
-  result: string
-  duration_seconds: number | null
-  model_load_seconds: number | null
-  test_exec_seconds: number | null
-  failure_category: string | null
-  failure_message: string | null
-  flip_detected: boolean
-  workflow_name: string | null
-  job_name: string | null
-  ci_job_id: number | null
-  ci_run_id: number | null
-  head_sha: string | null
-  event: string | null
-  started_at: string | null
-  completed_at: string | null
-}
-
 export interface TestSuiteItem {
   suite_name: string
   test_type: string
@@ -340,25 +316,6 @@ export const getCases = async (params?: {
   return response.data
 }
 
-export const getCaseDetail = async (caseId: number): Promise<{ case: TestCaseItem; runs: TestRunItem[] }> => {
-  const response = await api.get<{ case: TestCaseItem; runs: TestRunItem[] }>(`/test-board/cases/${caseId}`)
-  return response.data
-}
-
-export const getRuns = async (params?: {
-  test_case_id?: number
-  ci_run_id?: number
-  workflow_name?: string
-  result?: string
-  search?: string
-  days?: number
-  page?: number
-  per_page?: number
-}): Promise<PaginatedResult<TestRunItem>> => {
-  const response = await api.get<PaginatedResult<TestRunItem>>('/test-board/runs', { params })
-  return response.data
-}
-
 export const getFlakyCases = async (params?: {
   min_flip_rate?: number
   days?: number
@@ -382,14 +339,6 @@ export const getFailureBreakdown = async (params?: {
   return response.data
 }
 
-export const getDurationAnalysis = async (params?: {
-  days?: number
-  suite_name?: string
-}): Promise<{ top_slow: Array<{ test_name: string; avg_duration: number; p90_duration: number | null }> }> => {
-  const response = await api.get('/test-board/duration', { params })
-  return response.data
-}
-
 export const getOwnerMatrix = async (): Promise<OwnerMatrixItem[]> => {
   const response = await api.get<OwnerMatrixItem[]>('/test-board/owners')
   return response.data
@@ -402,14 +351,6 @@ export const getModuleHealth = async (): Promise<ModuleHealthItem[]> => {
 
 export const getCaseFeatureMatrix = async (): Promise<TestCaseFeatureMatrixResponse> => {
   const response = await api.get<TestCaseFeatureMatrixResponse>('/test-board/case-matrix')
-  return response.data
-}
-
-export const getTrends = async (days: number = 30): Promise<{
-  health_trend: Array<{ date: string; score: number; level: string }>
-  pass_rate_trend: Array<{ date: string; rate: number }>
-}> => {
-  const response = await api.get('/test-board/trends', { params: { days } })
   return response.data
 }
 
@@ -451,11 +392,6 @@ export const triggerCoverageSync = async (source: string = 'all'): Promise<{ suc
 
 export const triggerSync = async (params: { days_back: number; force: boolean }): Promise<{ success?: boolean; message?: string; count?: number; error?: string }> => {
   const response = await api.post('/test-board/sync', params)
-  return response.data
-}
-
-export const annotateFailure = async (params: { test_run_id: number; annotated_category: string; annotated_by: string }): Promise<{ success: boolean; message: string }> => {
-  const response = await api.post('/test-board/annotate', params)
   return response.data
 }
 

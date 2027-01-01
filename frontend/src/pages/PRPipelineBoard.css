@@ -110,28 +110,6 @@
   margin-left: 4px;
 }
 
-.pr-sync-time {
-  font-size: 12px;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-/* ==================== Pipeline Stage Distribution (Left 7 cols) ==================== */
-
-.pr-stages {
-  --pr-approved-fill: #0d9488;
-  --pr-approved-ink: #0f766e;
-  --pr-approved-surface: color-mix(in oklab, #0d9488 8%, var(--surface-raised));
-  --pr-approved-border: color-mix(in oklab, #0d9488 28%, var(--border-subtle));
-}
-
-.pr-stages-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .pr-stage-total-pill {
   display: inline-flex;
   align-items: center;
@@ -143,319 +121,6 @@
   font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-
-.pr-stages-body {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.pr-stages-empty {
-  padding: 20px 0;
-}
-
-.pr-stage-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pr-stage-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: none;
-}
-
-/* Proportional Bento Mosaic / Marimekko (Active WIP >= 2%) */
-.pr-mosaic {
-  display: flex;
-  align-items: stretch;
-  gap: 10px;
-  min-height: 208px;
-}
-
-.pr-mosaic-stack {
-  flex-basis: 0;
-  flex-shrink: 1;
-  min-width: clamp(188px, 30%, 272px);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pr-mosaic-tile {
-  --tile-bg: var(--surface-subtle);
-  --tile-border: var(--border-subtle);
-  --tile-accent: var(--neutral-fill);
-  --tile-ink: var(--text-secondary);
-  --tile-count: var(--text-primary);
-  position: relative;
-  flex-basis: 0;
-  flex-shrink: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--tile-border);
-  border-inline-start: 3px solid var(--tile-accent);
-  background: var(--tile-bg);
-  text-align: start;
-  cursor: pointer;
-  font-variant-numeric: tabular-nums;
-  transition: opacity var(--motion-fast, 120ms) ease, border-color var(--motion-fast, 120ms) ease, background-color var(--motion-fast, 120ms) ease;
-}
-
-.pr-mosaic-tile--primary {
-  min-width: 44%;
-  padding: 16px 18px;
-}
-
-.pr-mosaic-tile--secondary {
-  min-height: 68px;
-  padding: 11px 14px;
-  gap: 6px;
-}
-
-.pr-mosaic-tile--compact {
-  min-height: 52px;
-  padding: 8px 12px;
-  gap: 4px;
-}
-
-.pr-mosaic-tile.is-dimmed {
-  opacity: 0.78;
-}
-
-.pr-mosaic-tile:is(:hover, :focus-visible) {
-  opacity: 1;
-  border-color: var(--tile-accent);
-}
-
-.pr-mosaic-tile:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-/* Semantic Ascend Tech tile surfaces */
-.pr-mosaic-tile--ci_passed {
-  --tile-bg: var(--success-surface);
-  --tile-border: var(--success-border);
-  --tile-accent: var(--success-fill);
-  --tile-ink: var(--success-ink);
-}
-
-.pr-mosaic-tile--ci_failed {
-  --tile-bg: var(--danger-surface);
-  --tile-border: var(--danger-border);
-  --tile-accent: var(--danger-fill);
-  --tile-ink: var(--danger-ink);
-  --tile-count: var(--danger-ink);
-}
-
-.pr-mosaic-tile--merging {
-  --tile-bg: var(--brand-50);
-  --tile-border: var(--brand-200);
-  --tile-accent: var(--brand-600);
-  --tile-ink: var(--brand-700);
-}
-
-.pr-mosaic-tile--reviewing {
-  --tile-bg: var(--info-surface);
-  --tile-border: var(--info-border);
-  --tile-accent: var(--info-fill);
-  --tile-ink: var(--info-ink);
-}
-
-.pr-mosaic-tile--approved {
-  --tile-bg: var(--pr-approved-surface);
-  --tile-border: var(--pr-approved-border);
-  --tile-accent: var(--pr-approved-fill);
-  --tile-ink: var(--pr-approved-ink);
-}
-
-.pr-mosaic-tile--ci_running {
-  --tile-bg: var(--warning-surface);
-  --tile-border: var(--warning-border);
-  --tile-accent: var(--warning-fill);
-  --tile-ink: var(--warning-ink);
-}
-
-.pr-mosaic-tile--submitted {
-  --tile-bg: var(--surface-subtle);
-  --tile-border: var(--border-subtle);
-  --tile-accent: var(--neutral-fill);
-  --tile-ink: var(--text-secondary);
-}
-
-.pr-mosaic-tile__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.pr-mosaic-tile__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--tile-ink);
-}
-
-.pr-mosaic-arrow {
-  margin-inline-start: auto;
-  font-size: 12px;
-  color: var(--tile-ink);
-  opacity: 0;
-  transition: opacity var(--motion-fast, 120ms) ease;
-}
-
-.pr-mosaic-tile:is(:hover, :focus-visible) .pr-mosaic-arrow {
-  opacity: 1;
-}
-
-.pr-mosaic-tile__metrics {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-
-.pr-mosaic-tile__count {
-  color: var(--tile-count);
-  font-family: var(--font-numeric);
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-
-.pr-mosaic-tile--primary .pr-mosaic-tile__count {
-  font-size: 32px;
-}
-
-.pr-mosaic-tile--secondary .pr-mosaic-tile__count {
-  font-size: 22px;
-}
-
-.pr-mosaic-tile--compact .pr-mosaic-tile__count {
-  font-size: 18px;
-}
-
-.pr-mosaic-tile__share {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.pr-sankey-wrap {
-  min-height: 216px;
-}
-
-/* Micro-Stage Pill Rail (< 2% Active Stages) */
-.pr-micro-rail {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-}
-
-.pr-micro-rail__label {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.pr-micro-rail__pills {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-.pr-micro-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.35;
-  cursor: pointer;
-  font-variant-numeric: tabular-nums;
-  transition: border-color var(--motion-fast, 120ms) ease, background-color var(--motion-fast, 120ms) ease, color var(--motion-fast, 120ms) ease;
-}
-
-.pr-micro-pill strong {
-  color: var(--text-tertiary);
-  font-weight: 600;
-}
-
-.pr-micro-pill--nonzero {
-  border-color: var(--border-strong);
-  background: var(--surface-raised);
-}
-
-.pr-micro-pill--nonzero strong {
-  color: var(--text-primary);
-}
-
-.pr-micro-pill:is(:hover, :focus-visible) {
-  border-color: var(--brand-200);
-  background: var(--brand-50);
-  color: var(--brand-700);
-}
-
-.pr-micro-pill:is(:hover, :focus-visible) strong {
-  color: var(--brand-700);
-}
-
-.pr-micro-pill:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.pr-stage-footer {
-  gap: 8px 16px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.pr-backlog {
-  display: flex;
-  flex: 1 1 200px;
-  text-align: left;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-  color: inherit;
-  font: inherit;
-  background: none;
-  padding: 0;
-  border: 0;
-  cursor: pointer;
-}
-.pr-backlog > :first-child {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-.pr-backlog:is(:hover, :focus-visible) > :first-child {
-  color: var(--brand-text);
-  text-decoration: underline;
 }
 
 .pr-inline-link {
@@ -471,61 +136,6 @@
 .pr-inline-link:is(:hover, :focus-visible) {
   color: var(--brand-700);
   background: var(--brand-50);
-}
-
-/* ==================== Review & Merge Velocity Scorecard (Right 5 cols) ==================== */
-
-.pr-velocity-body {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-.pr-velocity-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  flex: 1 1 auto;
-  overflow: clip;
-}
-.pr-velocity-cell {
-  --vel-accent: var(--text-primary);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  padding: 16px 18px;
-  margin-inline-start: -1px;
-  margin-block-start: -1px;
-  border: 0;
-  border-inline-start: 1px solid var(--border-divider);
-  border-block-start: 1px solid var(--border-divider);
-  background: transparent;
-  text-align: start;
-  font-variant-numeric: tabular-nums;
-}
-.pr-velocity-cell--brand { --vel-accent: var(--text-primary); }
-.pr-velocity-cell--success { --vel-accent: var(--success-fill); }
-.pr-velocity-label { color: var(--text-secondary); }
-.pr-trend { display: flex; min-width: 0; }
-.pr-trend svg { max-width: 100%; }
-
-.pr-velocity-value-wrap {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.pr-velocity-value {
-  color: var(--vel-accent);
-  font-variant-numeric: tabular-nums;
-}
-.pr-velocity-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  color: var(--text-tertiary);
 }
 
 /* Compare all stages on the same time scale; narrow tables retain the exact values. */
@@ -878,74 +488,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pr-kanban-board {
-  display: flex;
-  gap: 14px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  padding-bottom: 16px;
-}
-
-.pr-kanban-col {
-  min-width: 280px;
-  max-width: 320px;
-  flex: 0 0 300px;
-  display: flex;
-  flex-direction: column;
-}
-
-.pr-kanban-col-head {
-  padding: 10px 12px;
-  border-radius: 10px 10px 0 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border: 1px solid var(--border-subtle);
-}
-
-.pr-kanban-col-body {
-  flex: 1;
-  padding: 10px;
-  background-color: var(--surface-subtle);
-  border: 1px solid var(--border-subtle);
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  max-height: 600px;
-}
-
-.pr-kanban-card {
-  margin-bottom: 10px;
-  cursor: pointer;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--surface-raised);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.pr-kanban-card:last-child {
-  margin-bottom: 0;
-}
-
-.pr-kanban-card:hover {
-  border-color: color-mix(in oklab, var(--brand-600) 40%, var(--border-subtle));
-}
-
 /* ==================== realDark Theme Fine-Tuning ==================== */
-
-[data-workspace-theme="realDark"] .pr-stages {
-  --pr-approved-fill: #2dd4bf;
-  --pr-approved-ink: #5eead4;
-  --pr-approved-surface: color-mix(in oklab, #2dd4bf 12%, var(--surface-raised));
-  --pr-approved-border: color-mix(in oklab, #2dd4bf 32%, transparent);
-}
-
-[data-workspace-theme="realDark"] .pr-micro-pill:is(:hover, :focus-visible) {
-  background: var(--brand-100);
-  border-color: var(--brand-500);
-  color: var(--brand-700);
-}
 
 [data-workspace-theme="realDark"] .pr-inline-link {
   color: var(--brand-text);
@@ -956,17 +499,10 @@
   background: var(--brand-100);
 }
 
-/* Keep quiet primary ink on latency cells in both Light and realDark */
-[data-workspace-theme="realDark"] .pr-velocity-cell--brand {
-  --vel-accent: var(--text-primary);
-}
-
 /* ==================== Accessibility & Motion ==================== */
 
 @media (prefers-reduced-motion: reduce) {
-  .pr-mosaic-tile,
-  .pr-mosaic-arrow,
-  .pr-micro-pill {
+  .pr-inline-link {
     transition: none;
   }
 }
@@ -976,42 +512,15 @@
     outline: 2px solid Highlight;
     outline-offset: -3px;
   }
-
-  .pr-mosaic-tile,
-  .pr-micro-pill {
-    border: 1px solid CanvasText;
-  }
-
-  .pr-mosaic-tile {
-    border-inline-start: 3px solid Highlight;
-  }
 }
 
 /* ==================== Responsive Container Rules ==================== */
 
 @container (max-width: 600px) {
   .pr-overview { gap: 12px; }
-  .pr-mosaic {
-    flex-direction: column;
-    min-height: 0;
-  }
-  .pr-mosaic-tile--primary,
-  .pr-mosaic-stack {
-    min-width: 0;
-    flex-basis: auto;
-  }
-  .pr-mosaic-tile--primary .pr-mosaic-tile__count {
-    font-size: 26px;
-  }
-}
-
-@container (max-width: 600px) {
   .pr-board .pr-heading { padding: 10px 12px; }
   .pr-heading .pr-date-filter { width: 100%; min-width: 0; }
   .pr-date-presets { width: 100%; }
   .pr-date-presets .ant-btn { flex: 1; padding-inline: 6px; }
   .pr-heading .pr-target-branch { width: min(188px, calc(100% - 92px)); }
-}
-@container (max-width: 380px) {
-  .pr-velocity-grid { grid-template-columns: 1fr; }
 }

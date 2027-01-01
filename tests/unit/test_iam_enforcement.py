@@ -77,9 +77,11 @@ def test_every_registered_api_has_an_explicit_policy():
     assert {p["name"] for p in work_params if p["in"] == "query"} == expected_work_params
     community_work_params = paths["/api/v1/community/pull-requests/work-queue"]["get"]["parameters"]
     assert {p["name"] for p in community_work_params if p["in"] == "query"} == expected_work_params
-    for view in ("overview", "activity", "kanban", "list", "metrics", "contributors", "trends"):
+    for view in ("activity", "list", "metrics", "contributors"):
         query = paths[f"/api/v1/pr-pipeline/{view}"]["get"]["parameters"]
         assert {"base_branch", "start_date", "end_date", "all_time"} <= {param["name"] for param in query}
+    for retired_view in ("overview", "kanban", "trends"):
+        assert f"/api/v1/pr-pipeline/{retired_view}" not in paths
     assert not builtin_permissions("invalid")
     for code, rule in PERMISSIONS.items():
         if rule["level"] in {"O", "D"}:
@@ -244,12 +246,10 @@ def test_page_grants_are_self_contained_and_only_include_reads():
     for path, grant in {
         "GET /api/v1/ci/workflow-watch-config": "ci.config.read",
         "GET /api/v1/ci/workflow-status": "ci.workflow.read",
-        "GET /api/v1/ci/runs/{run_id}/jobs": "ci.workflow.read",
+        "GET /api/v1/ci/runs": "ci.workflow.read",
         "GET /api/v1/models/board/configs": "config.model.read",
         "GET /api/v1/models/{model_id}/reports": "model.read",
-        "GET /api/v1/performance": "model.read",
         "GET /api/v1/models/{model_id}/startup-commands": "model.commands",
-        "PUT /api/v1/project-dashboard/config/{config_key}": "project.matrix",
         "PUT /api/v1/project-dashboard/model-support-matrix": "project.matrix",
     }.items():
         assert ROUTE_PERMISSIONS[path] == grant
@@ -282,7 +282,9 @@ def test_command_schedule_roles_have_six_separate_grants_and_cannot_control_lega
         assert REQUIRED[code] & codes == {page, code}
         assert guard.allows({page}, code) == (suffix == "read")
         assert "actions.command.schedule" not in REQUIRED[code]
-    assert ROUTE_PERMISSIONS["POST /api/v1/workflow-actions/schedules"] == "actions.command.schedule"
+    assert "POST /api/v1/workflow-actions/schedules" not in ROUTE_PERMISSIONS
+    assert "actions.command.schedule" in PERMISSIONS
+    assert "actions.command.schedule_view" not in PERMISSIONS
     assert REQUIRED["actions.schedule.groups"] == {page, "actions.schedule.groups"}
     assert REQUIRED["actions.schedule.delete"] == {page, "actions.schedule.delete"}
     assert "actions.command.read" in REQUIRED["actions.schedule.edit"]
@@ -293,7 +295,10 @@ def test_command_schedule_roles_have_six_separate_grants_and_cannot_control_lega
 def test_retired_grants_never_create_new_access_or_break_retained_pages():
     from iam.store import delegable_permissions
 
-    retired = {"home.metrics", "model.performance", "ci.workflow.watch_view", "config.project.edit"}
+    retired = {
+        "home.metrics", "model.performance", "ci.workflow.watch_view", "config.project.edit",
+        "actions.command.schedule_view", "project.force_merge", "ci.report.export", "system.service",
+    }
     assert not retired.intersection(PERMISSIONS)
     assert not delegable_permissions(sorted(retired), admin=True)
     pages = {"home.read", "model.read", "ci.workflow.read", "config.project.read"}
@@ -317,27 +322,28 @@ def test_member_defaults_allow_overview_metrics_selected_summaries_and_single_fa
     assert REQUIRED["main2main.read"] == {"main2main.read"}
     assert "main2main.read" in builtin_permissions("admin")
     assert "main2main.read" in member
-    summary_routes = {}
+    summary_codes = set()
     for path, page in summaries.items():
         code = page["permission"]
         assert code == menus[path].removesuffix(".read") + ".summary"
         assert PERMISSIONS[code]["level"] == "D" and REQUIRED[code] == {code}
-        summary_routes[f"GET /api/v1/community/{page['source']}"] = code
-    assert len(summary_routes) == len(summaries)
-    assert summary_routes.items() <= ROUTE_PERMISSIONS.items()
+        prefix = f"GET /api/v1/community/{page['source']}/"
+        assert any(route.startswith(prefix) and grant == code for route, grant in ROUTE_PERMISSIONS.items()), prefix
+        assert f"GET /api/v1/community/{page['source']}" not in ROUTE_PERMISSIONS
+        summary_codes.add(code)
+    assert len(summary_codes) == len(summaries)
     assert REQUIRED["home.read"] == {"home.read"}
     assert {route for route, code in ROUTE_PERMISSIONS.items() if code == "home.read"} == OVERVIEW_ROUTES
     # The CI report remains a delegable page, but is no longer a member default.
-    default_summaries = {route: code for route, code in summary_routes.items() if code != "ci.report.summary"}
+    default_summaries = summary_codes - {"ci.report.summary"}
     assert member == {
         "home.read", "daily.overview.read", "main2main.read",
         "ci.failure.read", "ci.failure.update", "ci.failure.update_all",
-        *default_summaries.values(),
+        *default_summaries,
     }
     assert all(guard.allows(member, code) for code in member)
     assert {route for route, code in ROUTE_PERMISSIONS.items() if code in member} == {
         *OVERVIEW_ROUTES,
-        *default_summaries,
         "GET /api/v1/community/ci-workflows/list",
         "GET /api/v1/community/ci-workflows/branch-cards",
         "GET /api/v1/community/ci-nightly/list",
@@ -374,7 +380,7 @@ def test_report_and_export_require_separate_raw_log_grant(monkeypatch):
 
     app = create_app()
     actor = SimpleNamespace(id=12, role="user", username="viewer", is_active=True)
-    access = {"permissions": ["ci.report.read", "ci.report.export"], "authorization_version": "v1"}
+    access = {"permissions": ["ci.report.read"], "authorization_version": "v1"}
     app.dependency_overrides[get_db] = lambda: SimpleNamespace()
     monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
     monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
@@ -384,8 +390,9 @@ def test_report_and_export_require_separate_raw_log_grant(monkeypatch):
     monkeypatch.setattr(CIDailyReportBuilder, "collect_raw_logs", collect)
     client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
     path = "/api/v1/ci/reports/comprehensive"
-    for suffix in ("", "/export.pdf", "/export.xlsx"):
-        assert client.get(f"{path}{suffix}?collect_raw_logs=true").status_code == 403
+    assert client.get(f"{path}?collect_raw_logs=true").status_code == 403
+    for retired_suffix in ("/export.pdf", "/export.xlsx"):
+        assert client.get(f"{path}{retired_suffix}?collect_raw_logs=true").status_code == 404
     build.assert_not_awaited()
     assert client.get(path).status_code == 200
     collect.assert_not_awaited()
@@ -397,6 +404,8 @@ def test_report_and_export_require_separate_raw_log_grant(monkeypatch):
 
 
 def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
+    from reporting.ci_daily_report_builder import CIDailyReportBuilder
+
     app = create_app()
     actor = SimpleNamespace(id=10, role="user", username="viewer", is_active=True)
     empty = MagicMock()
@@ -404,13 +413,18 @@ def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
     db = SimpleNamespace(execute=AsyncMock(return_value=empty), get=AsyncMock(return_value=None))
     store = SimpleNamespace(load_daily_data=AsyncMock(return_value=None))
     monkeypatch.setattr(community_overview, "DailyDataFileStore", lambda: store)
+    monkeypatch.setattr(
+        CIDailyReportBuilder,
+        "build_report",
+        AsyncMock(return_value={"summary": {}, "case_stats": {}, "trends": [], "filter_options": {"hardwares": [], "branches": []}}),
+    )
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: actor
     monkeypatch.setattr(guard, "get_current_user", AsyncMock(return_value=actor))
     access = {"permissions": sorted(builtin_permissions("user")), "authorization_version": "v1"}
     monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
     client = TestClient(app, headers={"Authorization": "Bearer unit-test"})
-    report = "/api/v1/community/ci-report"
+    report = "/api/v1/community/ci-report/summary"
     for route in OVERVIEW_ROUTES:
         path = route.split()[1].format(project="ascend")
         assert client.get(path).status_code == 200, path
@@ -420,6 +434,8 @@ def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
         "/api/v1/daily-summary/ascend/2026-01-01/data",
     ):
         assert client.get(path).status_code == 403, path
+    for retired_path in ("/api/v1/community/ci-report", "/api/v1/community/pull-requests"):
+        assert client.get(retired_path).status_code == 404, retired_path
     access["permissions"].append("ci.report.summary")
     assert client.get(report).status_code == 200
     assert client.get("/api/v1/ci/reports/comprehensive").status_code == 403
@@ -428,7 +444,7 @@ def test_member_overview_does_not_grant_report_or_source_details(monkeypatch):
         for route in OVERVIEW_ROUTES:
             path = route.split()[1].format(project="ascend")
             assert client.get(path).status_code == status, path
-        assert client.get("/api/v1/community/pull-requests").status_code == 403
+        assert client.get("/api/v1/community/pull-requests/activity").status_code == 403
 
 
 def test_evaluation_trend_and_demo_cleanup_enforce_separate_grants(monkeypatch):
@@ -553,7 +569,7 @@ def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
     access = {"permissions": [], "authorization_version": "v1"}
     monkeypatch.setattr(guard, "effective_access", AsyncMock(return_value=access))
     headers = {"Authorization": "Bearer unit-test"}
-    for path in ["/api/v1/ci/runs", "/api/v1/users", "/api/v1/iam/users", "/api/v1/ci/daily-failures/export"]:
+    for path in ["/api/v1/ci/runs", "/api/v1/users", "/api/v1/iam/users", "/api/v1/ci/reports/comprehensive"]:
         reply = client.get(path, headers=headers)
         assert reply.status_code == 403, path
         assert "尚未登记" not in reply.text
@@ -564,7 +580,8 @@ def test_business_routes_reject_anonymous_and_zero_permissions(monkeypatch):
     for path in ["/api/v1/ci/runs", "/api/v1/ci/workflow-watch-config", "/api/v1/iam/users"]:
         assert client.get(path, headers=headers).status_code == 403
     assert client.post("/api/v1/ci/failure-analysis/analyze/13", headers=headers).status_code == 403
-    assert client.get("/api/v1/ci/daily-failures/export", headers=headers).status_code == 403
+    assert client.get("/api/v1/ci/reports/comprehensive", headers=headers).status_code == 403
+    assert client.get("/api/v1/ci/daily-failures/export", headers=headers).status_code == 404
     access["permissions"] = ["ci.workflow.watch_view"]
     watch = "/api/v1/ci/workflow-watch-config"
     assert client.get(watch, headers=headers).status_code == 403

@@ -59,7 +59,7 @@ function renderWorkBoard(
     scopeBranches,
   }: {
     permissions?: string[]
-    queue?: PRWorkQueue | null
+    queue?: PRWorkQueue
     branches?: string[]
     scopeBranches?: string[]
   } = {},
@@ -76,7 +76,6 @@ function renderWorkBoard(
             scope={{ all_time: true, base_branch: scopeBranches }}
             branches={branches}
             onBranchesChange={() => {}}
-            fallback={<div>legacy-kanban</div>}
           />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -92,6 +91,14 @@ describe('PR 待办看板（WorkBoard）与样式规范', () => {
     const boardCss = readFileSync(new URL('./PRPipelineBoard.css', import.meta.url), 'utf8')
     expect(boardCss).toContain('.app-content:has(> .pr-board--kanban > .pr-work-board-card)')
     expect(boardCss).not.toMatch(/:has\([^)]*:has\(/)
+    expect(boardCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+    expect(boardCss).not.toContain('backdrop-filter')
+    expect(boardCss).not.toContain('transition: all')
+    expect(boardCss).not.toContain('color-mix(in srgb')
+    expect(boardCss).not.toMatch(/\.ant-btn[^}]*!important/)
+    expect(boardCss).toContain('.pr-stage-total-pill')
+    expect(boardCss).toContain('.pr-inline-link')
+    expect(boardCss).not.toMatch(/\.pr-(?:mosaic|sankey|micro-|velocity|kanban-|stages\b|backlog\b|trend\b)/)
 
     const queueCss = readFileSync(new URL('./PRWorkQueue.css', import.meta.url), 'utf8')
     expect(queueCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
@@ -193,9 +200,32 @@ describe('PR 待办看板（WorkBoard）与样式规范', () => {
     expect(html).not.toContain('href="/pr-pipeline/16335"')
   })
 
-  it('renders legacy fallback when work-queue endpoint returns null', () => {
-    const { html } = renderWorkBoard('/pr-pipeline/kanban', { queue: null })
-    expect(html).toContain('legacy-kanban')
+  it('renders error alert inside work-board shell when work-queue query fails', () => {
+    const client = new QueryClient()
+    client.setQueryData(['current-user'], { is_active: true, permissions: ['pr.read'] })
+    vi.spyOn(prHooks, 'usePRWorkQueue').mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      isPlaceholderData: false,
+    } as ReturnType<typeof prHooks.usePRWorkQueue>)
+    try {
+      const html = renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/pr-pipeline/kanban']}>
+            <WorkBoard
+              scope={{ all_time: true }}
+              branches={['main']}
+              onBranchesChange={() => {}}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      expect(html).toContain('pr-work-board-card')
+      expect(html).toContain('当前待办读取失败，请刷新重试')
+    } finally {
+      client.clear()
+    }
   })
 })
 
@@ -213,7 +243,6 @@ describe('PR 交付概览（DeliveryOverview）', () => {
           <MemoryRouter initialEntries={['/pr-pipeline']}>
             <DeliveryOverview
               scope={{ all_time: true, base_branch: ['main'] }}
-              fallback={<div>legacy-overview</div>}
               onDrillDown={() => {}}
             />
           </MemoryRouter>
@@ -238,8 +267,8 @@ describe('PR 交付概览（DeliveryOverview）', () => {
     }
   })
 
-  it('handles legacy payloads missing conflict count and updated_at cleanly in community mode', () => {
-    const legacyQueue = {
+  it('handles payloads missing optional conflict count and updated_at cleanly in community mode', () => {
+    const partialQueue = {
       open_count: 2,
       draft_count: 0,
       total: 2,
@@ -256,7 +285,7 @@ describe('PR 交付概览（DeliveryOverview）', () => {
       items: [
         {
           pr_number: 99,
-          title: 'Legacy PR row',
+          title: 'PR row without updated_at',
           author: 'demo',
           base_branch: 'main',
           created_at: '2026-08-01T00:00:00Z',
@@ -267,7 +296,7 @@ describe('PR 交付概览（DeliveryOverview）', () => {
 
     const client = new QueryClient()
     client.setQueryData(['current-user'], { is_active: true, permissions: ['community.pr.read'] })
-    client.setQueryDefaults(['pr-pipeline-work-queue'], { initialData: legacyQueue })
+    client.setQueryDefaults(['pr-pipeline-work-queue'], { initialData: partialQueue })
     client.setQueryDefaults(['pr-pipeline-activity'], { initialData: { created: 2, merged: 1, closed: 0 } })
 
     try {
@@ -276,7 +305,6 @@ describe('PR 交付概览（DeliveryOverview）', () => {
           <MemoryRouter initialEntries={['/pr-pipeline']}>
             <DeliveryOverview
               scope={{ all_time: true }}
-              fallback={<div>legacy-overview</div>}
               onDrillDown={() => {}}
             />
           </MemoryRouter>
@@ -287,6 +315,33 @@ describe('PR 交付概览（DeliveryOverview）', () => {
       expect(html).toContain('创建于 ')
       expect(html).toContain('合并冲突')
       expect(html).not.toContain('/pr-pipeline/kanban?reason=conflict')
+    } finally {
+      client.clear()
+    }
+  })
+
+  it('renders error alert when work-queue query fails', () => {
+    const client = new QueryClient()
+    client.setQueryData(['current-user'], { is_active: true, permissions: ['pr.read'] })
+    vi.spyOn(prHooks, 'usePRWorkQueue').mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isPlaceholderData: false,
+    } as ReturnType<typeof prHooks.usePRWorkQueue>)
+
+    try {
+      const html = renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/pr-pipeline']}>
+            <DeliveryOverview
+              scope={{ all_time: true }}
+              onDrillDown={() => {}}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+
+      expect(html).toContain('当前待办读取失败，请刷新重试')
     } finally {
       client.clear()
     }

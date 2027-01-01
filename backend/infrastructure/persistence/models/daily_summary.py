@@ -1,10 +1,12 @@
 """
-每日总结数据模型
+每日总结与社区日度明细数据模型
 
 注意：
-    DailyPR, DailyIssue, DailyCommit, DailySummary 表已迁移到文件存储。
-    这些模型已弃用，将在未来版本中移除。
-    新的每日数据存储在 data/daily-data/{project}/ 目录下。
+    - DailyPR (daily_prs) 和 DailyCommit (daily_commits) 仍被贡献者看板的
+      采集与查询链路活跃使用（backend/collector/contributor_sync.py、
+      backend/contributor_board/service.py），请勿删除。
+    - DailyIssue (daily_issues) 和 DailySummary (daily_summaries) 的每日总结
+      读写已迁移到文件存储（data/daily-data/{project}/），当前仅保留向后兼容。
 """
 from datetime import UTC, datetime
 
@@ -14,14 +16,15 @@ from sqlalchemy.types import JSON
 # 从 __init__.py 导入 Base，确保所有模型使用同一个 Base
 from . import Base
 
-# ============ 已弃用的模型（数据已迁移到文件存储） ============
+# ============ 日度明细与历史兼容模型 ============
 
 class DailyPR(Base):
     """
-    每日 PR 数据表（已弃用）
+    每日 PR 明细表（活跃使用）
 
-    此表已迁移到文件存储：data/daily-data/{project}/{date}.json
-    该模型保留仅用于向后兼容，将在未来版本中移除。
+    注：每日总结功能本身已改用文件存储（data/daily-data/{project}/{date}.json），
+    但本表仍由贡献者看板同步与查询链路活跃读写
+    （backend/collector/contributor_sync.py、backend/contributor_board/service.py）。
     """
     __tablename__ = "daily_prs"
     __table_args__ = {'extend_existing': True}  # 允许重新定义
@@ -70,10 +73,11 @@ class DailyIssue(Base):
 
 class DailyCommit(Base):
     """
-    每日 Commit 数据表（已弃用）
+    每日 Commit 明细表（活跃使用）
 
-    此表已迁移到文件存储：data/daily-data/{project}/{date}.json
-    该模型保留仅用于向后兼容，将在未来版本中移除。
+    注：每日总结功能本身已改用文件存储（data/daily-data/{project}/{date}.json），
+    但本表仍由贡献者看板同步与查询链路活跃读写
+    （backend/collector/contributor_sync.py、backend/contributor_board/service.py）。
     """
     __tablename__ = "daily_commits"
     __table_args__ = {'extend_existing': True}

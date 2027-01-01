@@ -15,23 +15,6 @@ export interface DailySummary {
   status?: string  // success, failed, not_generated
 }
 
-export interface DailySummaryListItem {
-  date: string
-  project: string
-  pr_count: number
-  issue_count: number
-  commit_count: number
-  has_data: boolean
-  generated_at: string
-}
-
-export interface GenerateSummaryParams {
-  project: string
-  date?: string
-  llm_provider?: string
-  force_regenerate?: boolean
-}
-
 export interface FetchDataParams {
   project: string
   date: string
@@ -112,39 +95,11 @@ export interface DailyDataResponse {
   fetched_at?: string
 }
 
-export interface AvailableDatesResponse {
-  project: string
-  dates: string[]
-  total: number
-}
-
-/**
- * 生成每日总结（使用长超时配置）
- */
-export const generateDailySummary = async (params: GenerateSummaryParams) => {
-  const response = await longTimeoutApiClient.post('/daily-summary/generate', params)
-  return response.data
-}
-
 /**
  * 获取每日总结
  */
 export const getDailySummary = async (project: string, date: string): Promise<DailySummary> => {
   const response = await apiClient.get(`/daily-summary/${project}/${date}`)
-  return response.data
-}
-
-/**
- * 获取每日总结列表
- */
-export const getDailySummaryList = async (
-  project: string,
-  limit: number = 30,
-  offset: number = 0
-) => {
-  const response = await apiClient.get(`/daily-summary/${project}/list`, {
-    params: { limit, offset },
-  })
   return response.data
 }
 
@@ -183,16 +138,6 @@ export const regenerateDailySummary = async (
  */
 export const getDailyData = async (project: string, date: string): Promise<DailyDataResponse> => {
   const response = await apiClient.get(`/daily-summary/${project}/${date}/data`)
-  return response.data
-}
-
-/**
- * 获取项目可用日期列表
- */
-export const getAvailableDates = async (project: string, limit: number = 30): Promise<AvailableDatesResponse> => {
-  const response = await apiClient.get(`/daily-summary/${project}/available-dates`, {
-    params: { limit },
-  })
   return response.data
 }
 
