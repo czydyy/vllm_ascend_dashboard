@@ -18,7 +18,7 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from api.v1.ci import list_daily_failures, list_jobs_by_run
+from api.v1.ci import list_daily_failures
 from collector.ci import CICollector
 from collector.executor import CollectorRunner
 from collector.nightly_data import NightlyDataCollector
@@ -257,10 +257,6 @@ async def test_regex_to_materialization_to_analysis_queue_to_api(monkeypatch):
             run_api = CIResultResponse.model_validate(parent).model_dump()
             assert run_api["workflow_name"] == "Nightly-A3"
             assert "actual_workflow_name" not in run_api
-            job_api = await list_jobs_by_run(run_id, session)
-            assert len(job_api) == 1
-            assert job_api[0].workflow_name == "Nightly-A3"
-            assert "actual_workflow_name" not in job_api[0].model_dump()
             daily_api = await list_daily_failures(
                 session, start_date=today.isoformat(), end_date=today.isoformat(),
                 workflow_name="Nightly-A3", processing_status=None, notes_search=None,

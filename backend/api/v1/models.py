@@ -32,10 +32,8 @@ from model_sync.model_trend_service import ModelTrendService
 from model_sync.startup_commands import (
     StartupCommands,
     contains_mask,
-    display_command,
     stored_commands,
 )
-from tooling.generators.startup_command_generator import StartupCommandGenerator
 
 router = APIRouter()
 
@@ -240,14 +238,6 @@ async def get_feature_compatibility_endpoint_primary(db: DbSession):
     return await _get_compat(db)
 
 
-@router.get("/global-features")
-async def get_global_features_endpoint_primary(db: DbSession):
-    """获取全局功能支持状态（来自 supported_features.md）"""
-    from support_matrix.support_matrix_sync import get_global_features as _get_gf
-
-    return await _get_gf(db)
-
-
 @router.get("/sync-status")
 async def get_sync_status_endpoint_primary(db: DbSession):
     """获取最近同步状态"""
@@ -404,39 +394,6 @@ async def list_model_reports(
     )
     result = await db.execute(stmt)
     return result.scalars().all()
-
-
-@router.get("/{model_id}/reports/latest", response_model=ModelReportResponse)
-async def get_latest_report(db: DbSession, model_id: int):
-    """获取最新模型报告"""
-    # 验证模型存在
-    stmt = select(ModelConfig).where(ModelConfig.id == model_id)
-    result = await db.execute(stmt)
-    model = result.scalar_one_or_none()
-
-    if not model:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="模型不存在",
-        )
-
-    # 直接查询报告，按时间倒序取第一个
-    stmt = (
-        select(ModelReport)
-        .where(ModelReport.model_config_id == model_id)
-        .order_by(ModelReport.created_at.desc())
-        .limit(1)
-    )
-    result = await db.execute(stmt)
-    report = result.scalar_one_or_none()
-
-    if not report:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="暂无报告",
-        )
-
-    return report
 
 
 @router.get("/{model_id}/reports/compare", response_model=ModelComparisonResponse)
@@ -807,72 +764,6 @@ async def get_startup_commands(request: Request, db: DbSession, model_id: int):
     ) or {}
 
 
-@router.put("/{model_id}/startup-commands", response_model=StartupCommands)
-async def update_startup_commands(
-    db: DbSession,
-    model_id: int,
-    commands: StartupCommands,
-    current_user: CurrentAdminUser
-):
-    """更新启动命令（管理员可配置多维度命令）"""
-    _reject_masked_commands(commands)
-    stmt = select(ModelConfig).where(ModelConfig.id == model_id)
-    result = await db.execute(stmt)
-    model = result.scalar_one_or_none()
-
-    if not model:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="模型不存在",
-        )
-
-    # 保存为 JSON
-    model.startup_commands = json.dumps(commands)
-    await db.commit()
-    await db.refresh(model)
-
-    return commands
-
-
-@router.post("/{model_id}/startup-commands/generate", response_model=StartupCommands)
-async def generate_startup_command(
-    request: Request,
-    db: DbSession,
-    model_id: int,
-    _user: CurrentUser,
-    vllm_version: str | None = Query(None, description="vLLM 版本")
-):
-    """从 YAML 配置生成启动命令"""
-    stmt = select(ModelConfig).where(ModelConfig.id == model_id)
-    result = await db.execute(stmt)
-    model = result.scalar_one_or_none()
-
-    if not model:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="模型不存在",
-        )
-
-    if not model.config_yaml:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="模型没有配置 YAML",
-        )
-
-    generator = StartupCommandGenerator()
-    command = generator.generate_from_yaml(model.config_yaml, vllm_version)
-
-    # 返回多维度结构
-    version = vllm_version or "default"
-    return {
-        version: {
-            "standard": {
-                "A2": display_command(command, reveal_sensitive=allows(request.state.grants, "model.commands_edit"))
-            }
-        }
-    }
-
-
 # ============ 手动上传报告 ============
 
 @router.post("/{model_id}/reports/upload", response_model=ModelReportResponse, status_code=status.HTTP_201_CREATED)
@@ -960,62 +851,3 @@ async def sync_reports(
     # 目前返回成功消息，实际同步在后台任务中进行
 
     return {"message": "同步任务已触发，请稍后刷新查看结果"}
-
-
-# ============ 支持矩阵 ============
-
-async def get_support_matrix_endpoint_legacy(
-    db: DbSession,
-    model_type: str | None = Query(None),
-    role: str | None = Query(None),
-    series: str | None = Query(None),
-    support_status: str | None = Query(None),
-    tier: str | None = Query(None),
-):
-    """获取完整支持矩阵（模型×特性交叉表）"""
-    from support_matrix.support_matrix_sync import get_support_matrix as _get_matrix
-
-    return await _get_matrix(
-        db,
-        model_type=model_type,
-        role=role,
-        series=series,
-        support_status=support_status,
-        tier=tier,
-    )
-
-
-async def get_feature_compatibility_endpoint_legacy(db: DbSession):
-    """获取 25×25 特性互操作矩阵"""
-    from support_matrix.support_matrix_sync import get_feature_compatibility as _get_compat
-
-    return await _get_compat(db)
-
-
-async def get_global_features_endpoint_legacy(db: DbSession):
-    """获取全局功能支持状态（来自 supported_features.md）"""
-    from support_matrix.support_matrix_sync import get_global_features as _get_gf
-
-    return await _get_gf(db)
-
-
-async def get_sync_status_endpoint_legacy(db: DbSession):
-    """获取最近同步状态"""
-    from support_matrix.support_matrix_sync import get_sync_status as _get_ss
-
-    return await _get_ss(db)
-
-
-async def sync_upstream_endpoint_legacy(
-    db: DbSession,
-    current_user: CurrentAdminUser,
-    dry_run: bool = Query(False),
-):
-    """手动触发上游支持矩阵同步（管理员）
-
-    参数 dry_run=True 时只返回 diff 不落库
-    """
-    from support_matrix.support_matrix_sync import sync_support_matrix as _sync
-
-    result = await _sync(db, dry_run=dry_run)
-    return result

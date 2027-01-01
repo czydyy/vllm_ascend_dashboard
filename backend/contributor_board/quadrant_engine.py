@@ -49,8 +49,7 @@ def compute_low_activity_score(
 ) -> float:
     """旧接口兼容：计算低活跃度分 (0-100, 越低越活跃)。
 
-    重构后四象限固定使用 review_ratio 作为 Y 轴, 此函数仅用于兼容
-    pr_enrich.get_pr_efficiency_metrics 等旧调用点。
+    重构后四象限固定使用 review_ratio 作为 Y 轴，此函数仅用于旧版兼容计算。
     """
     score = 0.0
     # 积压 PR: 每个 +5 分, 上限 30

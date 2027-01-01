@@ -18,7 +18,6 @@ from sqlalchemy.pool import StaticPool
 
 from api.deps import get_current_active_super_admin_user
 from api.v1.contributor_board import router as contributor_board_router
-from api.v1.contributor_scoring import router as contributor_scoring_router
 from collector.contributor_sync import ContributorSyncCollector
 from contracts.schemas.contributor_board import (
     ContributorSyncScheduleUpdateRequest,
@@ -145,7 +144,6 @@ def _make_sqlite_session() -> tuple[_AsyncSessionAdapter, object]:
 def _build_test_app(db_session: _AsyncSessionAdapter) -> FastAPI:
     app = FastAPI()
     app.include_router(contributor_board_router, prefix="/api/v1/contributor-board")
-    app.include_router(contributor_scoring_router, prefix="/api/v1/contributor-board/scoring")
 
     async def _override_db():
         yield db_session
@@ -726,51 +724,11 @@ async def test_export_comprehensive_pdf_calls_real_llm_client(monkeypatch):
         engine.dispose()
 
 
-# ── Bug 6: Broken dead endpoints (/builds/evaluate & /scoring/export/excel) ───
+# ── Bug 6: Report exporter Excel generation ──────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_builds_evaluate_endpoint_works():
-    db, engine = _make_sqlite_session()
-    try:
-        client = TestClient(_build_test_app(db))
-
-        doc_resp = client.post(
-            "/api/v1/contributor-board/builds/evaluate",
-            json={
-                "pr_number": 42,
-                "commit_message": "[Doc] update installation guide",
-                "files_changed": ["docs/install.md"],
-            },
-        )
-        assert doc_resp.status_code == 200
-        doc_body = doc_resp.json()
-        assert doc_body["pr_number"] == 42
-        assert doc_body["commit_type"] == "Doc"
-        assert doc_body["build_type"] == "skip"
-        assert doc_body["estimated_saving_percent"] == 100.0
-
-        chip_resp = client.post(
-            "/api/v1/contributor-board/builds/evaluate",
-            json={
-                "pr_number": 99,
-                "commit_message": "[BugFix] fix A5 attention crash",
-                "files_changed": ["vllm_ascend/attention/a5_ops.py"],
-            },
-        )
-        assert chip_resp.status_code == 200
-        chip_body = chip_resp.json()
-        assert chip_body["commit_type"] == "BugFix"
-        assert chip_body["build_type"] == "full_build"
-        assert chip_body["chips"] == ["a5"]
-        assert chip_body["estimated_saving_percent"] == 75.0
-    finally:
-        await db.close()
-        engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_scoring_export_excel_unit_and_endpoint():
+async def test_scoring_export_excel_unit():
     scores = [
         {"login": "bob", "score": 32.5, "error_score": 0, "quadrant": "ENCOURAGE"},
         {"login": "alice", "score": 81.2, "error_score": 0, "quadrant": "INCENTIVE"},
@@ -793,38 +751,6 @@ async def test_scoring_export_excel_unit_and_endpoint():
     assert ws.cell(row=2, column=2).value == "alice"
     assert ws.cell(row=2, column=3).value == pytest.approx(81.2)
     assert ws.cell(row=3, column=2).value == "bob"
-
-    # Full route test via GET /api/v1/contributor-board/scoring/export/excel
-    db, engine = _make_sqlite_session()
-    try:
-        client = TestClient(_build_test_app(db))
-        # No snapshot -> 404
-        empty_resp = client.get("/api/v1/contributor-board/scoring/export/excel")
-        assert empty_resp.status_code == 404
-
-        snap = ContributorScoreSnapshot(
-            version_id=7,
-            repo_name="org/repo",
-            snapshot_date=date(2026, 12, 15),
-            contributor_count=2,
-            statistics={"score_mean": 56.85},
-            scores=scores,
-        )
-        db.add(snap)
-        await db.commit()
-
-        ok_resp = client.get("/api/v1/contributor-board/scoring/export/excel")
-        assert ok_resp.status_code == 200
-        assert (
-            ok_resp.headers["content-type"]
-            == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-        assert ".xlsx" in ok_resp.headers["content-disposition"]
-        wb_route = load_workbook(io.BytesIO(ok_resp.content))
-        assert wb_route["评分排行"].cell(row=2, column=2).value == "alice"
-    finally:
-        await db.close()
-        engine.dispose()
 
 
 # ── Bug 7: Contributor.company populated via detect_company during sync ───────

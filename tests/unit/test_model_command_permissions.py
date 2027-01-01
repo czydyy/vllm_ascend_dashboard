@@ -79,7 +79,6 @@ def test_model_edit_cannot_read_replace_or_clear_commands(model_api):
         payload = {"model_name": "sample", "config_yaml": yaml}
         assert client.post(MODELS, json=payload).status_code == 403
         assert client.put(f"{MODELS}/7", json=payload).status_code == 403
-    assert client.put(f"{MODELS}/7/startup-commands", json=COMMANDS).status_code == 403
     db.commit.assert_not_awaited()
     assert model.series == "original"
     edited = client.put(f"{MODELS}/7", json={"series": "changed"})
@@ -96,8 +95,6 @@ def test_authorized_command_write_is_independent_of_read(model_api):
     client, grants, model, db = model_api
     grants.extend(["model.read", "model.commands_edit"])
     path = f"{MODELS}/7"
-    assert client.put(f"{path}/startup-commands", json={}).json() == {}
-    assert json.loads(model.startup_commands) == {}
     assert client.get(f"{path}/startup-commands").status_code == 403
     grants.append("model.edit")
     edited = client.put(path, json={"startup_commands": COMMANDS})
@@ -148,22 +145,14 @@ def test_sensitive_commands_are_masked_per_device_and_cannot_overwrite_originals
     assert client.get(path).json()["config_yaml"] == model.config_yaml
     assert client.get(f"{path}/startup-commands").json() == commands
     assert client.get(f"{MODELS}/board/configs").json()[0]["startup_commands"] == commands
-    assert client.put(f"{path}/startup-commands", json=masked).status_code == 422
     assert client.put(path, json={"startup_commands": masked}).status_code == 422
     assert json.loads(model.startup_commands) == commands
     db.commit.assert_awaited_once()
 
 
-def test_generated_command_uses_the_same_visibility_and_requires_command_read(model_api):
-    client, grants, model, _ = model_api
-    generate = f"{MODELS}/7/startup-commands/generate"
-    grants.extend(["model.read", "model.generate", "model.edit"])
-    assert client.post(generate).status_code == 403
-    grants.append("model.commands")
-    assert "vllm serve" in client.post(generate).json()["default"]["standard"]["A2"]
-    model.config_yaml = "model_name: https://user:secret-value@example.org/model"
-    assert client.post(generate).json()["default"]["standard"]["A2"] == MASKED_COMMAND
-    grants.append("model.commands_edit")
-    assert "secret-value" in client.post(generate).json()["default"]["standard"]["A2"]
+def test_config_yaml_update_requires_command_edit_grant(model_api):
+    client, grants, _model, _ = model_api
+    grants.extend(["model.read", "model.edit", "model.commands", "model.commands_edit"])
     updated = client.put(f"{MODELS}/7", json={"config_yaml": "model_name: new"})
+    assert updated.status_code == 200
     assert updated.json()["config_yaml"] == "model_name: new"

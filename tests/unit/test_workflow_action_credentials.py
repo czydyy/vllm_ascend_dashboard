@@ -2,12 +2,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from api.v1.project_dashboard import get_dashboard_config, update_dashboard_config
-from contracts.schemas import ProjectDashboardConfigUpdate
+from api.v1.project_dashboard import get_dashboard_config
 from infrastructure.core.config import settings
 from infrastructure.core.github_credentials import GitHubCredential
 from infrastructure.persistence.models import ProjectDashboardConfig, User
@@ -121,17 +119,7 @@ async def test_project_dashboard_config_only_exposes_the_model_matrix():
             result = await get_dashboard_config(db, admin)
             assert [config["config_key"] for config in result["configs"]] == [matrix]
             assert "not-for-project" not in str(result)
-            update = ProjectDashboardConfigUpdate(config_value={"entries": [{"model_name": "Example"}]})
-            for key in [*private_keys, "missing", matrix.upper()]:
-                with pytest.raises(HTTPException) as error:
-                    await update_dashboard_config(key, update, db, admin)
-                assert error.value.status_code == 404
             db.commit.assert_not_awaited()
             db.execute.assert_awaited_once()
-
-            await update_dashboard_config(matrix, update, db, admin)
-            configs = await get_dashboard_config(db, admin)
-            assert configs["configs"][0]["config_value"] == update.config_value
-            db.commit.assert_awaited_once()
     finally:
         engine.dispose()

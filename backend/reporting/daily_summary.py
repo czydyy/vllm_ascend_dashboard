@@ -15,12 +15,7 @@ from infrastructure.clients.github_cache import get_github_cache_for_repo
 from infrastructure.clients.github_client import GitHubClient
 from infrastructure.core.config import settings
 from infrastructure.persistence.models import ProjectDashboardConfig
-from infrastructure.persistence.models.daily_summary import (
-    DailyCommit,
-    DailyIssue,
-    DailyPR,
-    LLMProviderConfig,
-)
+from infrastructure.persistence.models.daily_summary import LLMProviderConfig
 from infrastructure.storage.daily_data_file_store import DailyDataFileStore
 
 logger = logging.getLogger(__name__)
@@ -87,7 +82,7 @@ class DailySummaryService:
         fetch_date: date
     ) -> tuple[int, int]:
         """
-        刷新指定日期的 PR 和 Issue 状态
+        刷新指定日期的 PR 和 Issue 状态（基于 DailyDataFileStore 快照）
 
         Args:
             project: 项目标识
@@ -102,128 +97,127 @@ class DailySummaryService:
         else:
             owner, repo = settings.GITHUB_OWNER, settings.GITHUB_REPO
 
-        # 2. 获取该日期的所有 PR
-        stmt = select(DailyPR).where(
-            DailyPR.project == project,
-            DailyPR.data_date == fetch_date,
+        # 2. 从文件存储加载当日快照
+        daily_data = await self.file_store.load_daily_data(project, fetch_date)
+        if not daily_data:
+            return (0, 0)
+
+        prs = list(daily_data.get("pull_requests", []))
+        issues = list(daily_data.get("issues", []))
+        commits = list(daily_data.get("commits", []))
+
+        # 3. 并发获取所有 PR 的最新状态
+        pr_results = await asyncio.gather(
+            *(self._refresh_pr_status(owner, repo, pr) for pr in prs),
+            return_exceptions=True,
         )
-        result = await self.db.execute(stmt)
-        prs = result.scalars().all()
-
-        # 3. 获取该日期的所有 Issue
-        stmt = select(DailyIssue).where(
-            DailyIssue.project == project,
-            DailyIssue.data_date == fetch_date,
-        )
-        result = await self.db.execute(stmt)
-        issues = result.scalars().all()
-
-        # 4. 并发获取所有 PR 的最新状态
-        pr_tasks = []
-        for pr in prs:
-            pr_tasks.append(self._refresh_pr_status(owner, repo, pr))
-
-        pr_results = await asyncio.gather(*pr_tasks, return_exceptions=True)
         updated_pr_count = sum(1 for r in pr_results if isinstance(r, bool) and r)
 
-        # 5. 并发获取所有 Issue 的最新状态
-        issue_tasks = []
-        for issue in issues:
-            issue_tasks.append(self._refresh_issue_status(owner, repo, issue))
-
-        issue_results = await asyncio.gather(*issue_tasks, return_exceptions=True)
+        # 4. 并发获取所有 Issue 的最新状态
+        issue_results = await asyncio.gather(
+            *(self._refresh_issue_status(owner, repo, issue) for issue in issues),
+            return_exceptions=True,
+        )
         updated_issue_count = sum(1 for r in issue_results if isinstance(r, bool) and r)
 
-        await self.db.commit()
+        # 5. 将更新后的快照写回文件存储
+        if updated_pr_count > 0 or updated_issue_count > 0:
+            await self.file_store.save_daily_data(
+                project=project,
+                data_date=fetch_date,
+                prs=prs,
+                issues=issues,
+                commits=commits,
+            )
 
-        logger.info(f"Refreshed status for {updated_pr_count} PRs and {updated_issue_count} issues on {fetch_date}")
+        logger.info(
+            "Refreshed status for %d/%d PRs and %d/%d issues for %s on %s",
+            updated_pr_count,
+            len(prs),
+            updated_issue_count,
+            len(issues),
+            project,
+            fetch_date,
+        )
         return (len(prs), len(issues))
 
     async def _refresh_pr_status(
         self,
         owner: str,
         repo: str,
-        pr: DailyPR
+        pr: dict
     ) -> bool:
-        """刷新单个 PR 的状态"""
+        """刷新单个 PR 快照的状态"""
+        pr_number = pr.get("number") or pr.get("pr_number")
+        if not isinstance(pr_number, int):
+            return False
+
         try:
-            pr_detail = await self.github_client.get_pr_detail(owner, repo, pr.pr_number)
+            pr_detail = await self.github_client.get_pr_detail(owner, repo, pr_number)
             if not pr_detail:
                 return False
 
-            # 更新状态
-            pr.state = pr_detail.get('state', pr.state)
+            if "state" in pr_detail:
+                pr["state"] = pr_detail["state"]
+            if "merged" in pr_detail:
+                pr["merged"] = bool(pr_detail["merged"])
+            if "merged_at" in pr_detail:
+                pr["merged_at"] = pr_detail["merged_at"]
+            if "closed_at" in pr_detail:
+                pr["closed_at"] = pr_detail["closed_at"]
+            if "updated_at" in pr_detail:
+                pr["updated_at"] = pr_detail["updated_at"]
+            if "title" in pr_detail and pr_detail["title"] is not None:
+                pr["title"] = pr_detail["title"]
+            if isinstance(pr_detail.get("user"), dict):
+                pr["user"] = pr_detail["user"]
+                if "author" in pr and pr_detail["user"].get("login"):
+                    pr["author"] = pr_detail["user"]["login"]
+            if "labels" in pr_detail and pr_detail["labels"] is not None:
+                pr["labels"] = pr_detail["labels"]
 
-            # 更新合入信息
-            if pr_detail.get('merged'):
-                pr.state = 'merged'
-                pr.merged_at = self._parse_datetime(pr_detail.get('merged_at'))
-
-            # 更新其他信息
-            pr.title = pr_detail.get('title', pr.title)
-            pr.author = pr_detail.get('user', {}).get('login', pr.author)
-            pr.labels = pr_detail.get('labels', pr.labels)
-
-            await self.db.flush()
             return True
         except Exception as e:
-            logger.error(f"Failed to refresh PR #{pr.pr_number} status: {e}")
+            logger.error("Failed to refresh PR #%s status: %s", pr_number, e)
             return False
 
     async def _refresh_issue_status(
         self,
         owner: str,
         repo: str,
-        issue: DailyIssue
+        issue: dict
     ) -> bool:
-        """刷新单个 Issue 的状态"""
+        """刷新单个 Issue 快照的状态"""
+        issue_number = issue.get("number") or issue.get("issue_number")
+        if not isinstance(issue_number, int):
+            return False
+
         try:
-            issue_detail = await self.github_client.get_issue(owner, repo, issue.issue_number)
+            issue_detail = await self.github_client.get_issue(owner, repo, issue_number)
             if not issue_detail:
                 return False
 
-            # 更新状态
-            issue.state = issue_detail.get('state', issue.state)
+            if "state" in issue_detail:
+                issue["state"] = issue_detail["state"]
+            if "closed_at" in issue_detail:
+                issue["closed_at"] = issue_detail["closed_at"]
+            if "updated_at" in issue_detail:
+                issue["updated_at"] = issue_detail["updated_at"]
+            if "title" in issue_detail and issue_detail["title"] is not None:
+                issue["title"] = issue_detail["title"]
+            if isinstance(issue_detail.get("user"), dict):
+                issue["user"] = issue_detail["user"]
+                if "author" in issue and issue_detail["user"].get("login"):
+                    issue["author"] = issue_detail["user"]["login"]
+            if "labels" in issue_detail and issue_detail["labels"] is not None:
+                issue["labels"] = issue_detail["labels"]
+            if "comments" in issue_detail and issue_detail["comments"] is not None:
+                issue["comments"] = issue_detail["comments"]
 
-            # 更新关闭信息
-            if issue.state == 'closed':
-                issue.closed_at = self._parse_datetime(issue_detail.get('closed_at'))
-
-            # 更新其他信息
-            issue.title = issue_detail.get('title', issue.title)
-            issue.author = issue_detail.get('user', {}).get('login', issue.author)
-            issue.labels = issue_detail.get('labels', issue.labels)
-
-            await self.db.flush()
             return True
         except Exception as e:
-            logger.error(f"Failed to refresh Issue #{issue.issue_number} status: {e}")
+            logger.error("Failed to refresh Issue #%s status: %s", issue_number, e)
             return False
-
-    def _parse_datetime(self, dt_str: str | None) -> datetime | None:
-        """
-        解析 GitHub API 返回的时间字符串
-
-        Args:
-            dt_str: ISO 格式的时间字符串，如 "2026-04-10T12:30:45Z"
-
-        Returns:
-            datetime 对象或 None（转换为 UTC 时间存储）
-        """
-        if not dt_str:
-            return None
-
-        try:
-            # GitHub API 返回的时间格式：2026-04-10T12:30:45Z
-            # 替换 Z 为 +00:00 以解析为带时区的 datetime
-            if dt_str.endswith('Z'):
-                dt_str = dt_str[:-1] + '+00:00'
-            dt = datetime.fromisoformat(dt_str)
-            # 转换为 UTC 时间存储（数据库存储 naive datetime，我们统一用 UTC）
-            return dt.astimezone(UTC).replace(tzinfo=None)
-        except (ValueError, TypeError):
-            logger.warning(f"Failed to parse datetime: {dt_str}")
-            return None
 
     async def fetch_daily_data(self, project: str, fetch_date: date, force_refresh: bool = False) -> DailyData:
         """
@@ -393,177 +387,6 @@ class DailySummaryService:
             logger.error(f"Failed to get commits from local cache for {owner}/{repo}: {e}")
             return []
 
-    async def _delete_daily_data(self, project: str, fetch_date: date) -> None:
-        """删除指定日期的所有数据（用于强制刷新）"""
-        try:
-            # 删除 PRs
-            stmt = DailyPR.__table__.delete().where(
-                DailyPR.project == project,
-                DailyPR.data_date == fetch_date,
-            )
-            await self.db.execute(stmt)
-
-            # 删除 Issues
-            stmt = DailyIssue.__table__.delete().where(
-                DailyIssue.project == project,
-                DailyIssue.data_date == fetch_date,
-            )
-            await self.db.execute(stmt)
-
-            # 删除 Commits
-            stmt = DailyCommit.__table__.delete().where(
-                DailyCommit.project == project,
-                DailyCommit.data_date == fetch_date,
-            )
-            await self.db.execute(stmt)
-
-            await self.db.commit()
-            logger.info(f"Deleted daily data for {project} on {fetch_date}")
-        except Exception as e:
-            await self.db.rollback()
-            logger.error(f"Failed to delete daily data: {e}")
-            raise
-
-    async def _save_to_database(
-        self,
-        project: str,
-        fetch_date: date,
-        prs: list[dict],
-        issues: list[dict],
-        commits: list[dict]
-    ) -> None:
-        """保存数据到数据库（使用 upsert：已存在的记录更新，新记录插入）"""
-        try:
-            # 保存 PRs
-            for pr in prs:
-                stmt = select(DailyPR).where(
-                    DailyPR.project == project,
-                    DailyPR.pr_number == pr["number"],
-                    DailyPR.data_date == fetch_date,
-                )
-                result = await self.db.execute(stmt)
-                existing = result.scalar_one_or_none()
-
-                if existing:
-                    existing.title = pr["title"]
-                    existing.state = pr["state"]
-                    existing.author = pr["user"]["login"]
-                    existing.merged_at = self._parse_datetime(pr.get("merged_at"))
-                    existing.labels = pr.get("labels", [])
-                    existing.body = pr.get("body", "")
-                    existing.commits = pr.get("commits", [])
-                else:
-                    db_pr = DailyPR(
-                        project=project,
-                        pr_number=pr["number"],
-                        title=pr["title"],
-                        state=pr["state"],
-                        author=pr["user"]["login"],
-                        created_at=self._parse_datetime(pr.get("created_at")),
-                        merged_at=self._parse_datetime(pr.get("merged_at")),
-                        html_url=pr["html_url"],
-                        labels=pr.get("labels", []),
-                        body=pr.get("body", ""),
-                        commits=pr.get("commits", []),
-                        data_date=fetch_date,
-                    )
-                    self.db.add(db_pr)
-
-            # 保存 Issues
-            for issue in issues:
-                stmt = select(DailyIssue).where(
-                    DailyIssue.project == project,
-                    DailyIssue.issue_number == issue["number"],
-                    DailyIssue.data_date == fetch_date,
-                )
-                result = await self.db.execute(stmt)
-                existing = result.scalar_one_or_none()
-
-                if existing:
-                    existing.title = issue["title"]
-                    existing.state = issue["state"]
-                    existing.author = issue["user"]["login"]
-                    existing.closed_at = self._parse_datetime(issue.get("closed_at"))
-                    existing.labels = issue.get("labels", [])
-                    existing.body = issue.get("body", "")
-                    existing.comments_count = issue.get("comments", 0)
-                else:
-                    db_issue = DailyIssue(
-                        project=project,
-                        issue_number=issue["number"],
-                        title=issue["title"],
-                        state=issue["state"],
-                        author=issue["user"]["login"],
-                        created_at=self._parse_datetime(issue.get("created_at")),
-                        closed_at=self._parse_datetime(issue.get("closed_at")),
-                        html_url=issue["html_url"],
-                        labels=issue.get("labels", []),
-                        body=issue.get("body", ""),
-                        comments_count=issue.get("comments", 0),
-                        data_date=fetch_date,
-                    )
-                    self.db.add(db_issue)
-
-            # 保存 Commits
-            for commit in commits:
-                # Validate required fields
-                if not commit.get("committed_at"):
-                    logger.warning(f"Commit missing committed_at, using fetch_date as fallback: {commit.get('sha')}")
-                    # Use fetch_date with time 00:00:00 as fallback
-                    shanghai_tz = ZoneInfo('Asia/Shanghai')
-                    fallback_datetime = datetime.combine(fetch_date, time.min, tzinfo=shanghai_tz)
-                    fallback_datetime_utc = fallback_datetime.astimezone(UTC)
-                    commit["committed_at"] = fallback_datetime_utc.isoformat().replace('+00:00', 'Z')
-
-                stmt = select(DailyCommit).where(
-                    DailyCommit.project == project,
-                    DailyCommit.sha == commit["sha"],
-                    DailyCommit.data_date == fetch_date,
-                )
-                result = await self.db.execute(stmt)
-                existing = result.scalar_one_or_none()
-
-                if existing:
-                    existing.message = commit["message"]
-                    existing.full_message = commit.get("full_message", commit["message"])
-                    existing.author = commit["author"]
-                    existing.author_email = commit.get("author_email", "")
-                    existing.committed_at = self._parse_datetime(commit.get("committed_at"))
-                    existing.pr_number = commit.get("pr_number")
-                    existing.pr_title = commit.get("pr_title")
-                    existing.pr_description = commit.get("pr_description")
-                    existing.files_changed = commit.get("files_changed", [])
-                    existing.additions = commit.get("additions", 0)
-                    existing.deletions = commit.get("deletions", 0)
-                else:
-                    db_commit = DailyCommit(
-                        project=project,
-                        sha=commit["sha"],
-                        short_sha=commit["short_sha"],
-                        message=commit["message"],
-                        full_message=commit.get("full_message", commit["message"]),
-                        author=commit["author"],
-                        author_email=commit.get("author_email", ""),
-                        committed_at=self._parse_datetime(commit.get("committed_at")),
-                        html_url=commit["html_url"],
-                        pr_number=commit.get("pr_number"),
-                        pr_title=commit.get("pr_title"),
-                        pr_description=commit.get("pr_description"),
-                        files_changed=commit.get("files_changed", []),
-                        additions=commit.get("additions", 0),
-                        deletions=commit.get("deletions", 0),
-                        data_date=fetch_date,
-                    )
-                    self.db.add(db_commit)
-
-            await self.db.commit()
-            logger.info(f"Saved {len(prs)} PRs, {len(issues)} Issues, {len(commits)} Commits for {project} on {fetch_date}")
-
-        except Exception as e:
-            await self.db.rollback()
-            logger.error(f"Failed to save daily data: {e}")
-            raise
-
     async def generate_summary(
         self,
         project: str,
@@ -694,10 +517,6 @@ class DailySummaryService:
             issues=data.get("issues", []),
             commits=data.get("commits", [])
         )
-
-    def _model_to_dict(self, obj) -> dict:
-        """SQLAlchemy 模型转字典"""
-        return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
 
     async def _get_system_prompt(self, project: str) -> str:
         """获取系统提示词"""
