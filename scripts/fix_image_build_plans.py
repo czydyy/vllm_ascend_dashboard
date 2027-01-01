@@ -3,7 +3,7 @@
 对应模型变更 ImageBuildPlan.__table_args__ = (UniqueConstraint("pr_number","repo_name", name="uq_build_plan_pr_repo"),)
 
 仅供开发环境使用。先从私有开发配置导入 MYSQL_PASSWORD，再执行：
-    python fix_image_build_plans.py
+    python scripts/fix_image_build_plans.py
 """
 import os
 

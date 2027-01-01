@@ -92,25 +92,11 @@ export async function getTrends(days?: number, limited = false): Promise<{ items
   return data
 }
 
-export interface SecurityItem {
-  file_path: string
-  line_number: number | null
-  severity: string | null
-  tool: string | null
-  rule_id: string | null
-  message: string | null
-}
-
 export interface CompareResult {
   a: (Record<string, number | string | null> & { tag?: string }) | null
   b: (Record<string, number | string | null> & { tag?: string }) | null
   deltas: Record<string, number>
   error?: string
-}
-
-export async function getSecurity(limit?: number): Promise<{ items: SecurityItem[] }> {
-  const { data } = await api.get('/code-metrics/security', { params: { limit } })
-  return data
 }
 
 export async function syncHeatmap(days?: number): Promise<{ updated: number; total_files: number }> {
@@ -171,11 +157,6 @@ export async function getCICorrelation(days?: number): Promise<{ items: CICorrel
 
 export async function triggerCollection(branch?: string, tag?: string): Promise<{ status: string; message?: string; branch?: string }> {
   const { data } = await api.post('/code-metrics/trigger', null, { params: { branch, tag } })
-  return data
-}
-
-export async function getSnapshotDetail(snapshotId: number): Promise<Record<string, unknown>> {
-  const { data } = await api.get(`/code-metrics/snapshot/${snapshotId}`)
   return data
 }
 

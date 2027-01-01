@@ -23,15 +23,3 @@ export const useLogQuery = (filters: LogQueryRequest) => {
     placeholderData: (prev) => prev,
   })
 }
-
-/**
- * 获取单条日志详情（点击展开时按需加载）
- */
-export const useLogEntry = (logId: string | null) => {
-  return useQuery({
-    queryKey: ['log-entry', logId],
-    queryFn: () =>
-      logId ? logsApi.getLogEntry(logId) : Promise.resolve(null),
-    enabled: !!logId,
-  })
-}

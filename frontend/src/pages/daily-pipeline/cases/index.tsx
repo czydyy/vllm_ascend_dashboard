@@ -8,13 +8,20 @@ import { useDailyQueryError } from '../shared/useDailyQueryError'
 import { ProTable } from '@ant-design/pro-components'
 import type { ProColumns } from '@ant-design/pro-components'
 import type { SelectProps } from 'antd'
-import type { DailyCaseFilters } from './dailyCaseFilters'
 import { useDailyCaseMutations, useDailyCasesPage } from '../../../hooks/useDailyPipeline'
 import type { DailyCase, DailyCasePageFilterOptions } from '../../../services/dailyPipeline'
 import DailyCaseTag from './DailyCaseTag'
 import { dailyTableRefresh } from '../shared/dailyTableRefresh'
 import '../shared/DailyViewportTable.css'
 import './DailyCases.css'
+
+interface DailyCaseFilters {
+  name?: string
+  hardware?: string[]
+  testType?: string[]
+  tags?: string[]
+  status?: DailyCase['status'][]
+}
 
 type TagRenderProps = Parameters<NonNullable<SelectProps['tagRender']>>[0]
 type TagOption = Parameters<NonNullable<SelectProps['optionRender']>>[0]

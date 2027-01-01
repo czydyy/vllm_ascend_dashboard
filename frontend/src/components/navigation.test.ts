@@ -172,7 +172,9 @@ describe('workspace navigation', () => {
     ['/admin/daily-report', '/admin/daily-report', 'management', [], '运行日报推送', false],
     ['/admin/github-operations', '/admin/github-operations', 'management', [], 'GitHub 操作记录', false],
     ['/admin/feedback', '/admin/feedback', 'management', [], '意见反馈', false],
-    ['/daily-pipeline/processing-progress', '/daily-pipeline/issue-tracking', 'delivery', ['/daily-pipeline'], '处理进展', true],
+    ['/daily-pipeline/issue-tracking', '/daily-pipeline/issue-tracking', 'delivery', ['/daily-pipeline'], '问题跟踪', false],
+    ['/daily-pipeline/issue-tracking/issues/42/progress', '/daily-pipeline/issue-tracking', 'delivery', ['/daily-pipeline'], '处理进展', true],
+    ['/daily-pipeline/issue-tracking/cases/case-1/progress', '/daily-pipeline/issue-tracking', 'delivery', ['/daily-pipeline'], '处理进展', true],
     ['/workflow-actions/commands/new', '/workflow-actions/commands', 'delivery', ['/workflow-actions'], '命令触发', false],
   ] as const)(
     'resolves %s to its owning menu, top section, and detail breadcrumb flag',

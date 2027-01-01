@@ -83,12 +83,6 @@ export const updateReportConfig = async (data: DailyReportConfigUpdate): Promise
   return response.data
 }
 
-export const triggerReport = async (reportDate?: string): Promise<DailyReportTriggerResponse> => {
-  const params = reportDate ? { report_date: reportDate } : {}
-  const response = await longTimeoutApiClient.post<DailyReportTriggerResponse>('/daily-report/trigger', null, { params })
-  return response.data
-}
-
 export const getReportHistory = async (limit = 20, offset = 0): Promise<DailyReportHistoryResponse> => {
   const response = await api.get<DailyReportHistoryResponse>('/daily-report/history', { params: { limit, offset } })
   return response.data

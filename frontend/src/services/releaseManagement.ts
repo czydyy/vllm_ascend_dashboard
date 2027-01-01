@@ -282,15 +282,6 @@ export interface ThirdPartyVersionHistory {
   internal_run_id?: number
 }
 
-export interface ComplianceCheckResult {
-  run_id: number
-  compliant: Array<{ component: string; version: string; normalized_version?: string; status: string }>
-  violations: Array<{ component: string; version: string; normalized_version?: string; expected: string[] | null; min_version: string | null; max_version: string | null }>
-  unknown?: Array<{ component: string; version: string; normalized_version?: string; status: string }>
-  compliance_rate: number
-  baseline_coverage?: number
-}
-
 export interface ThirdPartyRunItem {
   id: number
   workflow_id: number
@@ -379,7 +370,6 @@ export interface ThirdPartySnapshot {
   branch: string | null
   commit_sha: string | null
   created_at: string | null
-  data_source?: 'snapshot' | 'legacy'
   phases?: ThirdPartyPhaseSummary[]
   phase_summary?: Record<string, { total: number; conflicts: number; completeness: number; revision: number; generated_at: string | null }>
   conflicts?: Array<{ component: string; status: string; phases: string[]; versions: string[]; variants: string[] }>
@@ -871,16 +861,6 @@ export interface SyncTasksResult {
   total: number
 }
 
-export interface DurationTrendPoint {
-  period: string
-  count: number
-  success_count: number
-  success_rate: number
-  avg_duration: number
-  min_duration: number
-  max_duration: number
-}
-
 export interface WorkflowComparison {
   workflow_id: number
   workflow_name: string
@@ -909,13 +889,6 @@ export const listWorkflows = async (enabledOnly = true) => {
 export const discoverWorkflows = async (owner: string, repo: string) => {
   const response = await api.post('/release-management/workflows/discover', null, {
     params: { owner, repo },
-  })
-  return response.data
-}
-
-export const toggleWorkflow = async (workflowId: number, enabled: boolean) => {
-  const response = await api.put('/release-management/workflows/${workflowId}/toggle', null, {
-    params: { enabled },
   })
   return response.data
 }
@@ -1010,19 +983,6 @@ export const getRunDetail = async (runId: number) => {
   const response = await api.get<{ run: BuildRun; groups: BuildGroup[] }>(
     `/release-management/runs/${runId}`,
   )
-  return response.data
-}
-
-export const getDurationTrend = async (
-  workflowIds: number[] | null,
-  daysBack = 30,
-  aggregate: 'day' | 'week' = 'day',
-) => {
-  const params: Record<string, unknown> = { days_back: daysBack, aggregate }
-  if (workflowIds) params.workflow_ids = workflowIds.join(',')
-  const response = await api.get<DurationTrendPoint[]>('/release-management/trends/duration', {
-    params,
-  })
   return response.data
 }
 
@@ -1184,13 +1144,6 @@ export const commitBaselineImport = async (
 
 export const deleteBaseline = async (baselineId: number) => {
   const response = await api.delete(`/release-management/third-party/baselines/${baselineId}`)
-  return response.data
-}
-
-export const getComplianceCheck = async (runId: number) => {
-  const response = await api.get<ComplianceCheckResult>('/release-management/third-party/compliance', {
-    params: { run_id: runId },
-  })
   return response.data
 }
 
@@ -1748,29 +1701,6 @@ export function fmtDuration(sec: number): string {
   return `${h}h${m % 60}m`
 }
 
-export function getStatusColor(status: string): string {
-  const s = status.toLowerCase()
-  if (s === 'success') return '#52c41a'
-  if (s === 'failure') return '#ff4d4f'
-  if (s === 'cancelled') return '#faad14'
-  if (s === 'skipped') return '#d9d9d9'
-  return '#1890ff'
-}
-
-export function getTrustLevelColor(level: string): string {
-  const l = level.toLowerCase()
-  if (l === 'high') return '#52c41a'
-  if (l === 'medium') return '#faad14'
-  return '#ff4d4f'
-}
-
-export function trustScoreColor(score: number | null): string {
-  if (score === null) return '#8c8c8c'
-  if (score >= 80) return '#52c41a'
-  if (score >= 60) return '#faad14'
-  return '#ff4d4f'
-}
-
 export const getComparison = async (workflowIds: number[], daysBack = 30) => {
   const response = await api.get<ComparisonResult>('/release-management/comparison', {
     params: { workflow_ids: workflowIds.join(','), days_back: daysBack },
@@ -1897,23 +1827,6 @@ export const listPreflights = async (
   return response.data
 }
 
-export const getPreflight = async (id: number): Promise<PreflightResult> => {
-  const response = await api.get<PreflightResult>(`/release-management/preflight/${id}`)
-  return response.data
-}
-
-export const getRunCompatFindings = async (runId: number): Promise<CompatFinding[]> => {
-  const response = await api.get<CompatFinding[]>(`/release-management/runs/${runId}/compat-findings`)
-  return response.data
-}
-
-export const getSnapshotCompatFindings = async (snapshotId: number): Promise<CompatFinding[]> => {
-  const response = await api.get<CompatFinding[]>(
-    `/release-management/snapshots/${snapshotId}/compat-findings`,
-  )
-  return response.data
-}
-
 // ==================== 配套门禁 ====================
 
 export const getGateConfigs = async (
@@ -1981,11 +1894,6 @@ export const recomputeAttribution = async (
     `/release-management/runs/${runId}/attribution/recompute`,
     data,
   )
-  return response.data
-}
-
-export const getAttributionDetail = async (id: number): Promise<AttributionFinding> => {
-  const response = await api.get<AttributionFinding>(`/release-management/attribution/${id}`)
   return response.data
 }
 

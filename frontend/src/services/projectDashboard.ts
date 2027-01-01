@@ -74,29 +74,6 @@ export const getDashboardConfig = async () => {
 }
 
 /**
- * Update dashboard config (admin only)
- */
-export const updateDashboardConfig = async (
-  configKey: string,
-  configValue: Record<string, unknown>,
-  description?: string
-) => {
-  const response = await api.put<{ success: boolean; message: string; config: ProjectDashboardConfig }>(
-    `/project-dashboard/config/${configKey}`,
-    { config_value: configValue, description }
-  )
-  return response.data
-}
-
-/**
- * Update local git cache (admin only)
- */
-export const updateLocalCache = async () => {
-  const response = await api.post<{ success: boolean; message: string }>('/project-dashboard/cache/update')
-  return response.data
-}
-
-/**
  * Rebuild local git cache (admin only) - deletes and reclones repo
  */
 export const rebuildLocalCache = async () => {
@@ -108,7 +85,7 @@ export const rebuildLocalCache = async () => {
  * Fix local git cache (admin only) - cleans up locks and resets state without reclone
  */
 export const fixLocalCache = async () => {
-  const response = await api.post<{ success: boolean; message: string }>('/project-dashboard/cache/fix')
+  const response = await api.post<{ success: boolean; message: string }>('/project-dashboard/github-cache/fix')
   return response.data
 }
 

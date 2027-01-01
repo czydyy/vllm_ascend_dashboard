@@ -1,5 +1,6 @@
 import type { MenuDataItem } from '@ant-design/pro-components'
 import type { MenuProps } from 'antd'
+import { matchPath } from 'react-router-dom'
 import {
   AppstoreOutlined,
   BellOutlined,
@@ -91,7 +92,10 @@ const navigation: NavItem[] = [
           { path: '/daily-pipeline/collection', name: '流水线采集' },
           {
             path: '/daily-pipeline/issue-tracking', name: '问题跟踪',
-            details: { '/daily-pipeline/processing-progress': '处理进展' },
+            details: {
+              '/daily-pipeline/issue-tracking/issues/:issueNumber/progress': '处理进展',
+              '/daily-pipeline/issue-tracking/cases/:failureId/progress': '处理进展',
+            },
           },
           { path: '/daily-pipeline/agent-evaluation', name: 'Agent 评价' },
         ],
@@ -305,7 +309,10 @@ export function getPageContext(items: NavItem[], pathname: string, origin?: stri
         }
       }
       for (const [path, title, isDetail] of candidates) {
-        if (path.length > length && (normalizedPath === path || normalizedPath.startsWith(path + '/'))) {
+        const matched = path.includes(':')
+          ? Boolean(matchPath(path, normalizedPath))
+          : normalizedPath === path || normalizedPath.startsWith(path + '/')
+        if (path.length > length && matched) {
           length = path.length
           match = {
             key,

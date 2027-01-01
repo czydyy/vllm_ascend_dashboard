@@ -89,14 +89,6 @@ export const getModelReports = async (
 }
 
 /**
- * 获取最新模型报告
- */
-export const getLatestReport = async (modelId: number): Promise<ModelReport> => {
-  const response = await api.get<ModelReport>(`/models/${modelId}/reports/latest`)
-  return response.data
-}
-
-/**
  * 获取指定报告详情
  */
 export const getReport = async (modelId: number, reportId: number): Promise<ModelReport> => {
@@ -211,35 +203,6 @@ export const getStartupCommands = async (modelId: number): Promise<StartupComman
   return response.data
 }
 
-/**
- * 更新启动命令
- */
-export const updateStartupCommands = async (
-  modelId: number,
-  commands: Record<string, string>
-): Promise<StartupCommands> => {
-  const response = await api.put<StartupCommands>(
-    `/models/${modelId}/startup-commands`,
-    commands
-  )
-  return response.data
-}
-
-/**
- * 从 YAML 配置生成启动命令
- */
-export const generateStartupCommand = async (
-  modelId: number,
-  vllmVersion?: string
-): Promise<StartupCommands> => {
-  const response = await api.post<StartupCommands>(
-    `/models/${modelId}/startup-commands/generate`,
-    null,
-    { params: { vllm_version: vllmVersion } }
-  )
-  return response.data
-}
-
 // ============ 同步配置 API ============
 
 /**
@@ -249,14 +212,6 @@ export const getSyncConfigs = async (enabled?: boolean): Promise<ModelSyncConfig
   const response = await api.get<ModelSyncConfig[]>('/model-sync-configs', {
     params: { enabled },
   })
-  return response.data
-}
-
-/**
- * 获取同步配置详情
- */
-export const getSyncConfig = async (configId: number): Promise<ModelSyncConfig> => {
-  const response = await api.get<ModelSyncConfig>(`/model-sync-configs/${configId}`)
   return response.data
 }
 
@@ -304,20 +259,11 @@ export const triggerSync = async (configId: number): Promise<{ message: string }
   return response.data
 }
 
-/**
- * 同步所有配置
- */
-export const syncAllConfigs = async (): Promise<{ message: string }> => {
-  const response = await api.post<{ message: string }>('/model-sync-configs/sync-all')
-  return response.data
-}
-
 // ============ 支持矩阵 API ============
 
 import type {
   SupportMatrixResponse,
   FeatureCompatResponse,
-  GlobalFeaturesResponse,
   SyncStatus,
   SyncResult,
 } from '../types/models'
@@ -335,11 +281,6 @@ export const getSupportMatrix = async (params?: {
 
 export const getFeatureCompatibility = async (): Promise<FeatureCompatResponse> => {
   const response = await api.get<FeatureCompatResponse>('/models/feature-compatibility')
-  return response.data
-}
-
-export const getGlobalFeatures = async (): Promise<GlobalFeaturesResponse> => {
-  const response = await api.get<GlobalFeaturesResponse>('/models/global-features')
   return response.data
 }
 

@@ -80,8 +80,3 @@ export async function getNpuQueueTrendDetail(capturedAt: string, pool?: string) 
   })
   return response.data
 }
-
-export async function getNpuQueueDiagnostics() {
-  const response = await api.get('/npu-queue/diagnostics')
-  return response.data
-}

@@ -16,37 +16,6 @@ export const useDailySummary = (project: string, date: string) => {
 }
 
 /**
- * 获取每日总结列表
- */
-export const useDailySummaryList = (project: string, limit: number = 30, offset: number = 0) => {
-  return useQuery({
-    queryKey: ['daily-summary-list', project, limit, offset],
-    queryFn: () => api.getDailySummaryList(project, limit, offset),
-    placeholderData: keepPreviousData,
-    enabled: !!project,
-  })
-}
-
-/**
- * 生成每日总结
- */
-export const useGenerateDailySummary = () => {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: api.generateDailySummary,
-    onSuccess: () => {
-      // 刷新相关查询
-      queryClient.invalidateQueries({ queryKey: ['daily-summary'] })
-      queryClient.invalidateQueries({ queryKey: ['daily-summary-list'] })
-    },
-    onError: (error) => {
-      console.error('Failed to generate daily summary:', error)
-    },
-  })
-}
-
-/**
  * 获取每日数据
  */
 export const useFetchDailyData = () => {
@@ -205,17 +174,6 @@ export const useDailyData = (project: string, date: string, enabled = true) => {
     queryFn: () => api.getDailyData(project, date),
     enabled: enabled && !!project && !!date,
     placeholderData: keepPreviousData,
-  })
-}
-
-/**
- * 获取项目可用日期列表
- */
-export const useAvailableDates = (project: string, limit: number = 30) => {
-  return useQuery({
-    queryKey: ['available-dates', project],
-    queryFn: () => api.getAvailableDates(project, limit),
-    enabled: !!project,
   })
 }
 

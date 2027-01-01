@@ -41,37 +41,11 @@ export const useTestCases = (params?: {
   })
 }
 
-export const useCaseDetail = (caseId: number | null) => {
-  return useQuery({
-    queryKey: ['test-board-case-detail', caseId],
-    queryFn: () => caseId ? testBoardApi.getCaseDetail(caseId) : Promise.resolve(null),
-    enabled: !!caseId,
-  })
-}
-
 export const useFilterOptions = (enabled = true) => {
   return useQuery({
     queryKey: ['test-board-filter-options'],
     queryFn: () => testBoardApi.getFilterOptions(),
     enabled,
-  })
-}
-
-export const useTestRuns = (params?: {
-  test_case_id?: number
-  ci_run_id?: number
-  workflow_name?: string
-  result?: string
-  search?: string
-  days?: number
-  page?: number
-  per_page?: number
-}, enabled = true) => {
-  return useQuery({
-    queryKey: ['test-board-runs', params],
-    queryFn: () => testBoardApi.getRuns(params),
-    enabled,
-    placeholderData: keepPreviousData,
   })
 }
 
@@ -106,17 +80,6 @@ export const useFailureBreakdown = (params?: {
   })
 }
 
-export const useDurationAnalysis = (params?: {
-  days?: number
-  suite_name?: string
-}) => {
-  return useQuery({
-    queryKey: ['test-board-duration', params],
-    queryFn: () => testBoardApi.getDurationAnalysis(params),
-    placeholderData: keepPreviousData,
-  })
-}
-
 export const useOwnerMatrix = (enabled = true) => {
   return useQuery({
     queryKey: ['test-board-owners'],
@@ -137,14 +100,6 @@ export const useTestCaseFeatureMatrix = () => {
   return useQuery({
     queryKey: ['test-board-case-matrix'],
     queryFn: testBoardApi.getCaseFeatureMatrix,
-  })
-}
-
-export const useTestTrends = (days: number = 30) => {
-  return useQuery({
-    queryKey: ['test-board-trends', days],
-    queryFn: () => testBoardApi.getTrends(days),
-    placeholderData: keepPreviousData,
   })
 }
 
@@ -220,16 +175,6 @@ export const useTriggerSync = () => {
         predicate: (query) =>
           typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('test-board'),
       })
-    },
-  })
-}
-
-export const useAnnotateFailure = () => {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: testBoardApi.annotateFailure,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['test-board-runs'] })
     },
   })
 }

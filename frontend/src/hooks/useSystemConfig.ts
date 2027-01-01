@@ -1,9 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import * as systemConfigApi from '../services/systemConfig'
 import type {
-  SyncConfigUpdate,
   AppConfigUpdate,
-  GitHubConfigUpdate,
   GitHubOAuthConfigUpdate,
 } from '../types/systemConfig'
 
@@ -44,20 +42,6 @@ export const useUpdateAppConfig = () => {
   })
 }
 
-/**
- * 更新 GitHub 配置
- */
-export const useUpdateGitHubConfig = () => {
-  const queryClient = useQueryClient()
-  
-  return useMutation({
-    mutationFn: (data: GitHubConfigUpdate) => systemConfigApi.updateGitHubConfig(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['system-config'] })
-    },
-  })
-}
-
 export const useAddGitHubToken = () => {
   const queryClient = useQueryClient()
   return useMutation({
@@ -90,29 +74,5 @@ export const useUpdateGitHubOAuthConfig = () => {
       queryClient.invalidateQueries({ queryKey: ['system-config'] })
       queryClient.invalidateQueries({ queryKey: ['github-oauth-status'] })
     },
-  })
-}
-
-/**
- * 更新同步配置
- */
-export const useUpdateSyncConfig = () => {
-  const queryClient = useQueryClient()
-  
-  return useMutation({
-    mutationFn: (data: SyncConfigUpdate) => systemConfigApi.updateSyncConfig(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['system-config'] })
-      queryClient.invalidateQueries({ queryKey: ['system-status'] })
-    },
-  })
-}
-
-/**
- * 触发配置重载
- */
-export const useTriggerConfigReload = () => {
-  return useMutation({
-    mutationFn: systemConfigApi.triggerConfigReload,
   })
 }

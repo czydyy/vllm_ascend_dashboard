@@ -78,6 +78,9 @@ describe('commandPalette helpers', () => {
     const entries = flattenNavigationCommands(getNavigation(all))
 
     expect(filterCommandItems(entries, 'runner')[0]?.path).toBe('/runners')
+    expect(filterCommandItems(entries, 'lineage').some(item => item.path === '/image-build-overview')).toBe(true)
+    expect(filterCommandItems(entries, 'skopeo').some(item => item.path === '/image-transfer')).toBe(true)
+    expect(filterCommandItems(entries, '跨仓').some(item => item.path === '/image-transfer')).toBe(true)
     expect(filterCommandItems(entries, 'smtp').some(item => item.path === '/admin/notifications')).toBe(true)
     expect(filterCommandItems(entries, 'ci 失败')[0]?.path).toBe('/ci/daily-failure')
     expect(filterCommandItems(entries, 'm2m tag')[0]?.path).toBe('/main2main/upgrades')
