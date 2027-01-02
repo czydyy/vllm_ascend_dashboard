@@ -76,9 +76,22 @@ def test_resolve_effective_run_jobs_attempt1_baseline_only_success_overwrites():
         # Cancelled (6h timeout) -> Cancelled (1m): Attempt 1 baseline MUST remain
         _job(106, "cancel_then_cancel", 1, "cancelled", ts=t1),
         _job(206, "cancel_then_cancel", 2, "cancelled", ts=t2),
-        # Cancelled -> Failure: Attempt 1 baseline MUST remain
+        # Cancelled -> Failure: actionable failure upgrades earlier cancelled attempt
         _job(107, "cancel_then_fail", 1, "cancelled", ts=t1),
         _job(207, "cancel_then_fail", 2, "failure", ts=t2),
+        # Cancelled -> Failure -> Failure: Attempt 2 failure upgrades cancel; Attempt 3 must NOT overwrite Attempt 2
+        _job(111, "cancel_then_fail_then_fail", 1, "cancelled", ts=t1),
+        _job(211, "cancel_then_fail_then_fail", 2, "failure", ts=t2),
+        _job(311, "cancel_then_fail_then_fail", 3, "failure", ts=t3),
+        # Cancelled -> Failure -> Cancel: Attempt 2 actionable failure survives later cancel
+        _job(112, "cancel_then_fail_then_cancel", 1, "cancelled", ts=t1),
+        _job(212, "cancel_then_fail_then_cancel", 2, "failure", ts=t2),
+        _job(312, "cancel_then_fail_then_cancel", 3, "cancelled", ts=t3),
+        # Cancelled -> Timed out / Startup failure: actionable failures upgrade earlier cancel
+        _job(113, "cancel_then_timed_out", 1, "cancelled", ts=t1),
+        _job(213, "cancel_then_timed_out", 2, "timed_out", ts=t2),
+        _job(114, "cancel_then_startup_failure", 1, "cancelled", ts=t1),
+        _job(214, "cancel_then_startup_failure", 2, "startup_failure", ts=t2),
         # Cancelled -> Success: Success overwrites cancelled
         _job(108, "cancel_then_pass", 1, "cancelled", ts=t1),
         _job(208, "cancel_then_pass", 2, "success", ts=t2),
@@ -86,9 +99,17 @@ def test_resolve_effective_run_jobs_attempt1_baseline_only_success_overwrites():
         _job(109, "skip_then_fail_then_cancel", 1, "skipped", ts=t1),
         _job(209, "skip_then_fail_then_cancel", 2, "failure", ts=t2),
         _job(309, "skip_then_fail_then_cancel", 3, "cancelled", ts=t3),
+        # Skipped -> Cancelled -> Failure -> Failure: Attempt 3 actionable failure wins over Attempt 2 cancel and Attempt 4 failure
+        _job(115, "skip_then_cancel_then_fail_then_fail", 1, "skipped", ts=t1),
+        _job(215, "skip_then_cancel_then_fail_then_fail", 2, "cancelled", ts=t2),
+        _job(315, "skip_then_cancel_then_fail_then_fail", 3, "failure", ts=t3),
+        _job(415, "skip_then_cancel_then_fail_then_fail", 4, "failure", ts=t3),
         # Failure -> In-progress rerun
         _job(110, "fail_then_running", 1, "failure", ts=t1),
         _job(210, "fail_then_running", 2, None, status="in_progress", ts=t2),
+        # Cancelled -> In-progress rerun
+        _job(116, "cancel_then_running", 1, "cancelled", ts=t1),
+        _job(216, "cancel_then_running", 2, None, status="in_progress", ts=t2),
     ]
 
     completed_view = {j["job_name"]: (j["job_id"], j["conclusion"]) for j in resolve_effective_run_jobs(jobs)}
@@ -99,18 +120,25 @@ def test_resolve_effective_run_jobs_attempt1_baseline_only_success_overwrites():
         "fail_then_cancel": (104, "failure"),
         "fail_then_fail": (105, "failure"),
         "cancel_then_cancel": (106, "cancelled"),
-        "cancel_then_fail": (107, "cancelled"),
+        "cancel_then_fail": (207, "failure"),
+        "cancel_then_fail_then_fail": (211, "failure"),
+        "cancel_then_fail_then_cancel": (212, "failure"),
+        "cancel_then_timed_out": (213, "timed_out"),
+        "cancel_then_startup_failure": (214, "startup_failure"),
         "cancel_then_pass": (208, "success"),
         "skip_then_fail_then_cancel": (209, "failure"),
+        "skip_then_cancel_then_fail_then_fail": (315, "failure"),
         "fail_then_running": (110, "failure"),
+        "cancel_then_running": (116, "cancelled"),
     }
 
-    # Live view surfaces actively running rerun for failed jobs, while keeping baseline successes
+    # Live view surfaces actively running rerun for failed/cancelled jobs, while keeping baseline successes
     live_view = {
         j["job_name"]: (j["job_id"], j["status"], j["conclusion"])
         for j in resolve_effective_run_jobs(jobs, prefer_in_progress=True)
     }
     assert live_view["fail_then_running"] == (210, "in_progress", None)
+    assert live_view["cancel_then_running"] == (216, "in_progress", None)
     assert live_view["pass_then_cancel"] == (101, "completed", "success")
 
     # Multi-run helper skips grouping for single-attempt runs and applies live status selectively
@@ -122,3 +150,27 @@ def test_resolve_effective_run_jobs_attempt1_baseline_only_success_overwrites():
     assert {j["job_name"]: j["job_id"] for j in by_run} == {
         name: jid for name, (jid, _) in completed_view.items()
     }
+
+
+def test_github_client_get_job_list_supports_optional_filter_mode():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from infrastructure.clients.github_client import GitHubClient
+
+    client = GitHubClient(token="dummy", owner="vllm-project", repo="vllm-ascend")
+    recorded_params: list[dict] = []
+
+    async def _fake_request(method, url, params=None, data=None):
+        recorded_params.append(dict(params or {}))
+        return {"jobs": [{"id": 1}]}
+
+    client._request = AsyncMock(side_effect=_fake_request)  # type: ignore[method-assign]
+    try:
+        asyncio.run(client.get_job_list(12345))
+        asyncio.run(client.get_job_list(12345, filter_mode="all"))
+    finally:
+        asyncio.run(client.close())
+
+    assert recorded_params[0] == {"per_page": 100, "page": 1}
+    assert recorded_params[1] == {"per_page": 100, "page": 1, "filter": "all"}

@@ -5,10 +5,13 @@ returned by the API belong to different ``run_attempt`` values.
 
 Core baseline invariant:
 - Attempt 1 (the earliest executed attempt of a job) is the baseline.
-- Subsequent attempts of the same job can ONLY overwrite a non-success baseline
-  when a later attempt succeeds (``conclusion == "success"``).
+- Subsequent attempts of the same job can overwrite a non-success baseline when
+  a later attempt succeeds (``conclusion == "success"``), or upgrade an earlier
+  ``cancelled`` attempt when a later attempt finishes with an actionable failure
+  (``failure`` / ``timed_out`` / ``startup_failure``).
 - Later failures, timeouts, or cancellations never overwrite an earlier success
-  or an earlier completed failure/cancellation.
+  or an earlier actionable failure, and later cancellations never overwrite an
+  earlier cancellation.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 _NON_EXECUTED_CONCLUSIONS = frozenset({"", "skipped", "neutral"})
+_ACTIONABLE_FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure"})
 _IN_PROGRESS_STATUSES = frozenset({"queued", "in_progress", "waiting", "pending"})
 
 
@@ -188,10 +192,11 @@ def resolve_effective_run_jobs(
     """Resolve one effective job per logical ``job_name`` within a single workflow run.
 
     Attempt 1 (the earliest executed attempt) is the baseline. Subsequent
-    attempts can ONLY overwrite a non-success baseline when a later attempt
-    succeeds (``conclusion == "success"``). A later failure, timeout, or
-    cancellation never overwrites an earlier success or an earlier completed
-    failure/cancellation.
+    attempts can overwrite a non-success baseline when a later attempt succeeds
+    (``conclusion == "success"``), or upgrade a ``cancelled`` baseline when a
+    later attempt produces an actionable failure (``failure`` / ``timed_out`` /
+    ``startup_failure``). Later failures, timeouts, or cancellations never
+    overwrite an earlier success or an earlier actionable failure.
     """
     ordered_keys: list[str] = []
     grouped: dict[str, list[Any]] = {}
@@ -233,7 +238,7 @@ def resolve_effective_run_jobs(
 
         # 2) Live-view option while a rerun is actively running: surface the
         #    in-progress attempt until it finishes; once it completes without
-        #    success, step 3 preserves the Attempt 1 baseline.
+        #    success, steps 3-4 preserve the baseline.
         latest = ordered[-1]
         if (
             prefer_in_progress
@@ -243,7 +248,19 @@ def resolve_effective_run_jobs(
             resolved.append(latest)
             continue
 
-        # 3) Otherwise the earliest actually-executed attempt (Attempt 1) is the baseline.
+        # 3) Earliest actionable failure (failure/timed_out/startup_failure)
+        #    takes precedence over an earlier cancelled attempt so real rerun
+        #    failures are surfaced instead of staying stuck on 'cancelled',
+        #    while preserving the earliest actionable failure across later reruns.
+        baseline_actionable = next(
+            (item for item in ordered if _job_conclusion(item) in _ACTIONABLE_FAILURE_CONCLUSIONS),
+            None,
+        )
+        if baseline_actionable is not None:
+            resolved.append(baseline_actionable)
+            continue
+
+        # 4) Otherwise the earliest actually-executed attempt (e.g. Attempt 1 cancelled).
         baseline_executed = next(
             (item for item in ordered if _job_conclusion(item) not in _NON_EXECUTED_CONCLUSIONS),
             None,
@@ -252,7 +269,7 @@ def resolve_effective_run_jobs(
             resolved.append(baseline_executed)
             continue
 
-        # 4) No executed attempt (e.g. only skipped/neutral or still queued).
+        # 5) No executed attempt (e.g. only skipped/neutral or still queued).
         if any(_job_status(item) in _IN_PROGRESS_STATUSES for item in ordered):
             resolved.append(latest)
         else:

@@ -261,7 +261,7 @@ async def list_runs(
         return []
 
     run_ids = [run.run_id for run in runs]
-    # 与 /runs/{run_id}/jobs 详情保持同一口径：首轮为基准，后续重跑仅成功覆盖失败。
+    # 与 /runs/{run_id}/jobs 详情保持同一口径：首轮为基准，后续重跑成功覆盖失败，同 Run 取消后重跑失败升级为失败。
     job_rows = (await db.execute(
         select(
             CIJob.run_id,
@@ -3413,7 +3413,9 @@ async def list_daily_failures(
     ).order_by(
         DailyFailureRecord.report_date.desc(),
         DailyFailureRecord.workflow_name.asc(),
+        DailyFailureRecord.run_id.desc(),
         DailyFailureRecord.job_name.asc(),
+        DailyFailureRecord.id.desc(),
     )
     if not start_date and not end_date:
         stmt = stmt.limit(10000)

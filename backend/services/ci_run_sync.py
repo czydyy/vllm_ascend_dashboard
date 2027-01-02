@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -10,7 +11,7 @@ import time
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from infrastructure.clients.github_client import GitHubClient
@@ -436,9 +437,12 @@ async def sync_run_failure_records(
     """Option B realtime failure sync with Attempt-1 baseline semantics.
 
     Attempt 1 (the earliest executed attempt of each job) is the baseline.
-    Subsequent reruns can ONLY overwrite failures with ``success`` (marking
-    ``重跑成功`` in progress notes). A later failure, timeout, or cancellation
-    never overwrites an earlier success or an earlier baseline failure record.
+    Subsequent reruns can overwrite failures with ``success`` (marking
+    ``重跑成功`` in progress notes), or within the same ``run_id`` upgrade an
+    earlier ``cancelled`` attempt to an actionable failure (``failure`` /
+    ``timed_out`` / ``startup_failure``). A later failure, timeout, or
+    cancellation never overwrites an earlier success or an earlier actionable
+    failure baseline record.
     """
     if not track_failures or getattr(run, "deleted_at", None) is not None:
         return {"inserted": 0, "updated": 0, "deleted": 0}
@@ -523,7 +527,7 @@ async def sync_run_failure_records(
         )
     ).scalars().all()
     existing_by_job_id = {r.job_id: r for r in existing_rows if r.job_id is not None}
-    existing_by_run_job = {(r.run_id, r.job_name): r for r in existing_rows}
+    existing_by_run_job = {(r.run_id, r.workflow_name, r.job_name): r for r in existing_rows}
 
     inserted = 0
     owner, repo = parse_repo_owner_name(repository)
@@ -569,20 +573,10 @@ async def sync_run_failure_records(
         )
         deployment_type = snapshot.deployment_type if snapshot else None
 
-        existing = existing_by_job_id.get(job.job_id) or existing_by_run_job.get((run.run_id, job.job_name))
-        if existing is None:
-            existing = (
-                await db.execute(
-                    select(DailyFailureRecord).where(
-                        and_(
-                            DailyFailureRecord.report_date == report_date,
-                            DailyFailureRecord.source_branch == branch,
-                            DailyFailureRecord.workflow_name == run.workflow_name,
-                            DailyFailureRecord.job_name == job.job_name,
-                        )
-                    )
-                )
-            ).scalar_one_or_none()
+        existing = (
+            existing_by_job_id.get(job.job_id)
+            or existing_by_run_job.get((run.run_id, run.workflow_name, job.job_name))
+        )
 
         if existing is not None:
             # Never resurrect or mutate a soft-deleted failure record during sync.
@@ -595,23 +589,9 @@ async def sync_run_failure_records(
             )
             row_changed = False
             if target_report_date != existing.report_date or existing.source_branch != branch:
-                conflict = (
-                    await db.execute(
-                        select(DailyFailureRecord.id).where(
-                            and_(
-                                DailyFailureRecord.report_date == target_report_date,
-                                DailyFailureRecord.source_branch == branch,
-                                DailyFailureRecord.workflow_name == existing.workflow_name,
-                                DailyFailureRecord.job_name == existing.job_name,
-                                DailyFailureRecord.id != existing.id,
-                            )
-                        )
-                    )
-                ).scalar_one_or_none()
-                if conflict is None:
-                    existing.report_date = target_report_date
-                    existing.source_branch = branch
-                    row_changed = True
+                existing.report_date = target_report_date
+                existing.source_branch = branch
+                row_changed = True
             prev_conclusion = existing.conclusion
             prev_conclusion_norm = (prev_conclusion or "").strip().lower()
             incoming_conclusion_norm = (job.conclusion or "").strip().lower()
@@ -624,13 +604,19 @@ async def sync_run_failure_records(
                 and int(previous_job_id) != int(job.job_id)
             )
             # Attempt 1 is the baseline:
-            # 1) Within the same run_id, a different attempt's non-success job NEVER
-            #    overwrites the existing baseline failure/cancelled record (only rerun
-            #    success updates progress notes to 「重跑成功」).
-            # 2) Across distinct runs on the same day, never let a cancelled job
-            #    downgrade an actionable failure or replace an earlier cancelled log.
+            # 1) Within the same run_id, an earlier cancelled attempt MAY upgrade
+            #    to a real actionable failure (failure/timed_out/startup_failure)
+            #    on rerun so engineers get the failure log and auto-analysis.
+            # 2) Once an actionable failure is recorded, a different attempt's
+            #    non-success job NEVER overwrites it (only rerun success marks
+            #    「重跑成功」), and a later cancelled attempt never replaces an
+            #    earlier cancelled attempt.
+            is_cancelled_to_actionable_upgrade = (
+                prev_conclusion_norm == "cancelled"
+                and incoming_conclusion_norm in ACTIONABLE_FAILURE_CONCLUSIONS
+            )
             preserve_existing = (
-                (same_run and is_different_job)
+                (same_run and is_different_job and not is_cancelled_to_actionable_upgrade)
                 or (is_cancelled and prev_conclusion_norm in ACTIONABLE_FAILURE_CONCLUSIONS)
                 or (is_cancelled and prev_conclusion_norm == "cancelled" and is_different_job)
             )
@@ -655,6 +641,10 @@ async def sync_run_failure_records(
                 existing.duration_seconds = job.duration_seconds
                 existing.hardware = new_hardware
                 existing.github_job_url = github_url
+                if previous_job_id is not None and previous_job_id != job.job_id:
+                    existing_by_job_id.pop(previous_job_id, None)
+                if job.job_id is not None:
+                    existing_by_job_id[job.job_id] = existing
                 if apply_cancelled_failure_defaults(
                     existing,
                     conclusion=job.conclusion,
@@ -720,7 +710,7 @@ async def sync_run_failure_records(
             )
             db.add(record)
             existing_by_job_id[job.job_id] = record
-            existing_by_run_job[(run.run_id, job.job_name)] = record
+            existing_by_run_job[(run.run_id, run.workflow_name, job.job_name)] = record
             if materialized_job_ids is not None and job.job_id is not None and not is_cancelled:
                 materialized_job_ids.add(int(job.job_id))
             inserted += 1
@@ -738,22 +728,8 @@ async def sync_run_failure_records(
                 continue
             if row.report_date == run_report_date:
                 continue
-            conflict = (
-                await db.execute(
-                    select(DailyFailureRecord.id).where(
-                        and_(
-                            DailyFailureRecord.report_date == run_report_date,
-                            DailyFailureRecord.source_branch == row.source_branch,
-                            DailyFailureRecord.workflow_name == row.workflow_name,
-                            DailyFailureRecord.job_name == row.job_name,
-                            DailyFailureRecord.id != row.id,
-                        )
-                    )
-                )
-            ).scalar_one_or_none()
-            if conflict is None:
-                row.report_date = run_report_date
-                updated += 1
+            row.report_date = run_report_date
+            updated += 1
 
     return {"inserted": inserted, "updated": updated, "deleted": 0}
 
@@ -1034,7 +1010,21 @@ async def refresh_single_run_from_github(
     client = github_client or _create_interactive_github_client(owner=owner, repo=repo)
     try:
         live_run = await asyncio.wait_for(client.get_workflow_run(run_id), timeout=15.0)
-        live_jobs = await asyncio.wait_for(client.get_job_list(run_id), timeout=15.0)
+        get_jobs_fn = client.get_job_list
+        supports_filter = False
+        try:
+            sig_params = inspect.signature(get_jobs_fn).parameters
+            supports_filter = "filter_mode" in sig_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+            )
+        except (TypeError, ValueError):
+            supports_filter = False
+        if supports_filter and (extract_run_attempt(live_run) or 1) > 1:
+            live_jobs = await asyncio.wait_for(
+                get_jobs_fn(run_id, filter_mode="all"), timeout=15.0
+            )
+        else:
+            live_jobs = await asyncio.wait_for(get_jobs_fn(run_id), timeout=15.0)
     finally:
         if owns_client:
             await client.close()

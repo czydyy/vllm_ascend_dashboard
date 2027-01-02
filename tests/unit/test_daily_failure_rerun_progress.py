@@ -652,21 +652,24 @@ async def test_sync_cancelled_job_auto_marks_ci_issue_category_and_transitions_o
         assert r1.is_ci_issue is True
         assert r1.problem_category == CANCELLED_JOB_CATEGORY
 
-        # Job 2: cancelled (Attempt 1 baseline) -> rerun failure => Attempt 1 baseline preserved (only success overwrites)
+        # Job 2: cancelled (Attempt 1) -> rerun failure (Attempt 2) => upgrades to failure and clears auto-filled cancelled defaults
         r2 = rows_after[job_fail_after_rerun.job_name]
-        assert r2.job_id == 8102
-        assert r2.conclusion == "cancelled"
-        assert r2.is_ci_issue is True
-        assert r2.problem_category == CANCELLED_JOB_CATEGORY
-        assert r2.notes == CANCELLED_JOB_NOTE
+        assert r2.job_id == 8202
+        assert r2.conclusion == "failure"
+        assert r2.is_ci_issue is None
+        assert r2.problem_category is None
+        assert r2.notes is None
+        assert r2.github_job_url.endswith("/job/8202")
 
-        # Job 3: cancelled (Attempt 1 baseline, manually edited) -> rerun failure => baseline & human fields preserved
+        # Job 3: cancelled (Attempt 1, manually edited) -> rerun failure => upgrades job/conclusion while preserving human edits
         r3 = rows_after[job_manual_edited.job_name]
-        assert r3.job_id == 8103
-        assert r3.conclusion == "cancelled"
+        assert r3.job_id == 8203
+        assert r3.conclusion == "failure"
         assert r3.is_ci_issue is False
         assert r3.problem_category == "环境问题"
         assert r3.notes == "人工备注：节点异常"
+        assert r3.updated_by == "admin"
+        assert r3.github_job_url.endswith("/job/8203")
 
         # Attempt 3: entire run succeeds => manual note appends '；重跑成功', job 1 stays '重跑成功'
         t3 = datetime(2026, 12, 22, 7, 0, 0)
@@ -1120,3 +1123,550 @@ async def test_daily_report_builder_uses_attempt1_baseline_and_dedups_by_job_nam
     assert case_stats["passed"] == 1
     assert case_stats["failed"] == 1
     assert case_stats["pass_rate"] == 50.0
+
+
+@pytest.mark.asyncio
+async def test_same_day_two_runs_preserve_independently_and_evening_upgrades_cancelled_to_failure() -> None:
+    """Production regression: two Nightly runs on the same Beijing day/branch/workflow/job_name.
+
+    - Morning run fails on Attempt 1 and recovers on Attempt 2 ('重跑成功').
+    - Evening run (53155895341) cancels on Attempt 1, fails on Attempt 2 (164605832263),
+      and fails again on Attempt 3.
+    Both sync_run_failure_records and NightlyDataCollector.populate_daily_failure_records
+    must preserve both runs independently, upgrade the evening run from cancelled -> failure
+    on Attempt 2 without Attempt 3 overwriting Attempt 2, and queue Attempt 2 for auto-analysis.
+    """
+    from collector.nightly_data import NightlyDataCollector
+    from infrastructure.persistence.models import ProjectDashboardConfig
+
+    engine, db = _create_sqlite_session()
+    with engine.begin() as conn:
+        CIResult.__table__.create(conn, checkfirst=True)
+        CIJob.__table__.create(conn, checkfirst=True)
+        ProjectDashboardConfig.__table__.create(conn, checkfirst=True)
+    try:
+        # Use recent timestamps within NightlyDataCollector's 14-day cutoff,
+        # both falling on the same Beijing calendar day (morning & evening).
+        base_day = datetime.now(UTC).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+        morning_a1_ts = base_day.replace(hour=1, minute=0)   # 09:00 Beijing
+        morning_a2_ts = base_day.replace(hour=2, minute=0)   # 10:00 Beijing
+        evening_a1_ts = base_day.replace(hour=12, minute=0)  # 20:00 Beijing
+        evening_a2_ts = base_day.replace(hour=14, minute=0)  # 22:00 Beijing
+        evening_a3_ts = base_day.replace(hour=15, minute=0)  # 23:00 Beijing
+        expected_report_date = (morning_a1_ts.replace(tzinfo=UTC).astimezone(
+            __import__("datetime").timezone(__import__("datetime").timedelta(hours=8))
+        )).date()
+
+        case_job_name = (
+            "single-node (main, DeepSeek-V4.1-Flash-w4a8-PD-memcache, linux-a3-8, "
+            "DeepSeek-V4.1-Flash-w4a8-PD-memcache.yaml) / DeepSeek-V4.1-Flash-w4a8-PD-memcache"
+        )
+        db.add(
+            NightlyTestCase(
+                source_branch="main",
+                hardware="A3",
+                section="single_node",
+                node_size=1,
+                job_name="DeepSeek-V4.1-Flash-w4a8-PD-memcache",
+                test_model="DeepSeek-V4.1-Flash-w4a8-PD-memcache.yaml",
+            )
+        )
+
+        # 1) Morning run: Attempt 1 fails, Attempt 2 succeeds
+        morning_run = CIResult(
+            workflow_name="Nightly-A3",
+            run_id=53100000001,
+            run_number=501,
+            status="completed",
+            conclusion="failure",
+            event="schedule",
+            branch="main",
+            hardware="A3",
+            started_at=morning_a1_ts,
+            completed_at=morning_a1_ts,
+            data=json.dumps({"run_attempt": 1, "head_branch": "main"}),
+        )
+        morning_job_a1 = CIJob(
+            job_id=164000000001,
+            run_id=53100000001,
+            workflow_name="Nightly-A3",
+            job_name=case_job_name,
+            status="completed",
+            conclusion="failure",
+            started_at=morning_a1_ts,
+            completed_at=morning_a1_ts,
+            duration_seconds=900,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 1, "head_branch": "main"}),
+        )
+        db.add_all([morning_run, morning_job_a1])
+        await db.commit()
+
+        morning_ids: set[int] = set()
+        res_m1 = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            morning_run,
+            [morning_job_a1],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=morning_ids,
+        )
+        await db.commit()
+        assert res_m1 == {"inserted": 1, "updated": 0, "deleted": 0}
+        assert morning_ids == {164000000001}
+
+        morning_run.conclusion = "success"
+        morning_run.completed_at = morning_a2_ts
+        morning_run.data = json.dumps({
+            "run_attempt": 2,
+            "head_branch": "main",
+            "dashboard_evidence": {"initial_completed_at": morning_a1_ts.strftime("%Y-%m-%dT%H:%M:%SZ")},
+        })
+        morning_job_a2 = CIJob(
+            job_id=164000000002,
+            run_id=53100000001,
+            workflow_name="Nightly-A3",
+            job_name=case_job_name,
+            status="completed",
+            conclusion="success",
+            started_at=morning_a2_ts,
+            completed_at=morning_a2_ts,
+            duration_seconds=850,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
+        )
+        db.add(morning_job_a2)
+        await db.commit()
+
+        res_m2 = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            morning_run,
+            [morning_job_a1, morning_job_a2],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+        )
+        await db.commit()
+        assert res_m2 == {"inserted": 0, "updated": 1, "deleted": 0}
+
+        # 2) Evening run (53155895341): Attempt 1 cancels -> Attempt 2 fails (164605832263) -> Attempt 3 fails
+        evening_run = CIResult(
+            workflow_name="Nightly-A3",
+            run_id=53155895341,
+            run_number=502,
+            status="completed",
+            conclusion="cancelled",
+            event="schedule",
+            branch="main",
+            hardware="A3",
+            started_at=evening_a1_ts,
+            completed_at=evening_a1_ts,
+            data=json.dumps({
+                "run_attempt": 1,
+                "head_branch": "main",
+                "dashboard_evidence": {"initial_completed_at": evening_a1_ts.strftime("%Y-%m-%dT%H:%M:%SZ")},
+            }),
+        )
+        evening_job_a1 = CIJob(
+            job_id=164600000001,
+            run_id=53155895341,
+            workflow_name="Nightly-A3",
+            job_name=case_job_name,
+            status="completed",
+            conclusion="cancelled",
+            started_at=evening_a1_ts,
+            completed_at=evening_a1_ts,
+            duration_seconds=300,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 1, "head_branch": "main"}),
+        )
+        db.add_all([evening_run, evening_job_a1])
+        await db.commit()
+
+        evening_ids_a1: set[int] = set()
+        res_e1 = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            evening_run,
+            [evening_job_a1],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=evening_ids_a1,
+        )
+        await db.commit()
+        assert res_e1 == {"inserted": 1, "updated": 0, "deleted": 0}
+        assert evening_ids_a1 == set()  # cancelled job is not auto-analyzed
+
+        # Attempt 2 fails
+        evening_run.conclusion = "failure"
+        evening_run.completed_at = evening_a2_ts
+        evening_run.data = json.dumps({
+            "run_attempt": 2,
+            "head_branch": "main",
+            "dashboard_evidence": {"initial_completed_at": evening_a1_ts.strftime("%Y-%m-%dT%H:%M:%SZ")},
+        })
+        evening_job_a2 = CIJob(
+            job_id=164605832263,
+            run_id=53155895341,
+            workflow_name="Nightly-A3",
+            job_name=case_job_name,
+            status="completed",
+            conclusion="failure",
+            started_at=evening_a2_ts,
+            completed_at=evening_a2_ts,
+            duration_seconds=1200,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
+        )
+        db.add(evening_job_a2)
+        await db.commit()
+
+        evening_ids_a2: set[int] = set()
+        res_e2 = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            evening_run,
+            [evening_job_a1, evening_job_a2],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=evening_ids_a2,
+        )
+        await db.commit()
+        assert res_e2 == {"inserted": 0, "updated": 1, "deleted": 0}
+        assert evening_ids_a2 == {164605832263}
+
+        # Attempt 3 fails again: must NOT overwrite Attempt 2 or re-queue
+        evening_run.completed_at = evening_a3_ts
+        evening_run.data = json.dumps({
+            "run_attempt": 3,
+            "head_branch": "main",
+            "dashboard_evidence": {"initial_completed_at": evening_a1_ts.strftime("%Y-%m-%dT%H:%M:%SZ")},
+        })
+        evening_job_a3 = CIJob(
+            job_id=164609999999,
+            run_id=53155895341,
+            workflow_name="Nightly-A3",
+            job_name=case_job_name,
+            status="completed",
+            conclusion="failure",
+            started_at=evening_a3_ts,
+            completed_at=evening_a3_ts,
+            duration_seconds=1100,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 3, "head_branch": "main"}),
+        )
+        db.add(evening_job_a3)
+        await db.commit()
+
+        evening_ids_a3: set[int] = set()
+        res_e3 = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            evening_run,
+            [evening_job_a1, evening_job_a2, evening_job_a3],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=evening_ids_a3,
+        )
+        await db.commit()
+        assert res_e3 == {"inserted": 0, "updated": 0, "deleted": 0}
+        assert evening_ids_a3 == set()
+
+        # 3) Periodic NightlyDataCollector.populate_daily_failure_records must also preserve BOTH runs cleanly
+        collector = NightlyDataCollector(db)  # type: ignore[arg-type]
+        added = await collector.populate_daily_failure_records()
+        assert added == 0
+        assert collector.last_materialized_job_ids == set()
+
+        by_run = {
+            r.run_id: r
+            for r in (await db.execute(select(DailyFailureRecord))).scalars().all()
+        }
+        assert set(by_run.keys()) == {53100000001, 53155895341}
+
+        morning_row = by_run[53100000001]
+        assert morning_row.report_date == expected_report_date
+        assert morning_row.job_id == 164000000001
+        assert morning_row.conclusion == "failure"
+        assert morning_row.notes == RERUN_SUCCESS_NOTE
+
+        evening_row = by_run[53155895341]
+        assert evening_row.report_date == expected_report_date
+        assert evening_row.job_id == 164605832263
+        assert evening_row.conclusion == "failure"
+        assert evening_row.is_ci_issue is None
+        assert evening_row.problem_category is None
+        assert evening_row.notes is None
+        assert evening_row.github_job_url.endswith("/job/164605832263")
+    finally:
+        await db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_same_run_cancelled_to_failure_cross_midnight_locks_date_and_preserves_manual_edits() -> None:
+    engine, db = _create_sqlite_session()
+    try:
+        day1_ts = datetime(2026, 12, 30, 14, 0, 0)  # 2026-12-30 22:00 Beijing
+        day2_ts = datetime(2026, 12, 30, 17, 30, 0)  # 2026-12-31 01:30 Beijing
+
+        run_a1 = CIResult(
+            workflow_name="Nightly-A3",
+            run_id=53155895999,
+            run_number=600,
+            status="completed",
+            conclusion="cancelled",
+            event="schedule",
+            branch="main",
+            hardware="A3",
+            started_at=day1_ts,
+            completed_at=day1_ts,
+            data=json.dumps({"run_attempt": 1, "updated_at": "2026-12-30T14:00:00Z"}),
+        )
+        job_auto = CIJob(
+            job_id=990001,
+            run_id=53155895999,
+            workflow_name="Nightly-A3",
+            job_name="single-node (main, AutoCase.yaml) / AutoCase",
+            status="completed",
+            conclusion="cancelled",
+            started_at=day1_ts,
+            completed_at=day1_ts,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 1, "head_branch": "main"}),
+        )
+        job_manual = CIJob(
+            job_id=990002,
+            run_id=53155895999,
+            workflow_name="Nightly-A3",
+            job_name="single-node (main, ManualCase.yaml) / ManualCase",
+            status="completed",
+            conclusion="cancelled",
+            started_at=day1_ts,
+            completed_at=day1_ts,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 1, "head_branch": "main"}),
+        )
+        await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            run_a1,
+            [job_auto, job_manual],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+        )
+        await db.commit()
+
+        rows = {
+            r.job_name: r
+            for r in (await db.execute(select(DailyFailureRecord))).scalars().all()
+        }
+        assert rows[job_auto.job_name].report_date == date(2026, 12, 30)
+        assert rows[job_manual.job_name].report_date == date(2026, 12, 30)
+
+        # Human edits the second cancelled row before Attempt 2 completes across midnight
+        rows[job_manual.job_name].is_ci_issue = False
+        rows[job_manual.job_name].problem_category = "环境问题"
+        rows[job_manual.job_name].notes = "人工跟踪中"
+        rows[job_manual.job_name].updated_by = "alice"
+        await db.commit()
+
+        run_a2 = CIResult(
+            workflow_name="Nightly-A3",
+            run_id=53155895999,
+            run_number=600,
+            status="completed",
+            conclusion="failure",
+            event="schedule",
+            branch="main",
+            hardware="A3",
+            started_at=day1_ts,
+            completed_at=day2_ts,
+            data=json.dumps({"run_attempt": 2, "updated_at": "2026-12-30T17:30:00Z"}),
+        )
+        job_auto_a2 = CIJob(
+            job_id=990101,
+            run_id=53155895999,
+            workflow_name="Nightly-A3",
+            job_name=job_auto.job_name,
+            status="completed",
+            conclusion="failure",
+            started_at=day2_ts,
+            completed_at=day2_ts,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
+        )
+        job_manual_a2 = CIJob(
+            job_id=990102,
+            run_id=53155895999,
+            workflow_name="Nightly-A3",
+            job_name=job_manual.job_name,
+            status="completed",
+            conclusion="timed_out",
+            started_at=day2_ts,
+            completed_at=day2_ts,
+            hardware="A3",
+            data=json.dumps({"run_attempt": 2, "head_branch": "main"}),
+        )
+
+        queued_ids: set[int] = set()
+        res_a2 = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            run_a2,
+            [job_auto, job_manual, job_auto_a2, job_manual_a2],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=queued_ids,
+        )
+        await db.commit()
+        assert res_a2 == {"inserted": 0, "updated": 2, "deleted": 0}
+        assert queued_ids == {990101, 990102}
+
+        after = {
+            r.job_name: r
+            for r in (await db.execute(select(DailyFailureRecord))).scalars().all()
+        }
+        auto_after = after[job_auto.job_name]
+        assert auto_after.report_date == date(2026, 12, 30)
+        assert auto_after.job_id == 990101
+        assert auto_after.conclusion == "failure"
+        assert auto_after.is_ci_issue is None
+        assert auto_after.problem_category is None
+        assert auto_after.notes is None
+
+        manual_after = after[job_manual.job_name]
+        assert manual_after.report_date == date(2026, 12, 30)
+        assert manual_after.job_id == 990102
+        assert manual_after.conclusion == "timed_out"
+        assert manual_after.is_ci_issue is False
+        assert manual_after.problem_category == "环境问题"
+        assert manual_after.notes == "人工跟踪中"
+        assert manual_after.updated_by == "alice"
+
+        # Repeated sync is idempotent and does not re-queue
+        queued_repeat: set[int] = set()
+        res_repeat = await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            run_a2,
+            [job_auto, job_manual, job_auto_a2, job_manual_a2],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=queued_repeat,
+        )
+        assert res_repeat == {"inserted": 0, "updated": 0, "deleted": 0}
+        assert queued_repeat == set()
+    finally:
+        await db.close()
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_daily_report_same_run_recovery_not_masked_by_later_evening_run_failure(
+    monkeypatch,
+) -> None:
+    """Morning run R1 fails then recovers on rerun; evening run R2 fails within 12h.
+    R1 must retain recovered_by_run_id == R1 instead of being masked by R2's failure."""
+    builder = CIDailyReportBuilder(SimpleNamespace())  # type: ignore[arg-type]
+
+    async def _fake_live_fo():
+        return {}, {}, set()
+
+    async def _fake_master(_yamls, _models):
+        return {}
+
+    monkeypatch.setattr(builder, "_load_live_fo_lookup", _fake_live_fo)
+    monkeypatch.setattr(builder, "_query_model_fo_master", _fake_master)
+
+    t_m1 = datetime(2026, 12, 30, 0, 0, 0)  # 08:00 Beijing
+    t_m2 = datetime(2026, 12, 30, 1, 0, 0)  # 09:00 Beijing
+    t_e1 = datetime(2026, 12, 30, 10, 0, 0)  # 18:00 Beijing (10h after t_m1, within 12h RERUN_WINDOW)
+    job_name = "single-node (main, DeepSeek-V4.1-Flash-w4a8-PD-memcache.yaml) / DeepSeek-V4.1-Flash-w4a8-PD-memcache"
+
+    rec_morning = DailyFailureRecord(
+        id=1,
+        report_date=date(2026, 12, 30),
+        source_branch="main",
+        workflow_name="Nightly-A3",
+        job_name=job_name,
+        run_id=53100000001,
+        job_id=164000000001,
+        conclusion="failure",
+        started_at=t_m1,
+        completed_at=t_m1,
+        hardware="A3",
+        display_name="DeepSeek-V4.1-Flash-w4a8-PD-memcache",
+        test_model="DeepSeek-V4.1-Flash-w4a8-PD-memcache.yaml",
+        notes="重跑成功",
+        processing_status="未处理",
+    )
+    rec_evening = DailyFailureRecord(
+        id=2,
+        report_date=date(2026, 12, 30),
+        source_branch="main",
+        workflow_name="Nightly-A3",
+        job_name=job_name,
+        run_id=53155895341,
+        job_id=164605832263,
+        conclusion="failure",
+        started_at=t_e1,
+        completed_at=t_e1,
+        hardware="A3",
+        display_name="DeepSeek-V4.1-Flash-w4a8-PD-memcache",
+        test_model="DeepSeek-V4.1-Flash-w4a8-PD-memcache.yaml",
+        notes=None,
+        processing_status="未处理",
+    )
+    run_morning = CIResult(
+        workflow_name="Nightly-A3",
+        run_id=53100000001,
+        branch="main",
+        hardware="A3",
+        status="completed",
+        conclusion="success",
+        started_at=t_m1,
+        completed_at=t_m2,
+    )
+    run_evening = CIResult(
+        workflow_name="Nightly-A3",
+        run_id=53155895341,
+        branch="main",
+        hardware="A3",
+        status="completed",
+        conclusion="failure",
+        started_at=t_e1,
+        completed_at=t_e1,
+    )
+    job_morning_ok = CIJob(
+        job_id=164000000002,
+        run_id=53100000001,
+        workflow_name="Nightly-A3",
+        job_name=job_name,
+        status="completed",
+        conclusion="success",
+        started_at=t_m2,
+        completed_at=t_m2,
+        hardware="A3",
+    )
+    job_evening_fail = CIJob(
+        job_id=164605832263,
+        run_id=53155895341,
+        workflow_name="Nightly-A3",
+        job_name=job_name,
+        status="completed",
+        conclusion="failure",
+        started_at=t_e1,
+        completed_at=t_e1,
+        hardware="A3",
+    )
+    req = ReportRequest(
+        start_utc=datetime(2026, 12, 29, 16, 0, 0),
+        end_utc=datetime(2026, 12, 30, 16, 0, 0),
+    )
+    items = await builder._build_failures(
+        [rec_morning, rec_evening],
+        [run_morning, run_evening],
+        [job_morning_ok, job_evening_fail],
+        {},
+        {},
+        req,
+        rerun_map={("Nightly-A3", job_name, "main"): [job_morning_ok, job_evening_fail]},
+    )
+    by_run = {item["run_id"]: item for item in items}
+    assert set(by_run.keys()) == {53100000001, 53155895341}
+    assert by_run[53100000001]["recovered_by_run_id"] == 53100000001
+    assert by_run[53155895341]["recovered_by_run_id"] is None

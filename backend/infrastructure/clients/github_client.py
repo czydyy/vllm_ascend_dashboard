@@ -682,12 +682,18 @@ class GitHubClient:
         )
         return result.get("workflow_runs", [])
 
-    async def get_job_list(self, run_id: int) -> list[dict[str, Any]]:
+    async def get_job_list(
+        self,
+        run_id: int,
+        *,
+        filter_mode: str | None = None,
+    ) -> list[dict[str, Any]]:
         """
         获取 workflow run 的 job 列表（支持分页，获取所有 jobs）
 
         Args:
             run_id: workflow run ID
+            filter_mode: GitHub ``filter`` 参数（可选 ``"latest"`` / ``"all"``；默认省略以兼容 GitHub 默认行为）
 
         Returns:
             job 列表
@@ -700,7 +706,9 @@ class GitHubClient:
         per_page = 100  # GitHub API 最大每页数量
 
         while True:
-            params = {"per_page": per_page, "page": page}
+            params: dict[str, Any] = {"per_page": per_page, "page": page}
+            if filter_mode:
+                params["filter"] = filter_mode
             result = await self._request("GET", url, params=params)
             jobs = result.get("jobs", [])
 
