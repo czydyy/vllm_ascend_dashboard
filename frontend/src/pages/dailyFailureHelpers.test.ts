@@ -116,4 +116,26 @@ describe('community failure tracking', () => {
     expect(display.primary).toEqual({ color: 'gold', label: '环境问题a' })
     expect(display.secondary).toEqual([{ key: 'code:代码缺陷', color: 'geekblue', label: '代码缺陷' }])
   })
+
+  it('resolves custom AI categories such as CANN with configured color and live renamed labels', () => {
+    const items = [
+      { id: 'cat_version', name: '版本配套问题', color: 'purple', enabled: true },
+      { id: 'cat_cann_live', name: 'CANN', color: 'red', enabled: true, description: 'CANN 算子包缺陷' },
+    ]
+    const meta = buildProblemCategoryMetaMap(items)
+    const display = resolveAnalysisCategoryDisplay(
+      {
+        problem_category: 'CANN',
+        evidence_ledger: {
+          classification: {
+            category: 'CANN',
+            secondary_categories: ['version_compatibility'],
+          },
+        },
+      },
+      meta,
+    )
+    expect(display.primary).toEqual({ color: 'red', label: 'CANN' })
+    expect(display.secondary).toEqual([{ key: 'version_compatibility:版本配套问题', color: 'purple', label: '版本配套问题' }])
+  })
 })

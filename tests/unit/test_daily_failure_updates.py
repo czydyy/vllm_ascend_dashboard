@@ -818,3 +818,189 @@ async def test_problem_categories_rename_by_stable_id_syncs_existing_records():
             await db.close()
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_custom_cann_category_exposes_ai_options_and_cascades_ledger_rename():
+    """Custom tags like CANN must feed AI prompt/parser and cascade into evidence_ledger on rename."""
+    from datetime import date, datetime
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+
+    from api.v1.ci import (
+        get_daily_failure_problem_categories,
+        update_daily_failure_problem_categories,
+    )
+    from contracts.schemas import (
+        DailyFailureProblemCategoriesUpdateRequest,
+        DailyFailureProblemCategoryItem,
+    )
+    from infrastructure.persistence.models import (
+        CIAnalysisEvaluation,
+        DailyFailureRecord,
+        JobFailureAnalysis,
+        ProjectDashboardConfig,
+    )
+    from services.problem_categories import (
+        DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY,
+        load_ai_category_options,
+        resolve_ai_category_label,
+    )
+
+    engine = create_engine("sqlite:///:memory:")
+    for table in (
+        ProjectDashboardConfig.__table__,
+        DailyFailureRecord.__table__,
+        JobFailureAnalysis.__table__,
+        CIAnalysisEvaluation.__table__,
+    ):
+        table.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+
+    class AsyncSessionAdapter:
+        def __init__(self, sync_session):
+            self._s = sync_session
+
+        def add(self, obj):
+            self._s.add(obj)
+
+        def add_all(self, objs):
+            self._s.add_all(objs)
+
+        async def execute(self, stmt):
+            return self._s.execute(stmt)
+
+        async def commit(self):
+            self._s.commit()
+
+        async def refresh(self, obj):
+            self._s.refresh(obj)
+
+        async def close(self):
+            self._s.close()
+
+    actor = SimpleNamespace(username="admin", role="super_admin")
+    try:
+        db = AsyncSessionAdapter(Session())
+        try:
+            # Simulate an existing production config where CANN was saved before `description` existed
+            db.add(
+                ProjectDashboardConfig(
+                    config_key=DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY,
+                    config_value={
+                        "items": [
+                            {"id": "cat_code", "name": "代码问题", "color": "blue", "enabled": True},
+                            {"id": "cat_version", "name": "版本配套问题", "color": "purple", "enabled": True},
+                            {"id": "cat_cann_live", "name": "CANN", "color": "red", "enabled": True},
+                            {"id": "cat_disabled", "name": "已停用分类", "color": "default", "enabled": False},
+                        ]
+                    },
+                )
+            )
+            db.add_all(
+                [
+                    DailyFailureRecord(
+                        job_id=2001,
+                        run_id=601,
+                        workflow_name="Nightly-A5",
+                        job_name="qwen3.6-27B-w8a8c8-A5",
+                        report_date=date(2027, 1, 2),
+                        problem_category="CANN",
+                    ),
+                    JobFailureAnalysis(
+                        job_id=2001,
+                        run_id=601,
+                        workflow_name="Nightly-A5",
+                        job_name="qwen3.6-27B-w8a8c8-A5",
+                        failure_date=datetime(2027, 1, 2, 8, 0, 0),
+                        problem_category="CANN",
+                        analysis_status="completed",
+                        evidence_ledger={
+                            "classification": {
+                                "category": "CANN",
+                                "secondary_categories": ["version_compatibility"],
+                            }
+                        },
+                    ),
+                    JobFailureAnalysis(
+                        job_id=2002,
+                        run_id=601,
+                        workflow_name="Nightly-A5",
+                        job_name="Qwen4-35B-A3B-W4A8C8-A5-PD",
+                        failure_date=datetime(2027, 1, 2, 8, 5, 0),
+                        problem_category="版本配套问题",
+                        analysis_status="completed",
+                        evidence_ledger={
+                            "classification": {
+                                "category": "version_compatibility",
+                                "secondary_categories": ["CANN"],
+                            }
+                        },
+                    ),
+                    CIAnalysisEvaluation(
+                        job_id=2001,
+                        run_id=601,
+                        workflow_name="Nightly-A5",
+                        job_name="qwen3.6-27B-w8a8c8-A5",
+                        case_name="qwen3.6-27B-w8a8c8-A5",
+                        failure_date=datetime(2027, 1, 2, 8, 0, 0),
+                        problem_category="CANN",
+                        secondary_categories=["version_compatibility"],
+                    ),
+                ]
+            )
+            await db.commit()
+
+            loaded = await get_daily_failure_problem_categories(db=db)  # type: ignore[arg-type]
+            cann_item = next(item for item in loaded.items if item.id == "cat_cann_live")
+            assert "aclnn" in cann_item.description.lower()
+
+            ai_options = await load_ai_category_options(db)  # type: ignore[arg-type]
+            codes = [opt.code for opt in ai_options]
+            assert "CANN" in codes
+            assert "已停用分类" not in codes
+            assert "unclassified" in codes  # always included as fallback
+
+            assert await resolve_ai_category_label(db, "CANN") == "CANN"  # type: ignore[arg-type]
+            assert await resolve_ai_category_label(db, "cann") == "CANN"  # type: ignore[arg-type]
+
+            # Rename CANN -> CANN算子问题 with custom description
+            updated = await update_daily_failure_problem_categories(
+                payload=DailyFailureProblemCategoriesUpdateRequest(
+                    items=[
+                        DailyFailureProblemCategoryItem(id="cat_code", name="代码问题", color="blue", enabled=True),
+                        DailyFailureProblemCategoryItem(id="cat_version", name="版本配套问题", color="purple", enabled=True),
+                        DailyFailureProblemCategoryItem(
+                            id="cat_cann_live",
+                            name="CANN算子问题",
+                            color="red",
+                            enabled=True,
+                            description="特指 CANN 950 算子包与 aclnn 故障",
+                        ),
+                    ]
+                ),
+                current_user=actor,  # type: ignore[arg-type]
+                db=db,  # type: ignore[arg-type]
+            )
+            # 1 DailyFailureRecord + 2 JobFailureAnalysis (primary + secondary ledger) + 1 CIAnalysisEvaluation = 4
+            assert updated.renamed_records == 4
+
+            ai_options_after = await load_ai_category_options(db)  # type: ignore[arg-type]
+            renamed_opt = next(opt for opt in ai_options_after if opt.category_id == "cat_cann_live")
+            assert renamed_opt.code == "CANN算子问题"
+            assert renamed_opt.description == "特指 CANN 950 算子包与 aclnn 故障"
+
+            analyses = {
+                a.job_id: a for a in (await db.execute(select(JobFailureAnalysis))).scalars().all()
+            }
+            assert analyses[2001].problem_category == "CANN算子问题"
+            assert analyses[2001].evidence_ledger["classification"]["category"] == "CANN算子问题"
+            assert analyses[2002].evidence_ledger["classification"]["secondary_categories"] == ["CANN算子问题"]
+            assert (await db.execute(select(CIAnalysisEvaluation))).scalar_one().problem_category == "CANN算子问题"
+            assert (await db.execute(select(DailyFailureRecord))).scalar_one().problem_category == "CANN算子问题"
+        finally:
+            await db.close()
+    finally:
+        engine.dispose()

@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from contracts.schemas import (
     DailyFailureProblemCategoriesResponse,
     DailyFailureProblemCategoryItem,
+)
+from failure_analysis.dsh.analyzer import (
+    DEFAULT_AI_CATEGORY_BY_CODE,
+    DEFAULT_AI_CATEGORY_OPTIONS,
+    AICategoryOption,
 )
 from infrastructure.persistence.models import (
     CIAnalysisEvaluation,
@@ -25,13 +31,53 @@ from infrastructure.persistence.models import (
 
 DAILY_FAILURE_PROBLEM_CATEGORIES_CONFIG_KEY = "daily_failure_problem_categories"
 
+DEFAULT_CATEGORY_DESCRIPTION_BY_ID: dict[str, str] = {
+    opt.category_id: opt.description for opt in DEFAULT_AI_CATEGORY_OPTIONS if opt.category_id
+}
+
 DEFAULT_DAILY_FAILURE_PROBLEM_CATEGORIES: tuple[dict[str, Any], ...] = (
-    {"id": "cat_code", "name": "代码问题", "color": "blue", "enabled": True},
-    {"id": "cat_version", "name": "版本配套问题", "color": "purple", "enabled": True},
-    {"id": "cat_environment", "name": "环境问题", "color": "orange", "enabled": True},
-    {"id": "cat_test_case", "name": "用例问题", "color": "cyan", "enabled": True},
-    {"id": "cat_workflow", "name": "workflow执行问题", "color": "magenta", "enabled": True},
-    {"id": "cat_unclassified", "name": "未能分类", "color": "default", "enabled": True},
+    {
+        "id": "cat_code",
+        "name": "代码问题",
+        "color": "blue",
+        "enabled": True,
+        "description": DEFAULT_CATEGORY_DESCRIPTION_BY_ID["cat_code"],
+    },
+    {
+        "id": "cat_version",
+        "name": "版本配套问题",
+        "color": "purple",
+        "enabled": True,
+        "description": DEFAULT_CATEGORY_DESCRIPTION_BY_ID["cat_version"],
+    },
+    {
+        "id": "cat_environment",
+        "name": "环境问题",
+        "color": "orange",
+        "enabled": True,
+        "description": DEFAULT_CATEGORY_DESCRIPTION_BY_ID["cat_environment"],
+    },
+    {
+        "id": "cat_test_case",
+        "name": "用例问题",
+        "color": "cyan",
+        "enabled": True,
+        "description": DEFAULT_CATEGORY_DESCRIPTION_BY_ID["cat_test_case"],
+    },
+    {
+        "id": "cat_workflow",
+        "name": "workflow执行问题",
+        "color": "magenta",
+        "enabled": True,
+        "description": DEFAULT_CATEGORY_DESCRIPTION_BY_ID["cat_workflow"],
+    },
+    {
+        "id": "cat_unclassified",
+        "name": "未能分类",
+        "color": "default",
+        "enabled": True,
+        "description": DEFAULT_CATEGORY_DESCRIPTION_BY_ID["cat_unclassified"],
+    },
 )
 
 DEFAULT_CATEGORY_ID_BY_NAME: dict[str, str] = {
@@ -50,6 +96,37 @@ AI_CATEGORY_CODE_TO_ID: dict[str, str] = {
     "unclassified": "cat_unclassified",
     "insufficient_evidence": "cat_unclassified",
 }
+
+BUILTIN_CATEGORY_ID_TO_AI_CODE: dict[str, str] = {
+    "cat_code": "code",
+    "cat_version": "version_compatibility",
+    "cat_environment": "environment",
+    "cat_test_case": "test_case",
+    "cat_workflow": "workflow_execution",
+    "cat_unclassified": "unclassified",
+}
+
+_CANN_DEFAULT_AI_DESCRIPTION = (
+    "CANN 算子库/算子包（如 cann-*-ops-*）、ACLNN（aclnn*）、AscendCL、GE、TBE、HCCL、"
+    "底层错误码（如 EZxxxx/EHxxxx/ELxxxx、Execution_Error）或镜像/Dockerfile 中 CANN 算子包版本缺陷/回退导致的失败。"
+)
+
+WELL_KNOWN_CUSTOM_CATEGORY_DESCRIPTIONS: dict[str, str] = {
+    "cann": _CANN_DEFAULT_AI_DESCRIPTION,
+    "cann问题": _CANN_DEFAULT_AI_DESCRIPTION,
+    "cann算子": _CANN_DEFAULT_AI_DESCRIPTION,
+    "cann算子问题": _CANN_DEFAULT_AI_DESCRIPTION,
+}
+
+
+def default_category_description(cat_id: str | None, name: str) -> str:
+    """Return built-in or well-known domain guidance when a tag has no explicit description."""
+    if cat_id and cat_id in DEFAULT_CATEGORY_DESCRIPTION_BY_ID:
+        return DEFAULT_CATEGORY_DESCRIPTION_BY_ID[cat_id]
+    folded = (name or "").strip().casefold()
+    if folded in WELL_KNOWN_CUSTOM_CATEGORY_DESCRIPTIONS:
+        return WELL_KNOWN_CUSTOM_CATEGORY_DESCRIPTIONS[folded]
+    return ""
 
 ALLOWED_PROBLEM_CATEGORY_COLORS: frozenset[str] = frozenset({
     "blue",
@@ -166,12 +243,14 @@ def validate_problem_category_items(
             )
         seen_names.add(name)
         item_id = (item.id or "").strip() or generate_problem_category_id(used_ids)
+        description = (item.description or "").strip()[:300]
         normalized.append(
             DailyFailureProblemCategoryItem(
                 id=item_id,
                 name=name,
                 color=sanitize_problem_category_color(item.color),
                 enabled=bool(item.enabled),
+                description=description,
             )
         )
     return normalized
@@ -211,12 +290,17 @@ async def load_daily_failure_problem_categories(
                     used_ids.add(item_id)
                 else:
                     item_id = derive_legacy_problem_category_id(name[:40], used_ids)
+                if "description" in entry:
+                    description = str(entry.get("description") or "").strip()[:300]
+                else:
+                    description = default_category_description(item_id, name[:40])
                 parsed.append(
                     DailyFailureProblemCategoryItem(
                         id=item_id,
                         name=name[:40],
                         color=sanitize_problem_category_color(str(entry.get("color") or "default")),
                         enabled=bool(entry.get("enabled", True)),
+                        description=description,
                     )
                 )
             return DailyFailureProblemCategoriesResponse(
@@ -229,25 +313,102 @@ async def load_daily_failure_problem_categories(
     )
 
 
+def build_ai_category_options(
+    items: list[DailyFailureProblemCategoryItem],
+) -> list[AICategoryOption]:
+    """Convert configured problem category items into active AI prompt/parser options."""
+    options: list[AICategoryOption] = []
+    seen_codes: set[str] = set()
+    unclassified_item: DailyFailureProblemCategoryItem | None = None
+
+    for item in items:
+        if item.id == "cat_unclassified":
+            unclassified_item = item
+        if not item.enabled:
+            continue
+        name = item.name.strip()
+        if not name:
+            continue
+        cat_id = (item.id or "").strip()
+        builtin_code = BUILTIN_CATEGORY_ID_TO_AI_CODE.get(cat_id)
+        code = builtin_code or name
+        if code in seen_codes:
+            continue
+        seen_codes.add(code)
+        description = (item.description or "").strip() or default_category_description(cat_id, name)
+        options.append(
+            AICategoryOption(
+                code=code,
+                label=name,
+                description=description,
+                category_id=cat_id,
+                is_builtin=builtin_code is not None,
+            )
+        )
+
+    if "unclassified" not in seen_codes:
+        fallback_opt = DEFAULT_AI_CATEGORY_BY_CODE["unclassified"]
+        fallback_label = (
+            unclassified_item.name.strip()
+            if unclassified_item and unclassified_item.name.strip()
+            else fallback_opt.label
+        )
+        fallback_desc = (
+            (unclassified_item.description or "").strip()
+            if unclassified_item
+            else ""
+        ) or fallback_opt.description
+        options.append(
+            AICategoryOption(
+                code="unclassified",
+                label=fallback_label,
+                description=fallback_desc,
+                category_id="cat_unclassified",
+                is_builtin=True,
+            )
+        )
+    return options
+
+
+async def load_ai_category_options(db: AsyncSession) -> list[AICategoryOption]:
+    """Load enabled problem categories from DB for the CI DSH analysis agent."""
+    try:
+        configured = await load_daily_failure_problem_categories(db)
+        return build_ai_category_options(configured.items)
+    except Exception:
+        return list(DEFAULT_AI_CATEGORY_OPTIONS)
+
+
 async def resolve_ai_category_label(
     db: AsyncSession,
     ai_code: str | None,
     *,
     fallback: str | None = None,
 ) -> str:
-    """Resolve an AI classification code (e.g. ``environment``) to the live configured label."""
+    """Resolve an AI classification code or custom category token to the live configured label."""
     cleaned = (ai_code or "").strip()
     cat_id = AI_CATEGORY_CODE_TO_ID.get(cleaned) or DEFAULT_CATEGORY_ID_BY_NAME.get(cleaned)
-    if cat_id:
-        try:
-            configured = await load_daily_failure_problem_categories(db)
+    try:
+        configured = await load_daily_failure_problem_categories(db)
+    except Exception:
+        configured = None
+
+    if configured is not None:
+        if cat_id:
             for item in configured.items:
                 if item.id == cat_id and item.name.strip():
                     return item.name.strip()
-        except Exception:
-            pass
-        if cat_id in DEFAULT_CATEGORY_NAME_BY_ID:
-            return DEFAULT_CATEGORY_NAME_BY_ID[cat_id]
+        if cleaned:
+            for item in configured.items:
+                if item.name.strip() == cleaned or (item.id and item.id == cleaned):
+                    return item.name.strip()
+            folded = cleaned.casefold()
+            for item in configured.items:
+                if item.name.strip().casefold() == folded:
+                    return item.name.strip()
+
+    if cat_id and cat_id in DEFAULT_CATEGORY_NAME_BY_ID:
+        return DEFAULT_CATEGORY_NAME_BY_ID[cat_id]
     return fallback or cleaned or DEFAULT_CATEGORY_NAME_BY_ID["cat_unclassified"]
 
 
@@ -345,18 +506,30 @@ async def cascade_rename_problem_categories(
 
     # 2) JobFailureAnalysis (AI analysis reports share the exact same category tags)
     if effective_ai_remap:
+        ledger_needles: set[str] = set()
+        for old_name in effective_ai_remap:
+            ledger_needles.add(old_name)
+            escaped = json.dumps(old_name, ensure_ascii=True)[1:-1]
+            if escaped != old_name:
+                ledger_needles.add(escaped)
+        analysis_predicates = [
+            JobFailureAnalysis.problem_category.in_(list(effective_ai_remap.keys())),
+            *(
+                cast(JobFailureAnalysis.evidence_ledger, String).contains(needle, autoescape=True)
+                for needle in sorted(ledger_needles)
+            ),
+        ]
         analyses = list(
             (
                 await db.execute(
-                    select(JobFailureAnalysis).where(
-                        JobFailureAnalysis.problem_category.in_(list(effective_ai_remap.keys()))
-                    )
+                    select(JobFailureAnalysis).where(or_(*analysis_predicates))
                 )
             )
             .scalars()
             .all()
         )
         for analysis in analyses:
+            row_changed = False
             old_val = (analysis.problem_category or "").strip()
             ai_code = _extract_ledger_ai_category_code(analysis)
             cat_id = AI_CATEGORY_CODE_TO_ID.get(ai_code or "")
@@ -366,6 +539,40 @@ async def cascade_rename_problem_categories(
                 new_val = effective_ai_remap.get(old_val, old_val)
             if new_val and new_val != old_val:
                 analysis.problem_category = new_val[:64]
+                row_changed = True
+
+            ledger = getattr(analysis, "evidence_ledger", None)
+            if isinstance(ledger, dict) and isinstance(ledger.get("classification"), dict):
+                cls = ledger["classification"]
+                cls_changed = False
+                new_cls = dict(cls)
+                raw_cat = str(cls.get("category") or "").strip()
+                if raw_cat and raw_cat not in AI_CATEGORY_CODE_TO_ID and raw_cat in effective_ai_remap:
+                    mapped_cat = effective_ai_remap[raw_cat]
+                    if mapped_cat != raw_cat:
+                        new_cls["category"] = mapped_cat
+                        cls_changed = True
+                raw_sec = cls.get("secondary_categories")
+                if isinstance(raw_sec, list) and raw_sec:
+                    new_sec: list[str] = []
+                    sec_changed = False
+                    for entry in raw_sec:
+                        token = str(entry).strip()
+                        if token and token not in AI_CATEGORY_CODE_TO_ID and token in effective_ai_remap:
+                            mapped_sec = effective_ai_remap[token]
+                            if mapped_sec != token:
+                                sec_changed = True
+                            token = mapped_sec
+                        if token and token not in new_sec:
+                            new_sec.append(token)
+                    if sec_changed:
+                        new_cls["secondary_categories"] = new_sec
+                        cls_changed = True
+                if cls_changed:
+                    analysis.evidence_ledger = {**ledger, "classification": new_cls}
+                    row_changed = True
+
+            if row_changed:
                 total_updated += 1
 
     # 3) CIAnalysisEvaluation (standalone Agent evaluation records)

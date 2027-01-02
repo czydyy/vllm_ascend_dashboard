@@ -514,12 +514,16 @@ class FailureAnalysisService:
             loop.call_soon_threadsafe(_apply)
 
         try:
+            from services.problem_categories import load_ai_category_options
+
             provider_config, dsh_config = await self._get_agent_runtime_config(db)
             ci_context = await self._build_ci_analysis_context(job, ci_result, db)
+            ai_categories = await load_ai_category_options(db)
             user_prompt = build_ci_dsh_prompt(
                 ci_context,
                 workflow_name=canonical_workflow_name,
                 job_name=job.job_name,
+                categories=ai_categories,
             )
 
             analysis.llm_provider = provider_config["provider"]
@@ -590,12 +594,15 @@ class FailureAnalysisService:
 
             from services.problem_categories import resolve_ai_category_label
 
-            structured, structured_ok = parse_ci_dsh_output(raw_content)
+            structured, structured_ok = parse_ci_dsh_output(
+                raw_content,
+                categories=ai_categories,
+            )
             storage_payload = build_storage_payload(structured, context=ci_context)
             category_zh = await resolve_ai_category_label(
                 db,
                 structured.category,
-                fallback=category_to_zh(structured.category),
+                fallback=category_to_zh(structured.category, ai_categories),
             )
 
             analysis.analysis_status = "completed"

@@ -5,8 +5,12 @@ from typing import Any
 import pytest
 
 from failure_analysis.dsh.analyzer import (
+    DEFAULT_AI_CATEGORY_OPTIONS,
+    AICategoryOption,
     CIStructuredAnalysis,
+    build_ci_dsh_prompt,
     build_storage_payload,
+    category_to_zh,
     parse_ci_dsh_output,
 )
 from failure_analysis.dsh.runtime import CIAnalysisContext
@@ -151,3 +155,69 @@ def test_no_baseline_still_allows_direct_evidence_but_not_head_alone() -> None:
     report = _report(_result(), ctx)
     assert report["classification"]["culprit_pr_url"] == PR
     assert not report["localization"]["comparisons"]
+
+
+def test_dynamic_custom_category_cann_injected_into_prompt_schema_and_parsed() -> None:
+    cann_option = AICategoryOption(
+        code="CANN",
+        label="CANN",
+        category_id="cat_cann_001",
+        description="CANN 算子包（cann-*-ops-*）、ACLNN（aclnn*）与 EZxxxx 错误码缺陷",
+        is_builtin=False,
+    )
+    options = [*DEFAULT_AI_CATEGORY_OPTIONS, cann_option]
+    ctx = CIAnalysisContext(
+        repository=REPO,
+        failure_job_id=22,
+        failure_url=JOB,
+        branch="main",
+        hardware="A5",
+        case_name="qwen3.6-27B-w8a8c8-A5",
+    )
+
+    prompt = build_ci_dsh_prompt(
+        ctx,
+        workflow_name="Nightly-A5",
+        job_name="single-node (main, qwen3.6-27B-w8a8c8-A5)",
+        categories=options,
+    )
+    assert "`CANN`" in prompt
+    assert "Dockerfile.a5" in prompt
+    assert "aclnn" in prompt
+    assert '"CANN"' in prompt  # included in JSON schema enum
+
+    raw_output = """```json
+{
+  "category": "cann",
+  "secondary_categories": ["version_compatibility", "CANN", "nonexistent_tag"],
+  "reached_test_step": true,
+  "headline": "Dockerfile.a5 锁定旧版 CANN 算子包导致 QuantFlashAttn 报 EZ1009",
+  "pr_verdict": "not_applicable",
+  "direct_cause": "调用 aclnnQuantFlashAttn 报 Execution_Error(EZ1009)",
+  "summary": "20261214 版 cann-950-ops-transformer 缺少 Ascend950 QuantFlashAttn 配置。",
+  "suggestions": ["升级 Dockerfile.a5 中的 cann-950-ops-transformer 算子包版本"]
+}
+```"""
+    parsed, ok = parse_ci_dsh_output(raw_output, categories=options)
+    assert ok is True
+    assert parsed.category == "CANN"
+    assert parsed.secondary_categories == ["version_compatibility"]
+    assert parsed.is_ci_issue is False
+    assert category_to_zh(parsed.category, options) == "CANN"
+
+    payload = build_storage_payload(parsed, context=ctx)
+    assert payload["classification"]["category"] == "CANN"
+    assert payload["classification"]["secondary_categories"] == ["version_compatibility"]
+
+
+def test_unknown_primary_category_falls_back_to_unclassified_without_losing_structure() -> None:
+    raw_output = """{
+  "category": "unknown_invented_label",
+  "reached_test_step": true,
+  "headline": "出现未知错误",
+  "summary": "日志中仅见非标准异常。"
+}"""
+    parsed, ok = parse_ci_dsh_output(raw_output)
+    assert ok is True
+    assert parsed.category == "unclassified"
+    assert parsed.headline == "出现未知错误"

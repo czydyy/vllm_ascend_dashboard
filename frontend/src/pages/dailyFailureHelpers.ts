@@ -126,12 +126,48 @@ export const TABLE_COLUMN_OPTIONS: Array<{ key: string; label: string }> = [
 export const ALL_TABLE_COLUMN_KEYS = TABLE_COLUMN_OPTIONS.map((col) => col.key)
 
 export const DEFAULT_PROBLEM_CATEGORY_ITEMS: DailyFailureProblemCategoryItem[] = [
-  { id: 'cat_code', name: '代码问题', color: 'blue', enabled: true },
-  { id: 'cat_version', name: '版本配套问题', color: 'purple', enabled: true },
-  { id: 'cat_environment', name: '环境问题', color: 'orange', enabled: true },
-  { id: 'cat_test_case', name: '用例问题', color: 'cyan', enabled: true },
-  { id: 'cat_workflow', name: 'workflow执行问题', color: 'magenta', enabled: true },
-  { id: 'cat_unclassified', name: '未能分类', color: 'default', enabled: true },
+  {
+    id: 'cat_code',
+    name: '代码问题',
+    color: 'blue',
+    enabled: true,
+    description: '上层业务代码（vllm / vllm-ascend 等）逻辑缺陷、参数/调用错误、模型适配/精度/性能回归或运行崩溃；不包含 CANN/ACLNN/GE/TBE/HCCL 底层算子包自身缺陷。',
+  },
+  {
+    id: 'cat_version',
+    name: '版本配套问题',
+    color: 'purple',
+    enabled: true,
+    description: 'vllm / vllm-ascend / CANN / torch / torch_npu / 第三方依赖版本不配套或接口变更导致的失败（若已单独启用更具体的组件专项分类如 CANN，优先归入对应专项分类）。',
+  },
+  {
+    id: 'cat_environment',
+    name: '环境问题',
+    color: 'orange',
+    enabled: true,
+    description: 'Runner 节点/容器、NPU 硬件/驱动/卡异常、磁盘/内存不足、网络/镜像拉取/下载超时或基础设施故障。',
+  },
+  {
+    id: 'cat_test_case',
+    name: '用例问题',
+    color: 'cyan',
+    enabled: true,
+    description: '测试用例脚本、YAML 配置、断言/精度阈值或测试数据本身缺陷导致的失败。',
+  },
+  {
+    id: 'cat_workflow',
+    name: 'workflow执行问题',
+    color: 'magenta',
+    enabled: true,
+    description: 'GitHub Actions workflow 编排、步骤脚本、权限/参数/矩阵配置或前置准备步骤本身执行失败。',
+  },
+  {
+    id: 'cat_unclassified',
+    name: '未能分类',
+    color: 'default',
+    enabled: true,
+    description: '日志过期不可得、信息残缺或现有证据不足以归入上述任一分类。',
+  },
 ]
 
 export const PROBLEM_CATEGORIES = DEFAULT_PROBLEM_CATEGORY_ITEMS.map((item) => item.name)
@@ -220,6 +256,10 @@ export function buildProblemCategoryMetaMap(
     }
   }
 
+  for (const [catId, meta] of byId.entries()) {
+    map[catId] = meta
+  }
+
   // Exact configured names always take highest precedence (safe even when two tags swap names).
   for (const item of items) {
     const name = item.name.trim()
@@ -263,7 +303,10 @@ export function resolveAnalysisCategoryDisplay(
         }).classification
       : undefined
   )
-  const primaryKey = ledgerCls?.category || analysis.problem_category || ''
+  const ledgerPrimary = (ledgerCls?.category || '').trim()
+  const primaryKey = ledgerPrimary && ledgerPrimary in AI_CATEGORY_CODE_TO_ID
+    ? ledgerPrimary
+    : ((analysis.problem_category || '').trim() || ledgerPrimary)
   const primary = resolveProblemCategoryMeta(primaryKey, metaMap, fallbackPrimaryColor)
     ?? resolveProblemCategoryMeta(analysis.problem_category, metaMap, fallbackPrimaryColor)
 
