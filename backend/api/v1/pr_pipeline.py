@@ -23,8 +23,10 @@ router = APIRouter()
 
 service = PRPipelineService()
 
-OWNER = settings.GITHUB_OWNER
-REPO = settings.GITHUB_REPO
+
+def _target_repo() -> tuple[str, str]:
+    """Read repository coordinates dynamically so runtime GitHub config updates take effect."""
+    return settings.GITHUB_OWNER, settings.GITHUB_REPO
 
 
 def _pipeline(
@@ -46,12 +48,14 @@ ScopedPipeline = Annotated[PRPipelineService, Depends(_pipeline)]
 
 @router.get("/branches", response_model=list[str])
 async def get_branches(db: DbSession, current_user: CurrentUser):
-    return await service.get_branches(db, OWNER, REPO)
+    owner, repo = _target_repo()
+    return await service.get_branches(db, owner, repo)
 
 
 @router.get("/activity", response_model=PRActivity)
 async def activity(db: DbSession, current_user: CurrentUser, pipeline: ScopedPipeline):
-    return await pipeline.get_activity(db, OWNER, REPO)
+    owner, repo = _target_repo()
+    return await pipeline.get_activity(db, owner, repo)
 
 
 @router.get("/work-queue", response_model=PRWorkQueue)
@@ -67,10 +71,11 @@ async def work_queue(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
+    owner, repo = _target_repo()
     return await get_work_queue(
         db,
-        OWNER,
-        REPO,
+        owner,
+        repo,
         base_branch,
         reason,
         page,
@@ -104,8 +109,9 @@ async def get_list(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
+    owner, repo = _target_repo()
     return await pipeline.get_list(
-        db, OWNER, REPO,
+        db, owner, repo,
         state=state, author=author, pipeline_stage=pipeline_stage,
         review_status=review_status, ci_status=ci_status,
         is_draft=is_draft,
@@ -123,7 +129,8 @@ async def get_metrics(
     pipeline: ScopedPipeline,
     days: int = Query(default=30, ge=1, le=365),
 ):
-    return await pipeline.get_metrics(db, OWNER, REPO, days)
+    owner, repo = _target_repo()
+    return await pipeline.get_metrics(db, owner, repo, days)
 
 
 @router.get(
@@ -141,8 +148,9 @@ async def get_contributors(
     company: str | None = Query(default=None),
     sort_by: str = Query(default="pr_count"),
 ):
+    owner, repo = _target_repo()
     return await pipeline.get_contributors(
-        db, OWNER, REPO, days, type, skip, limit, company, sort_by, include_emails=False,
+        db, owner, repo, days, type, skip, limit, company, sort_by, include_emails=False,
     )
 
 
@@ -152,7 +160,8 @@ async def get_pr_detail(
     current_user: CurrentUser,
     pr_number: int,
 ):
-    result = await service.get_pr_detail(db, OWNER, REPO, pr_number)
+    owner, repo = _target_repo()
+    result = await service.get_pr_detail(db, owner, repo, pr_number)
     if not result:
         raise HTTPException(status_code=404, detail=f"PR #{pr_number} not found")
     return result

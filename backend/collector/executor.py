@@ -105,6 +105,7 @@ class CollectorRunner:
             "ci_sync",
             "nightly_data_sync",
             "pr_sync",
+            "pr_open_reconcile",
             "main2main_sync",
             "main2main_bugfix_closure",
             "pr_historical_sync",
@@ -134,6 +135,8 @@ class CollectorRunner:
                 await self._run_nightly_data_sync(ctx, task_params)
             elif task_type == "pr_sync":
                 await self._run_pr_sync(ctx, task_params)
+            elif task_type == "pr_open_reconcile":
+                await self._run_pr_open_reconcile(ctx, task_params)
             elif task_type == "main2main_sync":
                 await self._run_main2main_sync()
             elif task_type in {"main2main_bugfix_sync", "main2main_bugfix_closure"}:
@@ -811,21 +814,97 @@ class CollectorRunner:
 
     async def _run_pr_sync(self, ctx: TaskContext, task_params: dict):
         """Synchronize pull-request pipeline data from GitHub."""
+        from infrastructure.tasks.task_manager import TaskManager
+
         github = GitHubClient()
+        days_back = int(task_params.get("days_back", 7))
+        incremental = bool(task_params.get("incremental", False))
+        max_items = (
+            int(task_params["max_items"])
+            if task_params.get("max_items") is not None
+            else None
+        )
+        lookback_minutes = int(task_params.get("lookback_minutes", 15))
+        drain_depth = int(task_params.get("drain_depth", 0))
+        open_refresh_limit = int(
+            task_params.get(
+                "open_refresh_max_items",
+                getattr(settings, "PR_PIPELINE_OPEN_REFRESH_MAX_ITEMS", 30),
+            )
+        )
         try:
             async with SessionLocal() as db:
                 collector = PRPipelineCollector(github, db)
                 await collector.collect_prs(
                     settings.GITHUB_OWNER,
                     settings.GITHUB_REPO,
-                    days_back=int(task_params.get("days_back", 7)),
-                    incremental=bool(task_params.get("incremental", False)),
-                    max_items=(
-                        int(task_params["max_items"])
-                        if task_params.get("max_items") is not None
-                        else None
-                    ),
-                    lookback_minutes=int(task_params.get("lookback_minutes", 15)),
+                    days_back=days_back,
+                    incremental=incremental,
+                    max_items=max_items,
+                    lookback_minutes=lookback_minutes,
+                )
+                if incremental and collector.last_sync_has_more and drain_depth < 10:
+                    await TaskManager.create_task(
+                        db,
+                        "pr_sync",
+                        {
+                            "days_back": days_back,
+                            "incremental": True,
+                            "max_items": max_items,
+                            "lookback_minutes": lookback_minutes,
+                            "drain_depth": drain_depth + 1,
+                            "open_refresh_max_items": open_refresh_limit,
+                        },
+                        f"pr_sync:drain:{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}:{drain_depth + 1}",
+                        required_capability="python",
+                    )
+                    await db.commit()
+                elif incremental and open_refresh_limit > 0:
+                    refresh_stats = await collector.refresh_open_pr_states(
+                        settings.GITHUB_OWNER,
+                        settings.GITHUB_REPO,
+                        max_items=open_refresh_limit,
+                    )
+                    logger.info(
+                        "PR open state refresh task %d completed: %s",
+                        ctx.task_id,
+                        refresh_stats,
+                    )
+        finally:
+            await github.close()
+
+    async def _run_pr_open_reconcile(self, ctx: TaskContext, task_params: dict):
+        """Reconcile open PR inventory against GitHub to close ghost PRs and catch missed open PRs."""
+        github = GitHubClient()
+        max_reconcile = int(task_params.get("max_reconcile", 100))
+        open_refresh_limit = int(
+            task_params.get(
+                "open_refresh_max_items",
+                getattr(settings, "PR_PIPELINE_OPEN_REFRESH_MAX_ITEMS", 30),
+            )
+        )
+        try:
+            async with SessionLocal() as db:
+                collector = PRPipelineCollector(github, db)
+                reconcile_stats = await collector.reconcile_open_prs(
+                    settings.GITHUB_OWNER,
+                    settings.GITHUB_REPO,
+                    max_reconcile=max_reconcile,
+                )
+                refresh_stats = (
+                    await collector.refresh_open_pr_states(
+                        settings.GITHUB_OWNER,
+                        settings.GITHUB_REPO,
+                        max_items=open_refresh_limit,
+                    )
+                    if open_refresh_limit > 0
+                    else {"checked": 0, "updated": 0}
+                )
+                logger.info(
+                    "PR open reconcile task %d completed: reconcile=%s refresh=%s",
+                    ctx.task_id,
+                    reconcile_stats,
+                    refresh_stats,
                 )
         finally:
             await github.close()

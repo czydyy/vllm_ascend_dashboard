@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector.npu_job_facts import record_sync_success, upsert_npu_job_fact
@@ -33,10 +33,16 @@ from infrastructure.persistence.models import (
     DailyFailureRecord,
     JobFailureAnalysis,
     NightlyTestCase,
+    PullRequest,
     WorkflowConfig,
 )
 from infrastructure.persistence.run_attempts import extract_run_attempt
 from infrastructure.tasks.sync_progress import SyncProgress, get_sync_progress, reset_sync_progress
+from pr_pipeline.rules import (
+    PR_CI_EVENTS,
+    aggregate_ci_result_rows,
+    calculate_pipeline_stage_from_fields,
+)
 from services.ci_run_sync import (
     extract_renamed_branch,
     infer_hardware_from_workflow,
@@ -521,6 +527,7 @@ class CICollector:
         """
         collected = 0
         updated_count = 0
+        touched_pr_shas: set[str] = set()
         page = 1
 
         # 获取该 workflow 已同步的最新 run_id（用于增量同步）
@@ -959,6 +966,8 @@ class CICollector:
                 if updated:
                     collected += 1
                     updated_count += 1
+                    if run.get("event") in PR_CI_EVENTS and run.get("head_sha"):
+                        touched_pr_shas.add(str(run["head_sha"]))
                     # 实时更新已采集记录数
                     progress.update_collected_count(1)
                 elif not force_full_refresh:
@@ -1011,6 +1020,7 @@ class CICollector:
                     logger.error(f"Failed to collect jobs for run {run_id}: {e}")
 
             if reached_cutoff:
+                await self._sync_pull_request_ci_for_shas(touched_pr_shas)
                 await self.db.commit()
                 return collected
 
@@ -1027,9 +1037,77 @@ class CICollector:
                 break
 
         # 提交最后的数据
+        await self._sync_pull_request_ci_for_shas(touched_pr_shas)
         await self.db.commit()
         logger.info(f"Collection completed for {workflow_file}: {collected} new/updated, {updated_count} updated")
         return collected
+
+    async def _sync_pull_request_ci_for_shas(self, head_shas: set[str]) -> int:
+        """Back-propagate PR-event CIResult updates to matching open PullRequest rows."""
+        if not head_shas or not hasattr(self.db, "execute"):
+            return 0
+        try:
+            shas = sorted(head_shas)
+            pr_rows = list(
+                (
+                    await self.db.execute(
+                        select(PullRequest).where(
+                            PullRequest.head_sha.in_(shas),
+                            PullRequest.state == "open",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not pr_rows:
+                return 0
+
+            matched_shas = sorted({str(pr.head_sha) for pr in pr_rows if pr.head_sha})
+            ci_rows = list(
+                (
+                    await self.db.execute(
+                        select(CIResult).where(
+                            CIResult.head_sha.in_(matched_shas),
+                            CIResult.deleted_at.is_(None),
+                            or_(CIResult.event.is_(None), CIResult.event.in_(PR_CI_EVENTS)),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            by_sha: dict[str, list[CIResult]] = {}
+            for row in ci_rows:
+                if row.head_sha:
+                    by_sha.setdefault(row.head_sha, []).append(row)
+
+            synced = 0
+            for pr in pr_rows:
+                sha_rows = by_sha.get(pr.head_sha or "", [])
+                if not sha_rows:
+                    continue
+                ci_status, run_id, started_at, completed_at = aggregate_ci_result_rows(sha_rows)
+                if ci_status is None and run_id is None:
+                    continue
+                new_stage = calculate_pipeline_stage_from_fields(pr.state, ci_status, pr.review_status)
+                if (
+                    pr.ci_status != ci_status
+                    or pr.ci_workflow_run_id != run_id
+                    or pr.ci_started_at != started_at
+                    or pr.ci_completed_at != completed_at
+                    or pr.pipeline_stage != new_stage
+                ):
+                    pr.ci_status = ci_status
+                    pr.ci_workflow_run_id = run_id
+                    pr.ci_started_at = started_at
+                    pr.ci_completed_at = completed_at
+                    pr.pipeline_stage = new_stage
+                    synced += 1
+            return synced
+        except Exception as exc:
+            logger.debug("Skipped PullRequest CI back-propagation: %s", exc)
+            return 0
 
     async def _save_ci_result(
         self,

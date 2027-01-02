@@ -201,6 +201,9 @@ from database.migrations.action_schedule_grants import run as migrate_action_sch
 from database.migrations.pr_pipeline_bot_review_backfill import (
     run as migrate_pr_pipeline_bot_review_backfill,
 )
+from database.migrations.pr_pipeline_updated_at_and_indexes import (
+    run as migrate_pr_pipeline_updated_at_and_indexes,
+)
 from database.migrations.workflow_actions import run as migrate_workflow_actions
 from database.migrations.workflow_action_schedules import run as migrate_workflow_action_schedules
 from infrastructure.db.base import SessionLocal, engine
@@ -328,13 +331,14 @@ async def migrate() -> None:
     await migrate_user_feedbacks()
     await migrate_users_email_optional()
     pr_bot_review_backfill_result = await migrate_pr_pipeline_bot_review_backfill()
+    pr_updated_at_result = await migrate_pr_pipeline_updated_at_and_indexes()
     users_after = await _user_count()
     if users_after != users_before:
         raise RuntimeError(
             f"User count changed during migration: {users_before} -> {users_after}"
         )
     logger.info(
-        "Migration completed; users=%d model_fo=%s permissions=%s test_board=%s contributor_board=%s enhancements=%s settings=%s commit_count=%s pr_efficiency=%s repo_name=%s sync_checkpoint=%s sync_checkpoint_kind=%s sync_records=%s build_plan_reasoning=%s build_plan_files_changed=%s scoring_version=%s ai_report=%s contributor_refactor=%s release_task=%s release_groups=%s release_tp_url=%s release_tp_unique=%s image_build_monitor=%s upstream_test=%s notifications=%s pr_bot_review_backfill=%s",
+        "Migration completed; users=%d model_fo=%s permissions=%s test_board=%s contributor_board=%s enhancements=%s settings=%s commit_count=%s pr_efficiency=%s repo_name=%s sync_checkpoint=%s sync_checkpoint_kind=%s sync_records=%s build_plan_reasoning=%s build_plan_files_changed=%s scoring_version=%s ai_report=%s contributor_refactor=%s release_task=%s release_groups=%s release_tp_url=%s release_tp_unique=%s image_build_monitor=%s upstream_test=%s notifications=%s pr_bot_review_backfill=%s pr_updated_at=%s",
         users_after,
         model_fo_result,
         permission_result,
@@ -361,6 +365,7 @@ async def migrate() -> None:
         upstream_test_result,
         notifications_result,
         pr_bot_review_backfill_result,
+        pr_updated_at_result,
     )
 
 

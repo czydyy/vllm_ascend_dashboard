@@ -1571,7 +1571,7 @@ class GitHubClient:
         pr_number: int
     ) -> list[dict[str, Any]]:
         """
-        获取指定 PR 的所有 commits
+        获取指定 PR 的所有 commits（支持分页，覆盖超大 PR）
 
         Args:
             owner: GitHub 组织名
@@ -1582,9 +1582,18 @@ class GitHubClient:
             commits 列表
         """
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}/commits"
-        params = {"per_page": 100}
-        result = await self._request("GET", url, params=params)
-        return result
+        all_commits: list[dict[str, Any]] = []
+        page = 1
+        while page <= 10:
+            result = await self._request("GET", url, params={"per_page": 100, "page": page})
+            commits = result if isinstance(result, list) else []
+            if not commits:
+                break
+            all_commits.extend(commits)
+            if len(commits) < 100:
+                break
+            page += 1
+        return all_commits
 
     async def get_user_email(self, username: str, owner: str, repo: str) -> str | None:
         """
@@ -1730,7 +1739,7 @@ class GitHubClient:
         sha: str,
     ) -> list[dict[str, Any]]:
         """
-        获取指定 commit SHA 的 check runs（CI 状态）
+        获取指定 commit SHA 的全部 check runs（CI 状态，支持分页）
 
         Args:
             owner: GitHub 组织名
@@ -1741,10 +1750,33 @@ class GitHubClient:
             check runs 列表
         """
         url = f"/repos/{owner}/{repo}/commits/{sha}/check-runs"
-        params = {"per_page": 100}
         logger.info(f"Fetching check runs for SHA {sha[:8]}")
-        result = await self._request("GET", url, params=params)
-        return result.get("check_runs", [])
+        all_runs: list[dict[str, Any]] = []
+        page = 1
+        while page <= 20:
+            result = await self._request("GET", url, params={"per_page": 100, "page": page})
+            if not isinstance(result, dict):
+                break
+            page_runs = result.get("check_runs", [])
+            if not isinstance(page_runs, list) or not page_runs:
+                break
+            all_runs.extend(page_runs)
+            total_count = result.get("total_count")
+            if len(page_runs) < 100 or (isinstance(total_count, int) and len(all_runs) >= total_count):
+                break
+            page += 1
+        return all_runs
+
+    async def get_commit_status_for_sha(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+    ) -> dict[str, Any]:
+        """获取指定 commit SHA 的 combined commit status（兼容传统 Commit Statuses API）。"""
+        url = f"/repos/{owner}/{repo}/commits/{sha}/status"
+        result = await self._request("GET", url, params={"per_page": 100})
+        return result if isinstance(result, dict) else {}
 
     async def get_issue(
         self,

@@ -355,11 +355,26 @@ class DataSyncScheduler:
                 trigger=IntervalTrigger(minutes=pr_pipeline_interval),
                 id="pr_pipeline_sync",
                 name="PR Pipeline Sync",
+                next_run_time=datetime.now(UTC) + timedelta(seconds=30),
                 replace_existing=True,
             )
             logger.info(f"PR pipeline sync scheduled every {pr_pipeline_interval} minutes")
         except Exception as e:
             logger.error(f"Failed to add PR pipeline sync job: {e}", exc_info=True)
+
+        pr_reconcile_hours = getattr(settings, 'PR_PIPELINE_RECONCILE_INTERVAL_HOURS', 6)
+        try:
+            self.scheduler.add_job(
+                self._reconcile_open_prs_job,
+                trigger=IntervalTrigger(hours=pr_reconcile_hours),
+                id="pr_open_reconcile",
+                name="PR Open Inventory Reconcile",
+                next_run_time=datetime.now(UTC) + timedelta(minutes=5),
+                replace_existing=True,
+            )
+            logger.info(f"PR open reconcile scheduled every {pr_reconcile_hours} hours")
+        except Exception as e:
+            logger.error(f"Failed to add PR open reconcile job: {e}", exc_info=True)
 
         # Offset the ten-minute checks from the daily 04:30 repository refresh.
         try:
@@ -1246,6 +1261,30 @@ class DataSyncScheduler:
             logger.info("Queued PR pipeline sync task %d", task_id)
         else:
             logger.info("PR pipeline sync is already queued or running")
+
+    @staticmethod
+    async def _reconcile_open_prs_job() -> None:
+        """Queue periodic open PR inventory reconciliation against GitHub."""
+        from infrastructure.tasks.task_manager import TaskManager
+
+        dedupe_key = f"pr_open_reconcile:scheduled:{datetime.now(UTC).strftime('%Y-%m-%dT%H')}"
+        async with SessionLocal() as db:
+            task_id = await TaskManager.create_task(
+                db,
+                "pr_open_reconcile",
+                {
+                    "max_reconcile": 100,
+                    "open_refresh_max_items": getattr(settings, "PR_PIPELINE_OPEN_REFRESH_MAX_ITEMS", 30),
+                },
+                dedupe_key,
+                required_capability="python",
+            )
+            await db.commit()
+
+        if task_id:
+            logger.info("Queued PR open reconcile task %d", task_id)
+        else:
+            logger.info("PR open reconcile is already queued or running")
 
     @staticmethod
     async def _sync_main2main_job() -> None:
