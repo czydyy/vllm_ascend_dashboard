@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, time, timedelta, timezone
 from math import ceil
 from typing import Any
 
-from sqlalchemy import and_, case, desc, extract, func, literal_column, select
+from sqlalchemy import and_, case, desc, extract, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import Unicode
 
@@ -29,14 +29,14 @@ from contracts.schemas.pr_pipeline import (
     PullRequestResponse,
 )
 from infrastructure.persistence.models import CIJob, CIResult, PullRequest, ResourceNpuMetrics
-from pr_pipeline.rules import CI_RUNNING_STATUSES, reviewer_login
-from tooling.company_detector import detect_company
+from pr_pipeline.rules import CI_RUNNING_STATUSES, PR_CI_EVENTS, reviewer_login
+from tooling.company_detector import COMPANY_DOMAIN_MAP, detect_company
 
 logger = logging.getLogger(__name__)
 BEIJING = timezone(timedelta(hours=8))
 
 ACTIVE_CI_JOB_STATUSES = set(CI_RUNNING_STATUSES)
-PR_CI_EVENTS = {"pull_request", "pull_request_target", "push"}
+PR_CI_EVENTS_SET = set(PR_CI_EVENTS)
 NPU_CARD_PATTERNS = (
     re.compile(r"\b(\d+)\s*cards?\b", re.IGNORECASE),
     # Match runner labels such as ``linux-aarch64-a3-4``.  The lookahead is
@@ -272,7 +272,18 @@ class PRPipelineService:
         if base_branch:
             conditions.append(PullRequest.base_branch == base_branch)
         if label:
-            conditions.append(PullRequest.labels.cast(Unicode).like(f"%{label}%"))
+            labels_text = PullRequest.labels.cast(Unicode)
+            utf8_token = json.dumps(label, ensure_ascii=False)
+            ascii_token = json.dumps(label, ensure_ascii=True)
+            if utf8_token == ascii_token:
+                conditions.append(labels_text.contains(utf8_token, autoescape=True))
+            else:
+                conditions.append(
+                    or_(
+                        labels_text.contains(utf8_token, autoescape=True),
+                        labels_text.contains(ascii_token, autoescape=True),
+                    )
+                )
         if search:
             term = search.strip()
             if re.fullmatch(r"#?[0-9]{1,18}", term):
@@ -412,14 +423,40 @@ class PRPipelineService:
                 *self._scope(owner, repo, days),
             )
 
-            # Company filter at SQL level
-            if company == "华为":
-                base_stmt = base_stmt.where(PullRequest.author_email.like("%@huawei.com"))
-            elif company == "none":
-                base_stmt = base_stmt.where(
-                    (PullRequest.author_email.is_(None)) |
-                    (PullRequest.author_email.not_like("%@huawei.com"))
-                )
+            # Company filter at SQL level matching detect_company() exact & subdomain rules.
+            email_lower = func.lower(PullRequest.author_email)
+            if company == "none":
+                all_domain_checks = [
+                    expr
+                    for domain in COMPANY_DOMAIN_MAP
+                    for expr in (
+                        email_lower.like(f"%@{domain}"),
+                        email_lower.like(f"%@%.{domain}"),
+                    )
+                ]
+                if all_domain_checks:
+                    base_stmt = base_stmt.where(
+                        PullRequest.author_email.is_(None) | ~or_(*all_domain_checks)
+                    )
+            elif company:
+                matched_domains = [
+                    domain for domain, name in COMPANY_DOMAIN_MAP.items() if name == company
+                ]
+                if matched_domains:
+                    base_stmt = base_stmt.where(
+                        or_(
+                            *(
+                                expr
+                                for domain in matched_domains
+                                for expr in (
+                                    email_lower.like(f"%@{domain}"),
+                                    email_lower.like(f"%@%.{domain}"),
+                                )
+                            )
+                        )
+                    )
+                else:
+                    base_stmt = base_stmt.where(literal_column("1 = 0"))
 
             base_stmt = base_stmt.group_by(PullRequest.author)
 
@@ -781,7 +818,10 @@ class PRPipelineService:
             run_rows = (
                 await db.execute(
                     select(CIResult)
-                    .where(CIResult.head_sha.in_(list(sha_to_pr_numbers)))
+                    .where(
+                        CIResult.head_sha.in_(list(sha_to_pr_numbers)),
+                        CIResult.deleted_at.is_(None),
+                    )
                     .order_by(desc(CIResult.created_at), desc(CIResult.started_at))
                 )
             ).scalars().all()
@@ -797,7 +837,7 @@ class PRPipelineService:
                 run_id = explicit_run_by_pr.get(pr_number)
                 if run_id is None:
                     candidates = runs_by_sha.get(pr.head_sha, [])
-                    preferred = [run for run in candidates if run.event in PR_CI_EVENTS]
+                    preferred = [run for run in candidates if run.event in PR_CI_EVENTS_SET]
                     selected = preferred or candidates
                     run_id = selected[0].run_id if selected else None
                 if run_id is not None:

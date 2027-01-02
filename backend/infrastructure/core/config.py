@@ -209,6 +209,8 @@ class Settings(BaseSettings):
     # back to PR_PIPELINE_DAYS_BACK, then each run is bounded by this cap.
     PR_PIPELINE_MAX_ITEMS_PER_SYNC: int = 50
     PR_PIPELINE_INCREMENTAL_LOOKBACK_MINUTES: int = 15
+    PR_PIPELINE_OPEN_REFRESH_MAX_ITEMS: int = 30
+    PR_PIPELINE_RECONCILE_INTERVAL_HOURS: int = 6
 
     # Project Dashboard 配置
     # Git repositories are persistent analysis inputs. Refreshing them once a

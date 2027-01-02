@@ -338,7 +338,7 @@ class CIResult(Base):
     conclusion = Column(String(20))  # success, failure, cancelled
     event = Column(String(50))  # schedule, push, pull_request
     branch = Column(String(100))  # 分支名
-    head_sha = Column(String(100))  # commit sha
+    head_sha = Column(String(100), index=True)  # commit sha
     started_at = Column(TIMESTAMP, index=True)
     completed_at = Column(TIMESTAMP, index=True)
     duration_seconds = Column(Integer)
@@ -1125,7 +1125,9 @@ class PullRequest(Base):
     merged_at = Column(TIMESTAMP)
     closed_at = Column(TIMESTAMP)
     created_at = Column(TIMESTAMP, nullable=False, index=True, default=lambda: datetime.now(UTC))
-    updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+    # Stores GitHub's PR updated_at timestamp (not local ingestion time), so
+    # do not use SQLAlchemy onupdate=now which would pollute active_days/sorting.
+    updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC))
 
     data = Column(JSON)
 
