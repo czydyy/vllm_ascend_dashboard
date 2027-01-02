@@ -817,6 +817,7 @@ class DailyFailureProblemCategoryItem(BaseModel):
     name: str = Field(..., min_length=1, max_length=40)
     color: str = Field(default="blue", max_length=32)
     enabled: bool = True
+    description: str = Field(default="", max_length=300)
 
 
 class DailyFailureProblemCategoriesResponse(BaseModel):

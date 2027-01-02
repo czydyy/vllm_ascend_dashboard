@@ -1074,12 +1074,14 @@ export function DailyFailureCategoryConfigModal({
   const [draft, setDraft] = useState<DraftCategoryItem[]>(() => toDraftItems(items))
   const [newName, setNewName] = useState('')
   const [newColor, setNewColor] = useState('blue')
+  const [newDescription, setNewDescription] = useState('')
 
   useEffect(() => {
     if (open) {
       setDraft(toDraftItems(items))
       setNewName('')
       setNewColor('blue')
+      setNewDescription('')
     }
   }, [items, open])
 
@@ -1108,8 +1110,25 @@ export function DailyFailureCategoryConfigModal({
       return
     }
     const rowKey = `new:${nextLocalKeyRef.current++}`
-    setDraft((prev) => [...prev, { name: trimmed, color: newColor, enabled: true, _rowKey: rowKey }])
+    setDraft((prev) => [
+      ...prev,
+      {
+        name: trimmed,
+        color: newColor,
+        enabled: true,
+        description: newDescription.trim(),
+        _rowKey: rowKey,
+      },
+    ])
     setNewName('')
+    setNewDescription('')
+  }
+
+  const handleAddKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    handleAdd()
   }
 
   const handleMove = (index: number, delta: -1 | 1) => {
@@ -1126,7 +1145,16 @@ export function DailyFailureCategoryConfigModal({
   const handleConfirm = async () => {
     const pendingName = newName.trim()
     const candidateItems: DraftCategoryItem[] = pendingName
-      ? [...draft, { name: pendingName, color: newColor, enabled: true, _rowKey: `pending:${nextLocalKeyRef.current++}` }]
+      ? [
+          ...draft,
+          {
+            name: pendingName,
+            color: newColor,
+            enabled: true,
+            description: newDescription.trim(),
+            _rowKey: `pending:${nextLocalKeyRef.current++}`,
+          },
+        ]
       : draft
     if (candidateItems.length > 50) {
       message.error('最多支持配置 50 个分类')
@@ -1158,6 +1186,7 @@ export function DailyFailureCategoryConfigModal({
         name: trimmed,
         color: item.color || 'default',
         enabled: Boolean(item.enabled),
+        description: (item.description || '').trim(),
       })
     }
     await onSave(normalized)
@@ -1176,7 +1205,7 @@ export function DailyFailureCategoryConfigModal({
       )}
       open={open}
       onCancel={onCancel}
-      width={660}
+      width={720}
       footer={(
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <Popconfirm
@@ -1202,43 +1231,56 @@ export function DailyFailureCategoryConfigModal({
       {messageContext}
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
         <Text type="secondary" style={{ fontSize: 13 }}>
-          实际问题分类与 AI 分析报告共用此标签组；修改已有标签名称或配色会自动同步更新失败追踪、AI 分析报告与 Agent 评价，不会停用旧标签；仅开启「启用」的分类会在行内选择和编辑弹窗中展示。
+          实际问题分类与 AI 分析报告共用此标签组，所有已启用分类及 AI 判定说明会自动注入 AI 分析 Agent；修改已有标签名称或配色会自动同步更新失败追踪、AI 分析报告与 Agent 评价。
         </Text>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <Input
+              aria-label="新分类名称"
+              value={newName}
+              maxLength={40}
+              placeholder="输入新分类名称（如：CANN）"
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={handleAddKeyDown}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <Select
+              aria-label="新分类配色"
+              value={newColor}
+              onChange={setNewColor}
+              style={{ width: 112, flexShrink: 0 }}
+              options={PROBLEM_CATEGORY_COLOR_OPTIONS}
+              optionRender={(option) => (
+                <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
+                  {option.label}
+                </Tag>
+              )}
+              labelRender={(option) => (
+                <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
+                  {option.label}
+                </Tag>
+              )}
+            />
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+              添加
+            </Button>
+          </div>
           <Input
-            value={newName}
-            maxLength={40}
-            placeholder="输入新分类名称（如：算子问题）"
-            onChange={(e) => setNewName(e.target.value)}
-            onPressEnter={handleAdd}
-            style={{ flex: 1, minWidth: 0 }}
+            aria-label="新分类 AI 判定说明"
+            size="small"
+            value={newDescription}
+            maxLength={300}
+            placeholder="可选：填写 AI 判定说明（例如：CANN 算子包/aclnn/EZ 错误码及 Dockerfile CANN 包缺陷）"
+            onChange={(e) => setNewDescription(e.target.value)}
+            onKeyDown={handleAddKeyDown}
           />
-          <Select
-            value={newColor}
-            onChange={setNewColor}
-            style={{ width: 112, flexShrink: 0 }}
-            options={PROBLEM_CATEGORY_COLOR_OPTIONS}
-            optionRender={(option) => (
-              <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
-                {option.label}
-              </Tag>
-            )}
-            labelRender={(option) => (
-              <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
-                {option.label}
-              </Tag>
-            )}
-          />
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
-            添加
-          </Button>
         </div>
 
         <div
           style={{
             border: '1px solid var(--border-subtle)',
             borderRadius: 8,
-            maxHeight: 360,
+            maxHeight: 380,
             overflowY: 'auto',
           }}
         >
@@ -1254,93 +1296,110 @@ export function DailyFailureCategoryConfigModal({
                 key={item._rowKey}
                 style={{
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '8px 12px',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '9px 12px',
                   borderBottom: idx < draft.length - 1 ? '1px solid var(--border-divider)' : undefined,
                   opacity: item.enabled ? 1 : 0.65,
                 }}
               >
-                <Tooltip title={item.enabled ? '已启用（点击停用）' : '已停用（点击启用）'}>
-                  <Switch
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Tooltip title={item.enabled ? '已启用（点击停用）' : '已停用（点击启用）'}>
+                    <Switch
+                      size="small"
+                      checked={item.enabled}
+                      onChange={(checked) => {
+                        setDraft((prev) => prev.map((row, rowIdx) => (
+                          rowIdx === idx ? { ...row, enabled: checked } : row
+                        )))
+                      }}
+                    />
+                  </Tooltip>
+                  <div style={{ width: 120, flexShrink: 0, overflow: 'hidden' }}>
+                    <Tag
+                      color={item.color || 'default'}
+                      style={{
+                        marginInlineEnd: 0,
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        verticalAlign: 'middle',
+                      }}
+                    >
+                      {item.name.trim() || '未命名'}
+                    </Tag>
+                  </div>
+                  <Input
+                    aria-label={`分类名称 ${item.name || idx + 1}`}
                     size="small"
-                    checked={item.enabled}
-                    onChange={(checked) => {
+                    value={item.name}
+                    maxLength={40}
+                    placeholder="分类名称"
+                    onChange={(e) => {
+                      const nextVal = e.target.value
                       setDraft((prev) => prev.map((row, rowIdx) => (
-                        rowIdx === idx ? { ...row, enabled: checked } : row
+                        rowIdx === idx ? { ...row, name: nextVal } : row
                       )))
                     }}
+                    style={{ flex: 1, minWidth: 110 }}
                   />
-                </Tooltip>
-                <div style={{ width: 120, flexShrink: 0, overflow: 'hidden' }}>
-                  <Tag
-                    color={item.color || 'default'}
-                    style={{
-                      marginInlineEnd: 0,
-                      maxWidth: '100%',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      verticalAlign: 'middle',
+                  <Select
+                    aria-label={`分类配色 ${item.name || idx + 1}`}
+                    size="small"
+                    value={item.color || 'default'}
+                    style={{ width: 104, flexShrink: 0 }}
+                    options={PROBLEM_CATEGORY_COLOR_OPTIONS}
+                    onChange={(color) => {
+                      setDraft((prev) => prev.map((row, rowIdx) => (
+                        rowIdx === idx ? { ...row, color } : row
+                      )))
                     }}
-                  >
-                    {item.name.trim() || '未命名'}
-                  </Tag>
+                    optionRender={(option) => (
+                      <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
+                        {option.label}
+                      </Tag>
+                    )}
+                  />
+                  <Space size={2} style={{ flexShrink: 0 }}>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<ArrowUpOutlined />}
+                      disabled={idx === 0}
+                      title="上移"
+                      onClick={() => handleMove(idx, -1)}
+                    />
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<ArrowDownOutlined />}
+                      disabled={idx === draft.length - 1}
+                      title="下移"
+                      onClick={() => handleMove(idx, 1)}
+                    />
+                    <Button
+                      size="small"
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      title="删除"
+                      onClick={() => setDraft((prev) => prev.filter((_, rowIdx) => rowIdx !== idx))}
+                    />
+                  </Space>
                 </div>
                 <Input
+                  aria-label={`AI 判定说明 ${item.name || idx + 1}`}
                   size="small"
-                  value={item.name}
-                  maxLength={40}
-                  placeholder="分类名称"
+                  value={item.description ?? ''}
+                  maxLength={300}
+                  placeholder="可选：AI 判定说明（留空则按分类名或内置规则推断）"
                   onChange={(e) => {
-                    const nextVal = e.target.value
+                    const nextDesc = e.target.value
                     setDraft((prev) => prev.map((row, rowIdx) => (
-                      rowIdx === idx ? { ...row, name: nextVal } : row
+                      rowIdx === idx ? { ...row, description: nextDesc } : row
                     )))
                   }}
-                  style={{ flex: 1, minWidth: 110 }}
                 />
-                <Select
-                  size="small"
-                  value={item.color || 'default'}
-                  style={{ width: 104, flexShrink: 0 }}
-                  options={PROBLEM_CATEGORY_COLOR_OPTIONS}
-                  onChange={(color) => {
-                    setDraft((prev) => prev.map((row, rowIdx) => (
-                      rowIdx === idx ? { ...row, color } : row
-                    )))
-                  }}
-                  optionRender={(option) => (
-                    <Tag color={String(option.value)} style={{ marginInlineEnd: 0 }}>
-                      {option.label}
-                    </Tag>
-                  )}
-                />
-                <Space size={2} style={{ flexShrink: 0 }}>
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<ArrowUpOutlined />}
-                    disabled={idx === 0}
-                    title="上移"
-                    onClick={() => handleMove(idx, -1)}
-                  />
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<ArrowDownOutlined />}
-                    disabled={idx === draft.length - 1}
-                    title="下移"
-                    onClick={() => handleMove(idx, 1)}
-                  />
-                  <Button
-                    size="small"
-                    type="text"
-                    danger
-                    icon={<DeleteOutlined />}
-                    title="删除"
-                    onClick={() => setDraft((prev) => prev.filter((_, rowIdx) => rowIdx !== idx))}
-                  />
-                </Space>
               </div>
             ))
           )}

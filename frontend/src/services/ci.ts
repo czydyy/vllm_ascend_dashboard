@@ -542,6 +542,7 @@ export interface DailyFailureProblemCategoryItem {
   name: string
   color: string
   enabled: boolean
+  description?: string
 }
 
 export interface DailyFailureProblemCategoriesResponse {

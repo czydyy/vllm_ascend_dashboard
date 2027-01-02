@@ -5,6 +5,8 @@ environment variables, GitHub credentials, and read-only MCP tool server).
 """
 
 from failure_analysis.dsh.analyzer import (
+    DEFAULT_AI_CATEGORY_OPTIONS,
+    AICategoryOption,
     CIStructuredAnalysis,
     build_ci_dsh_prompt,
     build_storage_payload,
@@ -19,10 +21,12 @@ from failure_analysis.dsh.runtime import (
 )
 
 __all__ = [
+    "AICategoryOption",
     "CIAnalysisContext",
     "CIHarnessError",
     "CIHarnessOptions",
     "CIStructuredAnalysis",
+    "DEFAULT_AI_CATEGORY_OPTIONS",
     "build_ci_dsh_prompt",
     "build_storage_payload",
     "category_to_zh",
