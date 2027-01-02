@@ -1237,7 +1237,19 @@ class CIDailyReportBuilder:
             and (started := self._job_started(job)) is not None
             and base < started <= base + RERUN_WINDOW
         ]
-        return max(newer, key=self._job_started) if newer else None
+        if not newer:
+            return None
+        # Prefer same-run rerun success so a later independent run failing on the
+        # same day never masks an earlier run's own recovery.
+        same_run_success = [
+            job
+            for job in newer
+            if job.run_id == record.run_id
+            and (job.conclusion or "").lower() == "success"
+        ]
+        if same_run_success:
+            return max(same_run_success, key=self._job_started)
+        return max(newer, key=self._job_started)
 
     def _latest_rerun_for_job(
         self,

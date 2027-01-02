@@ -42,6 +42,7 @@ from services.ci_run_sync import (
     CANCELLED_JOB_CATEGORY,
     CANCELLED_JOB_NOTE,
     FAILED_JOB_CONCLUSIONS,
+    RERUN_SUCCESS_NOTE,
     apply_cancelled_failure_defaults,
     mark_rerun_succeeded_note,
     parse_repo_owner_name,
@@ -330,14 +331,32 @@ class NightlyDataCollector:
 
         # Attempt-1 baseline rule for multi-attempt runs:
         # Attempt 1 (earliest executed attempt) is the baseline; subsequent
-        # attempts can ONLY overwrite failures with ``success``. Load all jobs
-        # (including successes) only for multi-attempt runs so single-attempt
-        # runs incur zero extra queries.
+        # attempts can overwrite failures with ``success`` or upgrade an
+        # earlier ``cancelled`` attempt to an actionable failure. Load all jobs
+        # (including successes) for multi-attempt runs (or runs lacking
+        # ``run_attempt`` metadata that already contain duplicate job names) so
+        # single-attempt runs incur zero extra queries.
+        job_key_counts_by_run: dict[int, dict[tuple[str, str], int]] = {}
+        for job in tracked_jobs:
+            if job.run_id is None:
+                continue
+            counts = job_key_counts_by_run.setdefault(job.run_id, {})
+            jk = (job.workflow_name or "", job.job_name or "")
+            counts[jk] = counts.get(jk, 0) + 1
+        duplicate_job_run_ids = {
+            rid
+            for rid, counts in job_key_counts_by_run.items()
+            if any(cnt > 1 for cnt in counts.values())
+        }
         multi_attempt_run_ids = sorted(
             {
                 job.run_id
                 for job in tracked_jobs
-                if job.run_id is not None and (workflow_attempt.get(job.run_id) or 1) > 1
+                if job.run_id is not None
+                and (
+                    (workflow_attempt.get(job.run_id) or 1) > 1
+                    or (workflow_attempt.get(job.run_id) is None and job.run_id in duplicate_job_run_ids)
+                )
             }
         )
         succeeded_by_run: dict[int, set[str]] = {}
@@ -363,6 +382,20 @@ class NightlyDataCollector:
                     elif eff_concl in FAILED_JOB_CONCLUSIONS:
                         resolved_multi_jobs.append(eff)
             tracked_jobs = single_attempt_jobs + resolved_multi_jobs
+
+        # Collapse any remaining duplicate (run_id, workflow_name, job_name) rows
+        # deterministically via resolve_effective_run_jobs without extra queries.
+        remaining_dup_runs = duplicate_job_run_ids - set(multi_attempt_run_ids)
+        if remaining_dup_runs:
+            non_dup_jobs = [job for job in tracked_jobs if job.run_id not in remaining_dup_runs]
+            by_dup_run: dict[int, list[CIJob]] = {}
+            for job in tracked_jobs:
+                if job.run_id in remaining_dup_runs:
+                    by_dup_run.setdefault(job.run_id, []).append(job)
+            collapsed_dup_jobs: list[CIJob] = []
+            for run_jobs in by_dup_run.values():
+                collapsed_dup_jobs.extend(resolve_effective_run_jobs(run_jobs))
+            tracked_jobs = non_dup_jobs + collapsed_dup_jobs
 
         # Enforce Workflow Watch Rules as the single source of truth:
         # when watch rules are configured, ONLY runs matching at least one
@@ -416,15 +449,6 @@ class NightlyDataCollector:
 
         existing_result = await self.db.execute(select(DailyFailureRecord))
         existing_records = existing_result.scalars().all()
-        existing_keys = {
-            (
-                str(record.report_date),
-                record.source_branch,
-                record.workflow_name,
-                record.job_name,
-            )
-            for record in existing_records
-        }
         existing_by_job_id = {
             record.job_id: record
             for record in existing_records
@@ -434,15 +458,13 @@ class NightlyDataCollector:
             (record.run_id, record.workflow_name, record.job_name): record
             for record in existing_records
         }
-        existing_by_key = {
-            (
-                str(record.report_date),
-                record.source_branch,
-                record.workflow_name,
-                record.job_name,
-            ): record
-            for record in existing_records
-        }
+        locked_run_date_by_run: dict[int, str] = {}
+        for record in existing_records:
+            if record.run_id is not None and record.report_date is not None:
+                rd_str = str(record.report_date)
+                prev_rd = locked_run_date_by_run.get(record.run_id)
+                if prev_rd is None or rd_str < prev_rd:
+                    locked_run_date_by_run[record.run_id] = rd_str
 
         new_count = 0
         corrected_count = 0
@@ -456,7 +478,9 @@ class NightlyDataCollector:
                         rec.notes = next_notes
                         corrected_count += 1
         for job in tracked_jobs:
-            report_date = self._report_date_for_job(
+            is_rerun = (workflow_attempt.get(job.run_id) or 1) > 1
+            locked_run_date = locked_run_date_by_run.get(job.run_id) if is_rerun else None
+            report_date = locked_run_date or self._report_date_for_job(
                 job,
                 workflow_completed_at.get(job.run_id),
             )
@@ -467,7 +491,7 @@ class NightlyDataCollector:
                 workflow_branch.get(job.run_id),
             )
             branch = (tracked_branch_by_run_id.get(job.run_id) or "").strip() or actual_branch
-            key = (report_date, branch, job.workflow_name, job.job_name)
+            key = (job.run_id, job.workflow_name, job.job_name)
 
             snapshot = self._match_snapshot(
                 cases_by_branch_hw,
@@ -480,17 +504,12 @@ class NightlyDataCollector:
                 # ``Build image`` and ``Remove node taints``.
                 continue
 
-            # The first sync may have used the job start date.  When the job
-            # later gets its completion timestamp, find that materialized
-            # row by its stable GitHub job identity and move only its date.
-            # This preserves all fields entered by the user in the tracker.
-            existing = existing_by_key.get(key)
-            if existing is None:
+            # Key daily failure records by (run_id, workflow_name, job_name) so
+            # multiple runs of the same workflow on the same calendar day are
+            # tracked independently without colliding.
+            existing = existing_by_run_job.get(key)
+            if existing is None and job.job_id is not None:
                 existing = existing_by_job_id.get(job.job_id)
-            if existing is None:
-                existing = existing_by_run_job.get(
-                    (job.run_id, job.workflow_name, job.job_name)
-                )
 
             github_url = (
                 f"https://github.com/{settings.GITHUB_OWNER}/{settings.GITHUB_REPO}"
@@ -503,9 +522,9 @@ class NightlyDataCollector:
                 # Never resurrect or mutate a soft-deleted failure record during sync.
                 if getattr(existing, "deleted_at", None) is not None:
                     continue
-                # Keep one daily row per configured test, but a completed test
-                # failure is more actionable than an earlier cancellation of
-                # the same test on the same reporting day.
+                # Within the same run, an earlier cancelled attempt may upgrade
+                # to an actionable failure on rerun, while an actionable failure
+                # baseline is never overwritten by later non-success attempts.
                 prev_conclusion = getattr(existing, "conclusion", None)
                 prev_conclusion_norm = (prev_conclusion or "").strip().lower()
                 incoming_conclusion_norm = (job.conclusion or "").strip().lower()
@@ -516,8 +535,13 @@ class NightlyDataCollector:
                     and job.job_id is not None
                     and int(previous_job_id) != int(job.job_id)
                 )
+                is_cancelled_to_actionable_upgrade = (
+                    prev_conclusion_norm == "cancelled"
+                    and incoming_conclusion_norm in ACTIONABLE_FAILURE_CONCLUSIONS
+                )
                 upgraded_to_failure = False
-                if not (same_run and is_different_job):
+                row_corrected = False
+                if not (same_run and is_different_job) or is_cancelled_to_actionable_upgrade:
                     if (
                         incoming_conclusion_norm in ACTIONABLE_FAILURE_CONCLUSIONS
                         and prev_conclusion_norm not in ACTIONABLE_FAILURE_CONCLUSIONS
@@ -530,17 +554,21 @@ class NightlyDataCollector:
                         existing.duration_seconds = job.duration_seconds
                         existing.hardware = job.hardware
                         existing.github_job_url = github_url
+                        row_corrected = True
                         if previous_job_id is not None:
                             existing_by_job_id.pop(previous_job_id, None)
                         if job.job_id is not None:
                             existing_by_job_id[job.job_id] = existing
-                        if apply_cancelled_failure_defaults(
+                        apply_cancelled_failure_defaults(
                             existing,
                             conclusion=job.conclusion,
                             prev_conclusion=prev_conclusion,
+                        )
+                        if (
+                            job.job_id is not None
+                            and (previous_job_id != job.job_id or prev_conclusion_norm == "cancelled")
+                            and RERUN_SUCCESS_NOTE not in (getattr(existing, "notes", None) or "")
                         ):
-                            corrected_count += 1
-                        if job.job_id is not None and previous_job_id != job.job_id:
                             upgraded_to_failure = True
                     elif (
                         incoming_conclusion_norm == "cancelled"
@@ -551,34 +579,18 @@ class NightlyDataCollector:
                             conclusion=job.conclusion,
                             prev_conclusion=prev_conclusion,
                         ):
-                            corrected_count += 1
-                is_rerun = (workflow_attempt.get(job.run_id) or 1) > 1
+                            row_corrected = True
                 target_report_date = (
                     report_date
                     if (not is_rerun and str(existing.report_date) != report_date)
                     else str(existing.report_date)
                 )
                 if target_report_date != str(existing.report_date) or existing.source_branch != branch:
-                    old_key = (
-                        str(existing.report_date),
-                        existing.source_branch,
-                        existing.workflow_name,
-                        existing.job_name,
-                    )
-                    target_key = (
-                        target_report_date,
-                        branch,
-                        existing.workflow_name,
-                        existing.job_name,
-                    )
-                    conflict_row = existing_by_key.get(target_key)
-                    if conflict_row is None or conflict_row is existing:
-                        existing_by_key.pop(old_key, None)
-                        existing.report_date = date.fromisoformat(target_report_date)
-                        existing.source_branch = branch
-                        existing_by_key[target_key] = existing
-                        corrected_count += 1
-                existing_keys.add(key)
+                    existing.report_date = date.fromisoformat(target_report_date)
+                    existing.source_branch = branch
+                    row_corrected = True
+                if row_corrected:
+                    corrected_count += 1
                 # Only newly created rows or existing rows newly upgraded from
                 # a non-failure conclusion (e.g. cancelled -> rerun failure)
                 # should trigger automatic analysis. Re-adding untouched
@@ -590,7 +602,7 @@ class NightlyDataCollector:
 
             is_cancelled = (job.conclusion or "").strip().lower() == "cancelled"
             record = DailyFailureRecord(
-                report_date=report_date,
+                report_date=date.fromisoformat(report_date),
                 source_branch=branch,
                 workflow_name=job.workflow_name,
                 job_name=job.job_name,
@@ -614,18 +626,18 @@ class NightlyDataCollector:
                 github_job_url=github_url,
             )
             self.db.add(record)
-            # Keep the in-memory indexes in sync with pending inserts.  A
-            # single collection batch can contain the same logical job key
-            # more than once (for example, duplicate GitHub job payloads
-            # from overlapping sync windows).  Without this assignment the
-            # second row is not found until commit, and the database unique
-            # constraint rejects the whole batch.
-            existing_by_key[key] = record
-            existing_keys.add(key)
+            # Keep the in-memory indexes in sync with pending inserts so
+            # duplicate job payloads for the same (run_id, workflow_name, job_name)
+            # within a single batch never trip the unique constraint.
             if job.job_id is not None:
                 existing_by_job_id[job.job_id] = record
-                self.last_materialized_job_ids.add(job.job_id)
-            existing_by_run_job[(job.run_id, job.workflow_name, job.job_name)] = record
+                if not is_cancelled:
+                    self.last_materialized_job_ids.add(job.job_id)
+            existing_by_run_job[key] = record
+            if job.run_id is not None:
+                prev_rd = locked_run_date_by_run.get(job.run_id)
+                if prev_rd is None or report_date < prev_rd:
+                    locked_run_date_by_run[job.run_id] = report_date
             new_count += 1
 
         if new_count or corrected_count or purged_count:

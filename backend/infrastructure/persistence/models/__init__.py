@@ -490,8 +490,8 @@ class DailyFailureRecord(Base):
     updated_at = Column(TIMESTAMP, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
     __table_args__ = (
-        UniqueConstraint('report_date', 'source_branch', 'workflow_name', 'job_name',
-                         name='uq_daily_failure_date_branch_wf_job'),
+        UniqueConstraint('run_id', 'workflow_name', 'job_name',
+                         name='uq_daily_failure_run_wf_job'),
     )
 
 

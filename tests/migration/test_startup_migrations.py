@@ -36,7 +36,13 @@ def test_explicit_migration_contains_all_compatibility_columns():
     assert "branch" in TABLE_COLUMN_MIGRATIONS["release_ai_evaluations"]
     assert INDEX_MIGRATIONS["release_ai_evaluations"]["ix_release_ai_evaluations_branch"] == "branch"
     assert INDEX_MIGRATIONS["ci_jobs"]["ix_ci_jobs_processing_status"] == "processing_status"
-    # 唯一索引替换：daily_failure_records 加入 source_branch 后需重建唯一索引。
-    assert any(r["table"] == "daily_failure_records" for r in INDEX_REPLACEMENTS)
+    # 唯一索引替换：daily_failure_records 按 run_id 维度去重，避免同日多场运行互相碰撞。
+    df_repl = next(r for r in INDEX_REPLACEMENTS if r["table"] == "daily_failure_records")
+    assert df_repl["add"] == "uq_daily_failure_run_wf_job"
+    assert df_repl["columns"] == "(run_id, workflow_name, job_name)"
+    assert set(df_repl["drop"]) == {
+        "uq_daily_failure_date_wf_job",
+        "uq_daily_failure_date_branch_wf_job",
+    }
     # scheduler_heartbeat 表由独立调度器进程写入，需在显式建表迁移中补齐。
     assert any("scheduler_heartbeat" in stmt for stmt in CREATE_TABLE_MIGRATIONS)

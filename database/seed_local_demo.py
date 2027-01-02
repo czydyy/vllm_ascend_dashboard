@@ -702,13 +702,13 @@ async def seed_nightly_and_failures(
                 db,
                 DailyFailureRecord,
                 {
-                    "report_date": report_date,
-                    "source_branch": "main",
+                    "run_id": job.run_id,
                     "workflow_name": workflow_name,
                     "job_name": job_name,
                 },
                 {
-                    "run_id": job.run_id,
+                    "report_date": report_date,
+                    "source_branch": "main",
                     "job_id": job.job_id,
                     "conclusion": "failure",
                     "started_at": job.started_at,

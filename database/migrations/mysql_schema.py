@@ -9,6 +9,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import inspect, text
 
@@ -16,7 +17,9 @@ repository_root = Path(__file__).resolve().parents[2]
 application_root = repository_root / "backend"
 if not application_root.is_dir():
     application_root = repository_root
-sys.path.insert(0, str(application_root))
+for path_entry in (str(repository_root), str(application_root)):
+    if path_entry not in sys.path:
+        sys.path.insert(0, path_entry)
 
 from infrastructure.db.base import SessionLocal, engine  # noqa: E402
 
@@ -87,14 +90,18 @@ INDEX_MIGRATIONS = {
     },
 }
 
-# 唯一索引替换：drop 旧索引后 add 带新列的唯一索引（幂等——缺列先由
-# TABLE_COLUMN_MIGRATIONS 补上，drop 缺失索引时忽略，add 已存在索引时忽略）。
-INDEX_REPLACEMENTS = [
+# 唯一索引替换：按 run_id 维度去重，避免同日多场运行互相吞记录（幂等——
+# 缺列先由 TABLE_COLUMN_MIGRATIONS 补上，建新索引前无损合并历史重复行，
+# drop 缺失索引时忽略，add 已存在索引时忽略）。
+INDEX_REPLACEMENTS: list[dict[str, Any]] = [
     {
         "table": "daily_failure_records",
-        "drop": "uq_daily_failure_date_wf_job",
-        "add": "uq_daily_failure_date_branch_wf_job",
-        "columns": "(report_date, source_branch, workflow_name, job_name)",
+        "drop": (
+            "uq_daily_failure_date_wf_job",
+            "uq_daily_failure_date_branch_wf_job",
+        ),
+        "add": "uq_daily_failure_run_wf_job",
+        "columns": "(run_id, workflow_name, job_name)",
     },
 ]
 
@@ -178,11 +185,12 @@ async def _current_schema(db) -> str:
 
 
 async def _object_type(db, schema: str, table: str) -> str | None:
-    return (await db.execute(text("""
+    val = (await db.execute(text("""
         SELECT TABLE_TYPE
         FROM information_schema.tables
         WHERE table_schema = :schema AND table_name = :table
     """), {"schema": schema, "table": table})).scalar_one_or_none()
+    return str(val) if val is not None else None
 
 
 async def _resolve_table_target(db, table: str) -> _TableTarget:
@@ -302,13 +310,14 @@ async def _widen_daily_failure_problem_category(db) -> None:
 async def _inspection(
     db, table: str, schema: str | None = None
 ) -> tuple[set[str], set[str]]:
-    def inspect_schema(sync_session):
+    def inspect_schema(sync_session) -> tuple[set[str], set[str]]:
         inspector = inspect(sync_session.connection())
         columns = {item["name"] for item in inspector.get_columns(table, schema=schema)}
         indexes = {item["name"] for item in inspector.get_indexes(table, schema=schema)}
         return columns, indexes
 
-    return await db.run_sync(inspect_schema)
+    columns, indexes = await db.run_sync(inspect_schema)
+    return columns, indexes
 
 
 async def migrate() -> None:
@@ -395,20 +404,62 @@ async def migrate() -> None:
                 await db.execute(text(f"ALTER TABLE {table} MODIFY COLUMN model_fo VARCHAR(100) NULL"))
                 await _refresh_forwarding_view(db, model_fo_target)
 
-            # 唯一索引替换（drop 旧 + add 新），幂等：drop 缺失索引忽略，add 已存在索引忽略
+            # 唯一索引替换（先建新唯一索引再 drop 旧索引），幂等：add 已存在忽略，drop 缺失忽略
+            from database.migrations.daily_failure_unique_by_run import (
+                TARGET_UNIQUE_INDEX as DAILY_FAILURE_RUN_UNIQUE_INDEX,
+            )
+            from database.migrations.daily_failure_unique_by_run import (
+                deduplicate_daily_failure_records_sync,
+            )
+
             for repl in INDEX_REPLACEMENTS:
-                _, indexes = await _inspection(db, repl["table"])
-                if repl["drop"] in indexes:
-                    logger.info("Dropping index %s on %s", repl["drop"], repl["table"])
-                    await db.execute(text(
-                        f"ALTER TABLE `{repl['table']}` DROP INDEX `{repl['drop']}`"
-                    ))
+                target = await _resolve_table_target(db, repl["table"])
+                _, indexes = await _inspection(
+                    db, target.physical_table, target.physical_schema
+                )
+                physical_name = ".".join(
+                    part for part in (
+                        _quoted_identifier(target.physical_schema)
+                        if target.physical_schema else None,
+                        _quoted_identifier(target.physical_table),
+                    ) if part is not None
+                )
                 if repl["add"] not in indexes:
-                    logger.info("Adding unique index %s on %s", repl["add"], repl["table"])
+                    if (
+                        repl["table"] == "daily_failure_records"
+                        and repl["add"] == DAILY_FAILURE_RUN_UNIQUE_INDEX
+                    ):
+                        def _run_dedup(
+                            sync_session: Any,
+                            tbl: str = target.physical_table,
+                            sch: str | None = target.physical_schema,
+                        ) -> int:
+                            return deduplicate_daily_failure_records_sync(
+                                sync_session.connection(), table_name=tbl, schema=sch
+                            )
+
+                        dedup_count = await db.run_sync(_run_dedup)
+                        if dedup_count:
+                            logger.info(
+                                "Merged and removed %d legacy duplicate %s rows before adding %s",
+                                dedup_count,
+                                repl["table"],
+                                repl["add"],
+                            )
+                    logger.info("Adding unique index %s on %s", repl["add"], physical_name)
                     await db.execute(text(
-                        f"ALTER TABLE `{repl['table']}` ADD UNIQUE INDEX `{repl['add']}` {repl['columns']}"
+                        f"ALTER TABLE {physical_name} ADD UNIQUE INDEX "
+                        f"{_quoted_identifier(repl['add'])} {repl['columns']}"
                     ))
                     added.append(f"{repl['table']}.{repl['add']}")
+                raw_drops = repl["drop"]
+                drop_names = (raw_drops,) if isinstance(raw_drops, str) else tuple(raw_drops)
+                for drop_name in drop_names:
+                    if drop_name in indexes:
+                        logger.info("Dropping index %s on %s", drop_name, physical_name)
+                        await db.execute(text(
+                            f"ALTER TABLE {physical_name} DROP INDEX {_quoted_identifier(drop_name)}"
+                        ))
 
             # 整表新建
             for ddl in CREATE_TABLE_MIGRATIONS:
@@ -448,7 +499,10 @@ async def migrate() -> None:
                 )
             # 校验替换后的新唯一索引确实存在
             for repl in INDEX_REPLACEMENTS:
-                _, final_indexes = await _inspection(db, repl["table"])
+                target = await _resolve_table_target(db, repl["table"])
+                _, final_indexes = await _inspection(
+                    db, target.physical_table, target.physical_schema
+                )
                 if repl["add"] not in final_indexes:
                     missing.append(f"{repl['table']}.{repl['add']}")
             # 校验新建表确实存在

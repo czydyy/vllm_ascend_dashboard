@@ -4,6 +4,7 @@ CI 数据采集服务
 """
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -747,13 +748,19 @@ class CICollector:
             prefetched_jobs_by_run: dict[int, list[dict[str, Any]]] = {}
             if jobs_prefetch_ids:
                 job_sem = asyncio.Semaphore(5)
+                supports_filter_mode = self._get_job_list_supports_filter_mode()
 
                 async def _fetch_jobs_one(
                     rid: int,
                     sem: asyncio.Semaphore = job_sem,
+                    runs_map: dict[int, dict[str, Any]] = live_by_id,
+                    use_filter_mode: bool = supports_filter_mode,
                 ) -> tuple[int, list[dict[str, Any]] | None]:
                     async with sem:
                         try:
+                            run_payload = runs_map.get(rid)
+                            if use_filter_mode and (extract_run_attempt(run_payload) or 1) > 1:
+                                return rid, await self.github.get_job_list(rid, filter_mode="all")
                             return rid, await self.github.get_job_list(rid)
                         except (GitHubAuthenticationError, GitHubRateLimitError):
                             raise
@@ -1332,6 +1339,18 @@ class CICollector:
             logger.warning(f"Failed to parse datetime '{dt_string}': {e}")
             return None
 
+    def _get_job_list_supports_filter_mode(self) -> bool:
+        fn = getattr(self.github, "get_job_list", None)
+        if fn is None:
+            return False
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+        return "filter_mode" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+
     async def _collect_jobs(
         self,
         run_id: int,
@@ -1359,7 +1378,13 @@ class CICollector:
 
             # 获取 job 列表；调用方已预取时不重复请求 GitHub。
             if jobs is None:
-                jobs = await self.github.get_job_list(run_id)
+                if (
+                    self._get_job_list_supports_filter_mode()
+                    and (extract_run_attempt(run_data) or 1) > 1
+                ):
+                    jobs = await self.github.get_job_list(run_id, filter_mode="all")
+                else:
+                    jobs = await self.github.get_job_list(run_id)
             logger.info(f"GitHub API returned {len(jobs)} jobs for run {run_id}")
 
             if not jobs:

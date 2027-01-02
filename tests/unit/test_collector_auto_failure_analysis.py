@@ -412,10 +412,10 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
         await db.commit()
         assert ids2 == set()
 
-        # Attempt 2: neither the previously failed job nor the previously cancelled job
-        # overwrites its Attempt 1 baseline, so no rerun job_ids are re-queued for auto-analysis.
-        # A job that was skipped in Attempt 1 and executes/fails for the first time in Attempt 2
-        # IS materialized and queued once.
+        # Attempt 2:
+        # - Previously failed job keeps its Attempt 1 baseline (NOT re-queued).
+        # - Previously cancelled job upgrades to actionable failure (IS queued).
+        # - Previously skipped job executes/fails for the first time (IS queued).
         ts2 = datetime(2026, 12, 24, 0, 35, 0)
         run2 = CIResult(
             workflow_name="Nightly-A5",
@@ -492,7 +492,56 @@ async def test_sync_run_failure_records_reports_new_and_rerun_failed_job_ids():
             materialized_job_ids=ids3,
         )
         await db.commit()
-        assert ids3 == {159067488999}
+        assert ids3 == {159067488267, 159067488999}
+
+        # Attempt 3: once upgraded to actionable failure in Attempt 2, a 3rd failure
+        # must NOT overwrite Attempt 2 or re-queue auto-analysis.
+        ts3 = datetime(2026, 12, 24, 2, 0, 0)
+        run3 = CIResult(
+            workflow_name="Nightly-A5",
+            run_id=51401402293,
+            run_number=200,
+            status="completed",
+            conclusion="failure",
+            event="schedule",
+            branch="main",
+            hardware="A5",
+            started_at=ts1,
+            completed_at=ts3,
+            data=json.dumps({"run_attempt": 3, "head_branch": "main"}),
+        )
+        rerun_failed_b_a3 = CIJob(
+            run_id=51401402293,
+            job_id=159067999999,
+            workflow_name="Nightly-A5",
+            job_name=cancelled_job.job_name,
+            status="completed",
+            conclusion="failure",
+            started_at=ts3,
+            completed_at=ts3,
+            duration_seconds=300,
+            hardware="A5",
+            data=json.dumps({"run_attempt": 3, "head_branch": "main"}),
+        )
+        ids4: set[int] = set()
+        await sync_run_failure_records(
+            db,  # type: ignore[arg-type]
+            run3,
+            [
+                failed_job,
+                cancelled_job,
+                skipped_a1,
+                rerun_failed_a,
+                rerun_failed_b,
+                first_exec_failed,
+                rerun_failed_b_a3,
+            ],
+            track_failures=True,
+            repository="vllm-project/vllm-ascend",
+            materialized_job_ids=ids4,
+        )
+        await db.commit()
+        assert ids4 == set()
     finally:
         await db.close()
         engine.dispose()
